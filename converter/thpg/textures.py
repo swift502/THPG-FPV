@@ -9,11 +9,11 @@ WORLD_SIZE = 1024  # zone-wide top-down maps (lightmap atlases) are the only tex
 
 
 class Texture:
-    __slots__ = ('key', 'w', 'h', 'dxt5', 'usage', 'data', '_rgba', '_mask')
+    __slots__ = ('key', 'w', 'h', 'dxt5', 'usage', 'data', '_rgba', '_mask', '_normal')
 
     def __init__(self, key, w, h, dxt5, usage, data):
         self.key, self.w, self.h, self.dxt5, self.usage, self.data = key, w, h, dxt5, usage, data
-        self._rgba = self._mask = None
+        self._rgba = self._mask = self._normal = None
 
     def rgba(self):
         """Base mip level as a fresh RGBA bytearray."""
@@ -25,14 +25,42 @@ class Texture:
         self.rgba()
         return any(a < 255 for a in self._rgba[3::4])
 
+    def looks_normal(self):
+        """An RGB tangent-space normal map: bluish violet, red and green around mid grey, blue high."""
+        if self._normal is None:
+            p, n = self.rgba(), self.w * self.h
+            r, g, b = (sum(p[c::4]) / n for c in range(3))
+            self._normal = abs(r - 128) < 24 and abs(g - 128) < 24 and b > 200 and min(p[2::4]) > 100
+        return self._normal
+
+    def clear_border(self, channel=3):
+        """Whether the outermost pixels of a channel are (nearly) all 0: transparent (alpha) or masked out (a mask's
+        red). Such decals and their masks are drawn once rather than tiled."""
+        p, w, h = self.rgba(), self.w, self.h
+        border = [p[(y * w + x) * 4 + channel] for x in range(w) for y in (0, h - 1)] + \
+                 [p[(y * w + x) * 4 + channel] for y in range(h) for x in (0, w - 1)]
+        return sum(border) < 12 * len(border)
+
+    def mean(self):
+        """Mean RGBA, 0-1."""
+        p, n = self.rgba(), self.w * self.h
+        return [sum(p[c::4]) / n / 255 for c in range(4)]
+
+    def placeholder(self):
+        """A small flat-colour texture (32×32 white or grey) that fills a slot without adding detail."""
+        if max(self.w, self.h) > 64:
+            return False
+        p = self.rgba()
+        return all(max(p[c::4]) - min(p[c::4]) < 24 for c in range(3))
+
     def cutout_mask(self):
-        """(w, h, grey bytes) when this is a cut-out mask (opaque greyscale with dark areas), else None."""
+        """(w, h, grey bytes) when this is a cut-out mask (opaque greyscale with dark and light areas), else None."""
         if self._mask is None:
             p, n = self.rgba(), self.w * self.h
             grey = all(abs(p[i] - p[i + 1]) < 16 and abs(p[i] - p[i + 2]) < 16 and p[i + 3] == 255
                        for i in range(0, len(p), 4))
-            dark = sum(v < 40 for v in p[0::4])
-            self._mask = (self.w, self.h, bytes(p[0::4])) if grey and dark > n // 20 else False
+            dark, light = sum(v < 40 for v in p[0::4]), sum(v >= 128 for v in p[0::4])
+            self._mask = (self.w, self.h, bytes(p[0::4])) if grey and min(dark, light) > n // 20 else False
         return self._mask or None
 
 
@@ -116,8 +144,11 @@ def png(rgba, w, h):
 
 
 def normal_map(tex):
-    """RGBA of a DXT5nm normal map (x in alpha, y in green) with z rebuilt, as a standard tangent-space map."""
+    """RGBA of a DXT5nm normal map (x in alpha, y in green) with z rebuilt, as a standard tangent-space map.
+    Maps that already are RGB normal maps are kept."""
     p = tex.rgba()
+    if tex.looks_normal():
+        return p
     for i in range(0, len(p), 4):
         x, y = p[i + 3] / 127.5 - 1, p[i + 1] / 127.5 - 1
         z = max(0.0, 1 - x * x - y * y) ** 0.5

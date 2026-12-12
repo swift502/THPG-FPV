@@ -17,14 +17,17 @@ def u32(d, o):
 
 class Material:
     """A material record: +0 key, +0xA0 shader, +0xB8 texture count, +0xBC texture key offset, +0xC4 record size,
-    +0xCC flags, +0xD8 blend, +0xE8 alpha-test word (reference in the top byte)."""
-    __slots__ = ('key', 'shader', 'textures', 'flags', 'blend', 'alpha_test')
+    +0xCC flags, +0xD8 blend, +0xE8 alpha-test word (reference in the top byte), then the shader constants as f32x4
+    vectors from +0x100 up to the texture keys. Their layout depends on the shader; in most shaders +0x110 is an RGBA
+    tint and +0x120 holds per-layer UV scales, the diffuse's first (see SceneExport)."""
+    __slots__ = ('key', 'shader', 'textures', 'flags', 'blend', 'alpha_test', 'consts')
 
     def __init__(self, d, o):
         self.key, self.shader = u32(d, o), u32(d, o + 0xA0)
         toff = u32(d, o + 0xBC)
         self.textures = [u32(d, o + toff + 4 * k) for k in range(u32(d, o + 0xB8))]
         self.flags, self.blend, self.alpha_test = u32(d, o + 0xCC), u32(d, o + 0xD8), u32(d, o + 0xE8) >> 24
+        self.consts = {a: struct.unpack_from('>4f', d, o + a) for a in range(0x100, toff - 15, 16)}
 
 
 def materials(scn):
@@ -40,10 +43,12 @@ def materials(scn):
 
 def slot_roles(keys, textures, world):
     """Per texture slot: W world map (lightmap atlas), N normal map, E environment map, L layer (diffuse first,
-    then detail / blend / mask layers)."""
+    then detail / blend / mask layers). Some normal maps aren't marked by their usage byte; they're told by their
+    colours (see Texture.looks_normal)."""
     def role(k):
         t = textures.get(k)
-        return ('W' if k in world else 'N' if t and t.usage == 1 else 'E' if t and t.usage == 4 else 'L')
+        return ('W' if k in world else 'N' if t and (t.usage == 1 or t.looks_normal()) else
+                'E' if t and t.usage == 4 else 'L')
     return ''.join(role(k) for k in keys)
 
 
@@ -103,13 +108,29 @@ def strips_to_tris(idx):
     return tris
 
 
-def decode_mesh(rec, scv, second_uv):
+def min_vertex_alpha(rec, scv):
+    """Lowest vertex colour alpha byte of a mesh (0xFF = 1.0)."""
+    vc, voff, coff = u32(rec, 0x24) & 0xFFFF, u32(rec, 0x40), u32(rec, 0x1C) & 0xFF
+    stride = (u32(rec, 0x58) >> 8) & 0xFF
+    return min(scv[voff + v * stride + coff + 3] for v in range(vc))
+
+
+def uv_set(rec, scv, k):
+    """Little-endian f32x2 buffer of UV set k (clamped to the mesh's last set)."""
+    uv0, stride, n = _uv_layout(rec)
+    k = max(0, min(k, n - 1))
+    vc, voff = u32(rec, 0x24) & 0xFFFF, u32(rec, 0x40)
+    return b''.join(struct.pack('<2f', *struct.unpack_from('>2e', scv, voff + v * stride + uv0 + 4 * k))
+                    for v in range(vc))
+
+
+def decode_mesh(rec, scv, second_uv, first_uv=0):
     """Little-endian glTF buffers (positions, normals, colours, uv0, uv1 or None, triangle indices).
-    second_uv: UV set index for uv1, or None.
+    first_uv / second_uv: UV set indices for uv0 and uv1 (None: no uv1).
 
     Record: +0x1C offsets word (normal byte 3, colour byte 0), +0x24 counts (lo16 vertices, hi16 indices),
     +0x40 vertex offset, +0x58 stride word, +0x5C index offset. Vertex: f32x3 position, packed 11/11/10 normal,
-    RGBA8 colour (0x80 = 1.0), half2 UV sets."""
+    RGBA8 colour (0xFF = 1.0; the game's shaders multiply the diffuse by it), half2 UV sets."""
     vc, ic = u32(rec, 0x24) & 0xFFFF, u32(rec, 0x24) >> 16
     voff, ioff = u32(rec, 0x40), u32(rec, 0x5C)
     offs = u32(rec, 0x1C)
@@ -123,8 +144,8 @@ def decode_mesh(rec, scv, second_uv):
         n = (_signed(w & 0x7FF, 11) / 1023, _signed((w >> 11) & 0x7FF, 11) / 1023, _signed(w >> 22, 10) / 511)
         ln = (n[0] ** 2 + n[1] ** 2 + n[2] ** 2) ** 0.5 or 1
         nrm += struct.pack('<3f', n[0] / ln, n[1] / ln, n[2] / ln)
-        col += struct.pack('<4f', *(min(1.0, c / 128) for c in scv[o + coff:o + coff + 4]))
-        t0 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0))
+        col += struct.pack('<4f', *(c / 255 for c in scv[o + coff:o + coff + 4]))
+        t0 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0 + 4 * first_uv))
         if second_uv is not None:
             t1 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0 + 4 * second_uv))
     idx = struct.unpack_from('>%dH' % ic, scv, ioff)

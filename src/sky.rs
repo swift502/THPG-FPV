@@ -14,7 +14,7 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(SunAngles { azimuth: 0.6, elevation: 0.6 })
         .add_systems(Startup, setup)
-        .add_systems(Update, (move_sun, apply_sun.run_if(resource_changed::<SunAngles>)).chain());
+        .add_systems(Update, (move_sun.run_if(crate::report::not_typing), apply_sun.run_if(resource_changed::<SunAngles>)).chain());
 }
 
 #[derive(Resource)]

@@ -1,18 +1,30 @@
 //! `--screenshot <path>`: once the map has loaded, wait for the image to
-//! settle (pipeline compilation, auto exposure), save it, then exit.
+//! settle (pipeline compilation, auto exposure), save it, then exit. Auto exposure
+//! adapts much faster in this mode so the wait stays short. Scenes that fail to
+//! load count as loaded, and every phase has a time limit, so it always exits.
 
 use std::path::PathBuf;
 
 use bevy::{
+    asset::RecursiveDependencyLoadState,
     prelude::*,
+    post_process::auto_exposure::AutoExposure,
     render::view::screenshot::{save_to_disk, Screenshot},
 };
 
-const DELAY_SECS: f32 = 8.0;
+const DELAY_SECS: f32 = 2.0;
+/// Give up waiting for the map to load after this long, and take the shot anyway.
+const LOAD_TIMEOUT_SECS: f32 = 6.0;
+/// Give up waiting for the screenshot file after this long.
+const SAVE_TIMEOUT_SECS: f32 = 1.5;
+/// Hard limit for the whole run, from launch.
+const WATCHDOG_SECS: f32 = 10.0;
 
 #[derive(Resource)]
 pub struct ScreenshotRequest {
     path: PathBuf,
+    loading: f32,
+    loaded: bool,
     elapsed: f32,
     taken: bool,
 }
@@ -20,17 +32,34 @@ pub struct ScreenshotRequest {
 pub fn from_args() -> Option<ScreenshotRequest> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => None,
-        [flag, path] if flag == "--screenshot" => Some(ScreenshotRequest {
+        [flag, path] if flag == "--screenshot" => Some({
+            watchdog();
+            ScreenshotRequest {
             path: path.into(),
+            loading: 0.0,
+            loaded: false,
             elapsed: 0.0,
             taken: false,
+            }
         }),
         _ => panic!("usage: thpg_drone [--screenshot out.png]"),
     }
 }
 
+/// Ends the process if the screenshot hasn't finished in time. The limits in
+/// `take_screenshot` only help while the app loop runs; this also covers a
+/// stalled loop (e.g. a window that stops being redrawn).
+fn watchdog() {
+    let limit = WATCHDOG_SECS;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs_f32(limit));
+        eprintln!("screenshot: no result after {limit} s, giving up");
+        std::process::exit(2);
+    });
+}
+
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, take_screenshot);
+    app.add_systems(Update, (fast_exposure, take_screenshot));
 }
 
 fn take_screenshot(
@@ -41,14 +70,57 @@ fn take_screenshot(
     asset_server: Res<AssetServer>,
     time: Res<Time>,
 ) {
-    if request.elapsed == 0.0 && !roots.iter().all(|r| asset_server.is_loaded_with_dependencies(&r.0)) {
-        return;
+    if !request.loaded {
+        request.loading += time.delta_secs();
+        let done = roots.iter().all(|r| {
+            matches!(
+                asset_server.get_recursive_dependency_load_state(&r.0),
+                Some(RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_))
+            )
+        });
+        if !done && request.loading < LOAD_TIMEOUT_SECS {
+            let second = request.loading as u32;
+            if second > 0 && (request.loading - time.delta_secs()) as u32 != second {
+                let loaded = roots
+                    .iter()
+                    .filter(|r| asset_server.is_loaded_with_dependencies(&r.0))
+                    .count();
+                info!("screenshot: {loaded} of {} scenes loaded after {second} s", roots.iter().count());
+            }
+            return;
+        }
+        if !done {
+            for r in &roots {
+                if !asset_server.is_loaded_with_dependencies(&r.0) {
+                    warn!(
+                        "screenshot: {:?} still {:?} after {LOAD_TIMEOUT_SECS} s, taking the screenshot anyway",
+                        r.0.path(),
+                        asset_server.get_recursive_dependency_load_state(&r.0)
+                    );
+                }
+            }
+        }
+        request.loaded = true;
     }
     request.elapsed += time.delta_secs();
     if !request.taken && request.elapsed >= DELAY_SECS {
+        // a stale file from an earlier run would end the wait below early
+        let _ = std::fs::remove_file(&request.path);
         request.taken = true;
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(request.path.clone()));
-    } else if request.elapsed >= DELAY_SECS + 1.0 {
+    } else if request.taken
+        && (request.path.exists() || request.elapsed >= DELAY_SECS + SAVE_TIMEOUT_SECS)
+    {
+        if !request.path.exists() {
+            error!("screenshot was not saved to {}", request.path.display());
+        }
         exit.write(AppExit::Success);
+    }
+}
+
+fn fast_exposure(mut cameras: Query<&mut AutoExposure, Added<AutoExposure>>) {
+    for mut exposure in &mut cameras {
+        exposure.speed_brighten = 15.0;
+        exposure.speed_darken = 15.0;
     }
 }

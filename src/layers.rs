@@ -1,0 +1,223 @@
+//! The game's layered materials: a base texture plus up to three layers lerped
+//! over it through mask textures and vertex alpha, each on its own UV set,
+//! scale and tint. The converter writes the recipe into the glTF material
+//! extras (`thpg_layers`); [`swap_in`] replaces such meshes' `StandardMaterial`
+//! with this extension of it, drawn by `layers.wesl`.
+
+use std::collections::HashMap;
+
+use bevy::{
+    asset::embedded_asset,
+    image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::ShaderRef,
+};
+use serde::Deserialize;
+
+pub type LayeredMaterial = ExtendedMaterial<StandardMaterial, Layers>;
+
+const SHADER: &str = "embedded://thpg_drone/layers.wesl";
+
+pub fn plugin(app: &mut App) {
+    embedded_asset!(app, "layers.wesl");
+    app.add_plugins(MaterialPlugin::<LayeredMaterial>::default())
+        .init_resource::<LayeredCache>();
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default, Reflect)]
+pub struct LayerParams {
+    base: Vec4,
+    base_tint: Vec4,
+    alpha: Vec4,
+    channels: Vec4,
+    layer: [Vec4; 3],
+    tint: [Vec4; 3],
+    layer_alpha: [Vec4; 3],
+}
+
+/// Bindless, like `StandardMaterial`, so the many layered materials batch
+/// instead of each needing its own bind group and draw. Index table slots
+/// 50-66 (binding 100), parameters in an array at binding 101; without bindless
+/// support the same numbers are the bindings.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[data(50, LayerParams, binding_array(101))]
+#[bindless(index_table(range(50..67), binding(100)))]
+pub struct Layers {
+    params: LayerParams,
+    #[texture(51)]
+    #[sampler(52)]
+    base: Option<Handle<Image>>,
+    #[texture(53)]
+    #[sampler(54)]
+    layer0: Option<Handle<Image>>,
+    #[texture(55)]
+    #[sampler(56)]
+    mask0: Option<Handle<Image>>,
+    #[texture(57)]
+    #[sampler(58)]
+    layer1: Option<Handle<Image>>,
+    #[texture(59)]
+    #[sampler(60)]
+    mask1: Option<Handle<Image>>,
+    #[texture(61)]
+    #[sampler(62)]
+    layer2: Option<Handle<Image>>,
+    #[texture(63)]
+    #[sampler(64)]
+    mask2: Option<Handle<Image>>,
+    #[texture(65)]
+    #[sampler(66)]
+    alpha_mask: Option<Handle<Image>>,
+}
+
+impl From<&Layers> for LayerParams {
+    fn from(layers: &Layers) -> Self {
+        layers.params
+    }
+}
+
+impl MaterialExtension for Layers {
+    fn vertex_shader() -> ShaderRef {
+        SHADER.into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        SHADER.into()
+    }
+}
+
+/// The converter's `thpg_layers` extras.
+#[derive(Deserialize)]
+struct Recipe {
+    base: Source,
+    alpha: Alpha,
+    layers: Vec<Layer>,
+}
+
+#[derive(Deserialize)]
+struct Source {
+    tex: String,
+    uv: u32,
+    scale: f32,
+    #[serde(default = "white")]
+    tint: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct Mask {
+    tex: String,
+    uv: u32,
+    scale: f32,
+    channel: u32,
+}
+
+#[derive(Deserialize)]
+struct Alpha {
+    tex: bool,
+    vc: bool,
+    value: f32,
+    mask: Option<Mask>,
+}
+
+#[derive(Deserialize)]
+struct Layer {
+    #[serde(flatten)]
+    source: Source,
+    alpha: Alpha,
+    #[serde(default)]
+    clamp: bool,
+}
+
+#[derive(Deserialize)]
+struct Extras {
+    thpg_layers: Recipe,
+}
+
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+/// Layered materials already built, keyed by zone folder, glTF material name and
+/// recipe, so every instance of a glTF scene (and every mesh using the
+/// material) shares one material asset and batches with the others.
+#[derive(Resource, Default)]
+pub struct LayeredCache(HashMap<(String, String, String), Option<Handle<LayeredMaterial>>>);
+
+/// The layered material for a mesh whose glTF material carries a recipe, or
+/// None. `zone_dir` is the folder the zone's glTF files are in.
+pub fn layered(
+    standard: &Handle<StandardMaterial>,
+    name: &str,
+    extras: &str,
+    zone_dir: &str,
+    cache: &mut LayeredCache,
+    standards: &Assets<StandardMaterial>,
+    layered: &mut Assets<LayeredMaterial>,
+    asset_server: &AssetServer,
+) -> Option<Handle<LayeredMaterial>> {
+    let key = (zone_dir.to_string(), name.to_string(), extras.to_string());
+    if let Some(done) = cache.0.get(&key) {
+        return done.clone();
+    }
+    let built = serde_json::from_str::<Extras>(extras).ok().and_then(|e| {
+        let base = standards.get(standard)?.clone();
+        Some(layered.add(build(base, e.thpg_layers, zone_dir, asset_server)))
+    });
+    cache.0.insert(key, built.clone());
+    built
+}
+
+fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &AssetServer) -> LayeredMaterial {
+    let load = |tex: &str| -> Handle<Image> {
+        asset_server.load_builder().with_settings(|s: &mut ImageLoaderSettings| {
+            s.is_srgb = false;
+            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                mag_filter: ImageFilterMode::Linear,
+                min_filter: ImageFilterMode::Linear,
+                mipmap_filter: ImageFilterMode::Linear,
+                ..default()
+            });
+        })
+        .load(format!("{zone_dir}/{tex}"))
+    };
+    let alpha_vec = |a: &Alpha| {
+        let (uv, scale) = a.mask.as_ref().map_or((-1.0, 1.0), |m| (m.uv as f32, m.scale));
+        Vec4::new(a.tex as u32 as f32, a.vc as u32 as f32, uv, scale)
+    };
+    let mut params = LayerParams {
+        base: Vec4::new(r.base.uv as f32, r.base.scale, 0.0, 0.0),
+        base_tint: Vec3::from(r.base.tint).extend(r.alpha.value),
+        alpha: alpha_vec(&r.alpha),
+        channels: Vec4::new(r.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32, 0.0, 0.0, 0.0),
+        ..default()
+    };
+    let mut ext = Layers {
+        base: Some(load(&r.base.tex)),
+        alpha_mask: r.alpha.mask.as_ref().map(|m| load(&m.tex)),
+        ..default()
+    };
+    for (i, l) in r.layers.iter().take(3).enumerate() {
+        params.layer[i] = Vec4::new(l.source.uv as f32, l.source.scale, 1.0, l.clamp as u32 as f32);
+        params.tint[i] = Vec3::from(l.source.tint).extend(l.alpha.value);
+        params.layer_alpha[i] = alpha_vec(&l.alpha);
+        params.channels[i + 1] = l.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32;
+        let tex = Some(load(&l.source.tex));
+        let mask = l.alpha.mask.as_ref().map(|m| load(&m.tex));
+        match i {
+            0 => (ext.layer0, ext.mask0) = (tex, mask),
+            1 => (ext.layer1, ext.mask1) = (tex, mask),
+            _ => (ext.layer2, ext.mask2) = (tex, mask),
+        }
+    }
+    ext.params = params;
+    // the shader computes the base colour itself
+    base.base_color = Color::WHITE;
+    base.base_color_texture = None;
+    base.normal_map_texture = None;
+    base.occlusion_texture = None;
+    ExtendedMaterial { base, extension: ext }
+}

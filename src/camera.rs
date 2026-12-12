@@ -3,16 +3,64 @@
 use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     core_pipeline::tonemapping::Tonemapping,
+    render::view::ColorGrading,
     light::AtmosphereEnvironmentMapLight,
+    input::keyboard::Key,
     pbr::AtmosphereSettings,
-    post_process::{auto_exposure::AutoExposure, bloom::Bloom},
+    post_process::{
+        auto_exposure::AutoExposure,
+        bloom::Bloom,
+    },
     prelude::*,
 };
 
 use crate::world::{spawn_point, WorldManifest};
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(FreeCameraPlugin).add_systems(Startup, setup);
+    app.add_plugins(FreeCameraPlugin)
+        .init_resource::<ExposureCompensation>()
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (adjust_exposure.run_if(crate::report::not_typing), apply_exposure.run_if(resource_changed::<ExposureCompensation>)).chain(),
+        );
+}
+
+/// Auto exposure compensation in EV: + / - (by character, so any keyboard
+/// layout, or the numpad). Positive is brighter. `THPG_EV` sets the start value.
+#[derive(Resource)]
+pub struct ExposureCompensation(pub f32);
+
+impl Default for ExposureCompensation {
+    fn default() -> Self {
+        Self(std::env::var("THPG_EV").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_EV))
+    }
+}
+
+const EV_STEP: f32 = 0.5;
+/// Start exposure compensation; the PBR lighting runs a little bright without GI.
+const DEFAULT_EV: f32 = -1.0;
+
+fn adjust_exposure(keys: Res<ButtonInput<Key>>, mut compensation: ResMut<ExposureCompensation>) {
+    let mut delta = 0.0;
+    for key in keys.get_just_pressed() {
+        if let Key::Character(c) = key {
+            match c.as_str() {
+                "+" | "=" => delta += 1.0,
+                "-" => delta -= 1.0,
+                _ => {}
+            }
+        }
+    }
+    if delta != 0.0 {
+        compensation.0 = (compensation.0 + delta * EV_STEP).clamp(-8.0, 8.0);
+    }
+}
+
+/// Applied as the camera's colour grading exposure, which the tonemapper adds
+/// to the auto exposure result.
+fn apply_exposure(compensation: Res<ExposureCompensation>, mut grading: Single<&mut ColorGrading>) {
+    grading.global.exposure = compensation.0;
 }
 
 fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
@@ -33,11 +81,17 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
             run_speed: 45.0,
             ..default()
         },
-        // Bevy's default -8..=8 EV range can't reach real sunlight (~EV 13).
+        // Metering range in log2 luminance of the (pre-exposed) HDR image. Its
+        // start caps how far dark scenes are brightened: lower lifts interiors
+        // and shadows more, but also turns twilight into day. The filter ignores
+        // the darkest 5% and brightest 25% of pixels, so bright windows, sky and
+        // sun patches don't hold dark scenes down.
         AutoExposure {
-            range: 0.0..=18.0,
+            range: -4.0..=18.0,
+            filter: 0.05..=0.75,
             ..default()
         },
+        ColorGrading::default(),
         Tonemapping::AcesFitted,
         Bloom::NATURAL,
         AtmosphereSettings::default(),

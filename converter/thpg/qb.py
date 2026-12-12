@@ -12,6 +12,9 @@ class Key(int):
     """A checksum value (as opposed to a plain integer)."""
 
 
+FLAGS = 'flags'  # struct key of the set of unnamed checksum flags
+
+
 def _u32(d, o):
     return struct.unpack_from('>I', d, o)[0]
 
@@ -66,7 +69,11 @@ class QB:
             vt = (t >> 16) & 0x7F
             end = max(end, q + 16)
             if vt in INLINE:
-                items[name] = self._inline(vt, val)
+                v = self._inline(vt, val)
+                if name == 0 and isinstance(v, Key):
+                    items.setdefault(FLAGS, set()).add(v)  # unnamed flags, e.g. CreatedAtStart, TrickObject
+                else:
+                    items[name] = v
             else:
                 items[name], e = self._value(vt, val)
                 end = max(end, e)

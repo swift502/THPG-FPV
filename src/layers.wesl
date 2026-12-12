@@ -1,0 +1,278 @@
+// Draws a material the way the game's shader composes its diffuse (converter: shader_recipes.py,
+// glTF extras `thpg_layers`): a base layer, up to three layers lerped over it, each weighted by its
+// alpha, a tint alpha, a mask texture and vertex alpha; then the vertex colour. Lighting is Bevy's.
+//
+// UV sets: 0 = uv, 1 = uv_b, 2 and 3 = the TANGENT attribute (xy, zw), which these meshes use to carry
+// them; the vertex stage passes it through untouched instead of transforming it.
+
+import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
+import bevy_pbr::render::{
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_bindings::mesh,
+    mesh_functions,
+    view_transformations::position_world_to_clip,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+};
+
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
+
+struct LayerParams {
+    // uv set, scale, -, -
+    base: vec4<f32>,
+    // rgb tint, alpha value
+    base_tint: vec4<f32>,
+    // texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
+    alpha: vec4<f32>,
+    // mask channels: alpha mask, layer 0, 1, 2
+    channels: vec4<f32>,
+    // per layer: uv set, scale, enabled, clamp (a decal: drawn once, inside its 0-1 UV square)
+    layer: array<vec4<f32>, 3>,
+    // per layer: rgb tint, alpha value
+    tint: array<vec4<f32>, 3>,
+    // per layer: texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
+    layer_alpha: array<vec4<f32>, 3>,
+}
+
+// Bindless: index table at binding 100 (slots 50-66), parameters at 101, textures in the shared arrays.
+struct LayerIndices {
+    params: u32,
+    base: u32, base_sampler: u32,
+    layer0: u32, layer0_sampler: u32,
+    mask0: u32, mask0_sampler: u32,
+    layer1: u32, layer1_sampler: u32,
+    mask1: u32, mask1_sampler: u32,
+    layer2: u32, layer2_sampler: u32,
+    mask2: u32, mask2_sampler: u32,
+    alpha_mask: u32, alpha_mask_sampler: u32,
+}
+
+@if(BINDLESS) {
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> layer_indices: array<LayerIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> layer_params: array<LayerParams>;
+}
+@if(!BINDLESS) {
+@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> layer_params: LayerParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(51) var base_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(52) var base_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(53) var layer0_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(54) var layer0_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(55) var mask0_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(56) var mask0_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(57) var layer1_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(58) var layer1_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(59) var mask1_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(60) var mask1_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(61) var layer2_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(62) var layer2_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(63) var mask2_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(64) var mask2_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(65) var alpha_mask_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(66) var alpha_mask_sampler: sampler;
+}
+
+// texture k: 0 base, 1/2 layer 0 colour/mask, 3/4 layer 1, 5/6 layer 2, 7 alpha mask
+fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
+@if(BINDLESS) {
+    let t = layer_indices[slot];
+    var tex = t.base;
+    var smp = t.base_sampler;
+    switch k {
+        case 1u: { tex = t.layer0; smp = t.layer0_sampler; }
+        case 2u: { tex = t.mask0; smp = t.mask0_sampler; }
+        case 3u: { tex = t.layer1; smp = t.layer1_sampler; }
+        case 4u: { tex = t.mask1; smp = t.mask1_sampler; }
+        case 5u: { tex = t.layer2; smp = t.layer2_sampler; }
+        case 6u: { tex = t.mask2; smp = t.mask2_sampler; }
+        case 7u: { tex = t.alpha_mask; smp = t.alpha_mask_sampler; }
+        default: {}
+    }
+    return textureSample(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv);
+}
+@else {
+    switch k {
+        case 1u: { return textureSample(layer0_texture, layer0_sampler, uv); }
+        case 2u: { return textureSample(mask0_texture, mask0_sampler, uv); }
+        case 3u: { return textureSample(layer1_texture, layer1_sampler, uv); }
+        case 4u: { return textureSample(mask1_texture, mask1_sampler, uv); }
+        case 5u: { return textureSample(layer2_texture, layer2_sampler, uv); }
+        case 6u: { return textureSample(mask2_texture, mask2_sampler, uv); }
+        case 7u: { return textureSample(alpha_mask_texture, alpha_mask_sampler, uv); }
+        default: { return textureSample(base_texture, base_sampler, uv); }
+    }
+}
+}
+
+// Inside per-material branches, implicit derivatives are not allowed; the layer textures have no
+// mipmaps, so level 0 is what textureSample would pick anyway.
+fn sample_level(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
+@if(BINDLESS) {
+    let t = layer_indices[slot];
+    var tex = t.base;
+    var smp = t.base_sampler;
+    switch k {
+        case 1u: { tex = t.layer0; smp = t.layer0_sampler; }
+        case 2u: { tex = t.mask0; smp = t.mask0_sampler; }
+        case 3u: { tex = t.layer1; smp = t.layer1_sampler; }
+        case 4u: { tex = t.mask1; smp = t.mask1_sampler; }
+        case 5u: { tex = t.layer2; smp = t.layer2_sampler; }
+        case 6u: { tex = t.mask2; smp = t.mask2_sampler; }
+        case 7u: { tex = t.alpha_mask; smp = t.alpha_mask_sampler; }
+        default: {}
+    }
+    return textureSampleLevel(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv, 0.0);
+}
+@else {
+    switch k {
+        case 1u: { return textureSampleLevel(layer0_texture, layer0_sampler, uv, 0.0); }
+        case 2u: { return textureSampleLevel(mask0_texture, mask0_sampler, uv, 0.0); }
+        case 3u: { return textureSampleLevel(layer1_texture, layer1_sampler, uv, 0.0); }
+        case 4u: { return textureSampleLevel(mask1_texture, mask1_sampler, uv, 0.0); }
+        case 5u: { return textureSampleLevel(layer2_texture, layer2_sampler, uv, 0.0); }
+        case 6u: { return textureSampleLevel(mask2_texture, mask2_sampler, uv, 0.0); }
+        case 7u: { return textureSampleLevel(alpha_mask_texture, alpha_mask_sampler, uv, 0.0); }
+        default: { return textureSampleLevel(base_texture, base_sampler, uv, 0.0); }
+    }
+}
+}
+
+fn get_params(slot: u32) -> LayerParams {
+@if(BINDLESS)
+    return layer_params[layer_indices[slot].params];
+@else
+    return layer_params;
+}
+
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = vertex.tangent;
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
+
+fn uv_set(in: VertexOutput, index: f32) -> vec2<f32> {
+    let i = u32(index);
+    var uv = vec2<f32>(0.0);
+@if(VERTEX_UVS_A)
+    uv = in.uv;
+@if(VERTEX_UVS_B) {
+    if i == 1u {
+        uv = in.uv_b;
+    }
+}
+@if(VERTEX_TANGENTS) {
+    if i == 2u {
+        uv = in.world_tangent.xy;
+    } else if i == 3u {
+        uv = in.world_tangent.zw;
+    }
+}
+    return uv;
+}
+
+// Layer textures are loaded as linear data (masks must stay linear); colours are sRGB.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+fn channel(v: vec4<f32>, c: f32) -> f32 {
+    let i = u32(c);
+    if i == 1u { return v.y; }
+    if i == 2u { return v.z; }
+    if i == 3u { return v.w; }
+    return v.x;
+}
+
+fn vertex_alpha(in: VertexOutput) -> f32 {
+    var a = 1.0;
+@if(VERTEX_COLORS)
+    a = in.color.a;
+    return a;
+}
+
+@fragment
+fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var in = vertex_output;
+@if(VISIBILITY_RANGE_DITHER)
+    visibility_range_dither(in.position, in.visibility_range_dither);
+
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let params = get_params(slot);
+
+    let base = sample(slot, 0u, uv_set(in, params.base.x) * params.base.y);
+    var colour = srgb_to_linear(base.rgb) * params.base_tint.rgb;
+
+    // Unused layers and masks are skipped. The branches depend only on per-material parameters, so a
+    // whole draw takes the same path; textureSampleLevel with an explicit LOD keeps sampling legal there.
+    for (var i = 0u; i < 3u; i++) {
+        let layer = params.layer[i];
+        if layer.z < 0.5 {
+            continue;
+        }
+        let f = params.layer_alpha[i];
+        let uv = uv_set(in, layer.x) * layer.y;
+        let texel = sample_level(slot, 1u + 2u * i, uv);
+        var w = params.tint[i].w;
+        // a decal: drawn once, where its own UVs and its mask's are inside the 0-1 square
+        if layer.w > 0.5 {
+            let mask_uv = uv_set(in, f.z) * f.w;
+            if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))
+                || (f.z >= 0.0 && (any(mask_uv < vec2<f32>(0.0)) || any(mask_uv > vec2<f32>(1.0)))) {
+                w = 0.0;
+            }
+        }
+        if f.x > 0.5 { w *= texel.a; }
+        if f.y > 0.5 { w *= vertex_alpha(in); }
+        if f.z >= 0.0 {
+            w *= channel(sample_level(slot, 2u + 2u * i, uv_set(in, f.z) * f.w), params.channels[i + 1u]);
+        }
+        colour = mix(colour, srgb_to_linear(texel.rgb) * params.tint[i].rgb, clamp(w, 0.0, 1.0));
+    }
+
+    var alpha = params.base_tint.w;
+    if params.alpha.x > 0.5 { alpha *= base.a; }
+    if params.alpha.y > 0.5 { alpha *= vertex_alpha(in); }
+    if params.alpha.z >= 0.0 {
+        alpha *= channel(sample_level(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w), params.channels.x);
+    }
+
+@if(VERTEX_COLORS)
+    colour *= in.color.rgb;
+
+    pbr_input.material.base_color = vec4<f32>(colour, alpha);
+    pbr_input.material.base_color = alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color
+    );
+
+    var out: FragmentOutput;
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color = apply_pbr_lighting(pbr_input);
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    return out;
+}

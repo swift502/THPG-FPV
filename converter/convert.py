@@ -3,7 +3,8 @@
     python converter/convert.py --game "D:\\Games\\Tony Hawk's Proving Ground"   (first run; the path is remembered)
     python converter/convert.py                                                  (later runs)
 
---game may point at the game folder, PS3_GAME, USRDIR or DATA. Output: assets/world.json plus, per zone,
+--game may point at the game folder, PS3_GAME, USRDIR or DATA. Converts every world segment (zone with a LOD
+shell) unless --zones is given. Output: assets/world.json plus, per zone,
 assets/<zone>/<zone>.glb, <zone>_LOD.glb and textures/. Standard library only.
 """
 import argparse
@@ -13,11 +14,11 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from thpg.export import export_zone, global_textures  # noqa: E402
+from thpg.export import PART_OF, export_zone, global_textures, world_zones  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAME_PATH_FILE = os.path.join(ROOT, '.game-path')
-DEFAULT_ZONES = ['Z_LANSDOWNE']
+START_ZONE = 'Z_LANSDOWNE'
 
 
 def find_data_dir(game):
@@ -32,7 +33,7 @@ def find_data_dir(game):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', help='THPG game folder (remembered in .game-path)')
-    ap.add_argument('--zones', nargs='+', default=DEFAULT_ZONES, help='zones to convert (default: %(default)s)')
+    ap.add_argument('--zones', nargs='+', help='zones to convert (default: every world segment, i.e. zone with a LOD)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'assets'))
     a = ap.parse_args()
 
@@ -51,10 +52,16 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     start = time.time()
     global_tex = global_textures(data_dir)
-    world = {'format': 'thpg-world/1', 'units': 'metres', 'up': '+Y', 'zones': {}}
-    for zone in (z.upper() for z in a.zones):
+    zones = [z.upper() for z in a.zones] if a.zones else world_zones(data_dir)
+    # a zone that is part of a segment needs that segment converted first
+    zones += [PART_OF[z] for z in zones if z in PART_OF and PART_OF[z] not in zones]
+    zones = [z for z in zones if z not in PART_OF] + [z for z in zones if z in PART_OF]
+    start_zone = START_ZONE if START_ZONE in zones else zones[0]
+    world = {'format': 'thpg-world/2', 'units': 'metres', 'up': '+Y', 'start_zone': start_zone, 'zones': {}}
+    for zone in zones:
         t = time.time()
-        entry = export_zone(data_dir, zone, a.out, global_tex)
+        parent = world['zones'].get(PART_OF.get(zone))
+        entry = export_zone(data_dir, zone, a.out, global_tex, parent)
         world['zones'][zone] = entry
         print('%s: %s (%.0f s)' % (zone, ', '.join('%s %s' % (v, k.replace('_', ' '))
                                                     for k, v in entry['stats'].items()), time.time() - t))
