@@ -1,0 +1,131 @@
+"""THPG scene files (.scn materials + scene section, .scv vertex/index data)."""
+import struct
+
+SCENE_MARK = b'\x00\x0f\x00\x90'
+BABEFACE = b'\xba\xbe\xfa\xce'
+CREATED = 0x40000  # object flag: exists at level start
+RESTART = 0x7FFF   # triangle strip restart index
+
+# material record fields
+OPAQUE_FLAG, SHAFT_FLAG = 0x40, 0x20  # +0xCC
+BLEND_OPAQUE, BLEND_ADDITIVE, BLEND_ALPHA = 0, 1, 3  # +0xD8
+
+
+def u32(d, o):
+    return struct.unpack_from('>I', d, o)[0]
+
+
+class Material:
+    """A material record: +0 key, +0xA0 shader, +0xB8 texture count, +0xBC texture key offset, +0xC4 record size,
+    +0xCC flags, +0xD8 blend, +0xE8 alpha-test word (reference in the top byte)."""
+    __slots__ = ('key', 'shader', 'textures', 'flags', 'blend', 'alpha_test')
+
+    def __init__(self, d, o):
+        self.key, self.shader = u32(d, o), u32(d, o + 0xA0)
+        toff = u32(d, o + 0xBC)
+        self.textures = [u32(d, o + toff + 4 * k) for k in range(u32(d, o + 0xB8))]
+        self.flags, self.blend, self.alpha_test = u32(d, o + 0xCC), u32(d, o + 0xD8), u32(d, o + 0xE8) >> 24
+
+
+def materials(scn):
+    """{key: Material} of the chain from 0x30 (u16 count at 0x22) up to BABEFACE."""
+    o, out = 0x30, {}
+    for _ in range(struct.unpack_from('>H', scn, 0x22)[0]):
+        m = Material(scn, o)
+        out[m.key] = m
+        o += u32(scn, o + 0xC4)
+    assert scn[o:o + 4] == BABEFACE
+    return out
+
+
+def slot_roles(keys, textures, world):
+    """Per texture slot: W world map (lightmap atlas), N normal map, E environment map, L layer (diffuse first,
+    then detail / blend / mask layers)."""
+    def role(k):
+        t = textures.get(k)
+        return ('W' if k in world else 'N' if t and t.usage == 1 else 'E' if t and t.usage == 4 else 'L')
+    return ''.join(role(k) for k in keys)
+
+
+class SceneObject:
+    __slots__ = ('owner', 'created', 'meshes')
+
+
+def objects(scn):
+    """Scene objects with their mesh records (0x80 bytes each). Offsets in the scene section are -0x30 relative:
+    +0x3C object count, +0x40 objects (0x60: +4 owner node, +8 flags), +0x44 bounds (0x60: +0x48 first mesh,
+    +0x4C mesh count), +0x50 mesh records."""
+    sc = scn[scn.index(SCENE_MARK, scn.index(BABEFACE)):]
+    n, ob, bt, rb = u32(sc, 0x3C), u32(sc, 0x40) - 0x30, u32(sc, 0x44) - 0x30, u32(sc, 0x50) - 0x30
+    out = []
+    for i in range(n):
+        o = SceneObject()
+        o.owner, o.created = u32(sc, ob + 0x60 * i + 4), bool(u32(sc, ob + 0x60 * i + 8) & CREATED)
+        first, count = u32(sc, bt + 0x60 * i + 0x48), u32(sc, bt + 0x60 * i + 0x4C)
+        o.meshes = [sc[rb + 0x80 * m:rb + 0x80 * m + 0x80] for m in range(first, first + count)]
+        out.append(o)
+    return out
+
+
+def mesh_material(rec):
+    return u32(rec, 0x14)
+
+
+def vertex_count(rec):
+    return u32(rec, 0x24) & 0xFFFF
+
+
+def uv_set_count(rec):
+    return _uv_layout(rec)[2]
+
+
+def _uv_layout(rec):
+    """(first UV byte offset, stride, UV set count): half2 UV sets from offsets-word byte 2 to the vertex end."""
+    uv0, stride = (u32(rec, 0x1C) >> 8) & 0xFF, (u32(rec, 0x58) >> 8) & 0xFF
+    return uv0, stride, max(0, (stride - uv0) // 4)
+
+
+def _signed(v, bits):
+    return v - (1 << bits) if v >> (bits - 1) else v
+
+
+def strips_to_tris(idx):
+    tris, seg = [], []
+    for i in list(idx) + [RESTART]:
+        if i == RESTART:
+            for k in range(len(seg) - 2):
+                a, b, c = seg[k], seg[k + 1], seg[k + 2]
+                if a != b and b != c and a != c:
+                    tris += (a, b, c) if k % 2 == 0 else (b, a, c)
+            seg = []
+        else:
+            seg.append(i)
+    return tris
+
+
+def decode_mesh(rec, scv, second_uv):
+    """Little-endian glTF buffers (positions, normals, colours, uv0, uv1 or None, triangle indices).
+    second_uv: UV set index for uv1, or None.
+
+    Record: +0x1C offsets word (normal byte 3, colour byte 0), +0x24 counts (lo16 vertices, hi16 indices),
+    +0x40 vertex offset, +0x58 stride word, +0x5C index offset. Vertex: f32x3 position, packed 11/11/10 normal,
+    RGBA8 colour (0x80 = 1.0), half2 UV sets."""
+    vc, ic = u32(rec, 0x24) & 0xFFFF, u32(rec, 0x24) >> 16
+    voff, ioff = u32(rec, 0x40), u32(rec, 0x5C)
+    offs = u32(rec, 0x1C)
+    noff, coff = offs >> 24, offs & 0xFF
+    uv0, stride, _ = _uv_layout(rec)
+    pos, nrm, col, t0, t1 = bytearray(), bytearray(), bytearray(), bytearray(), bytearray()
+    for v in range(vc):
+        o = voff + v * stride
+        pos += struct.pack('<3f', *struct.unpack_from('>3f', scv, o))
+        w = u32(scv, o + noff)
+        n = (_signed(w & 0x7FF, 11) / 1023, _signed((w >> 11) & 0x7FF, 11) / 1023, _signed(w >> 22, 10) / 511)
+        ln = (n[0] ** 2 + n[1] ** 2 + n[2] ** 2) ** 0.5 or 1
+        nrm += struct.pack('<3f', n[0] / ln, n[1] / ln, n[2] / ln)
+        col += struct.pack('<4f', *(min(1.0, c / 128) for c in scv[o + coff:o + coff + 4]))
+        t0 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0))
+        if second_uv is not None:
+            t1 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0 + 4 * second_uv))
+    idx = struct.unpack_from('>%dH' % ic, scv, ioff)
+    return pos, nrm, col, t0, (t1 if second_uv is not None else None), strips_to_tris(idx)

@@ -1,0 +1,7 @@
+scripts:
+  - name: Run
+    command: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run.ps1
+  - name: Build
+    command: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
+  - name: Convert map
+    command: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/convert.ps1

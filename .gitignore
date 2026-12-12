@@ -1,0 +1,4 @@
+/target/
+/assets/
+/.game-path
+__pycache__/
