@@ -19,7 +19,7 @@ The map is converted from your own copy of the game. No game data is included in
 
 - **convert** writes the map into `assets\`. `-Game` can point at the game folder, `PS3_GAME`, `USRDIR` or `DATA`. It is stored in `.game-path`, so later runs need no arguments. By default every world segment (each zone with a `_LOD` pack, 13 in total) is converted, plus `Z_MUSEUM_INT` (see Conversion); `-Zones` picks others. The camera starts in Lansdowne.
 - **build** compiles the app (release).
-- **run** builds if needed and starts the app. `run.ps1 --screenshot shot.png` saves a screenshot once the map has loaded (auto exposure adapts faster in this mode), then exits. `THPG_CAM="x,y,z,tx,ty,tz"` sets the start view, `THPG_EV=1.5` the start exposure compensation (default -1). The frame rate is shown top right; `THPG_FPS_LOG=<seconds>` logs it every second and quits after that long, `THPG_PROFILE=1` logs Bevy's render pass timings.
+- **run** builds if needed and starts the app. `run.ps1 --screenshot shot.png` saves a screenshot once the map has loaded (auto exposure adapts faster in this mode), then exits. `THPG_CAM="x,y,z,tx,ty,tz"` sets the start view, `THPG_EV=1.5` the start exposure compensation (default -1), `THPG_SUN="azimuth,elevation"` the sun direction in radians (default 0.6,0.6). The frame rate is shown top right; `THPG_FPS_LOG=<seconds>` logs it every second and quits after that long, `THPG_PROFILE=1` logs Bevy's render pass timings.
 
 In the GitHub Copilot app, the Run button calls `run.ps1`; Build and Convert map are also available (`.github/github-app.yml`).
 
@@ -34,7 +34,7 @@ In the GitHub Copilot app, the Run button calls `run.ps1`; Build and Convert map
 | L | LOD mode: auto / full detail / LOD shells |
 | + / - (or numpad) | exposure compensation, 0.5 EV steps |
 | U | unlit view, for checking textures (`THPG_UNLIT=1` starts in it) |
-| F, then 1 or 2 | report the surface under the crosshair (outlined: object bounds cyan, its mesh yellow, the hit triangle red; Tab steps to the next surface behind it, including through transparent ones): 1 texture / material, 2 object, then type a description (Enter saves, Esc cancels). Appends to `reports\reports.jsonl` (zone, object, material key, point, UV, camera, EV) and saves `reports\<id>.png` |
+| F, then 1 or 2 | report the surface under the crosshair (outlined: object bounds cyan, its mesh yellow, the hit triangle red; Tab steps to the next surface behind it, including through transparent ones): 1 texture / material, 2 object, then type a description (Enter saves, Esc cancels). Appends to `reports\reports.jsonl` (zone, object, material key, point, UV, camera, EV, sun, unlit) and saves `reports\<id>.png` |
 
 ## Layout
 
@@ -98,7 +98,7 @@ Per zone the converter writes `assets\<zone>\<zone>.glb` (objects that exist at 
 
 ### Workflow
 
-- **Checking textures:** report bad surfaces in the app (F), then reproduce each from its saved `camera` with `THPG_CAM` and `--screenshot` (lit, or `THPG_UNLIT=1`) after a fix. A screenshot run takes about 4 s and is killed after 10 s (`WATCHDOG_SECS` in `src/screenshot.rs`). Don't minimise the window: a minimised window stops rendering, and the run then only ends by the watchdog.
+- **Checking textures:** report bad surfaces in the app (F), then reproduce each from its saved `camera`, `ev` and `sun` with `THPG_CAM`, `THPG_EV`, `THPG_SUN` and `--screenshot` (lit, or `THPG_UNLIT=1`) after a fix. A screenshot run takes about 4 s and is killed after 10 s (`WATCHDOG_SECS` in `src/screenshot.rs`). Don't minimise the window: a minimised window stops rendering, and the run then only ends by the watchdog.
 - **Inspecting materials:** `SceneExport(files, vram, global_textures(data_dir), tmp_dir)` from `converter/thpg/export.py` gives the materials (`.materials`, with slots, roles, constants) and textures of a zone; `S.objects(e.scn)` and `S.decode_mesh` give the meshes. Dumping a material's slot textures side by side (contact sheet) is the quickest way to see what a shader does.
 - **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
 - **Line endings:** everything is LF (`.gitattributes`). When editing through PowerShell, write files as UTF-8 without BOM and with `\n` only; Windows PowerShell's `Set-Content -Encoding utf8` adds a BOM.

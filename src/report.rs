@@ -8,7 +8,8 @@
 //!
 //! Each line identifies the surface the way the converter does: zone, scene
 //! object (node checksum), material key, plus the hit point, its UV, the
-//! camera pose, the exposure compensation (EV) and whether it was the LOD shell.
+//! camera pose, the lighting (exposure compensation, sun direction, unlit view) and whether it was the LOD shell.
+//! Reproduce a report with THPG_CAM, THPG_EV, THPG_SUN (and THPG_UNLIT) set from its fields.
 
 use std::io::Write;
 
@@ -25,7 +26,7 @@ use bevy::{
     render::view::screenshot::{save_to_disk, Screenshot},
 };
 
-use crate::{camera::ExposureCompensation, world::{ZoneMesh, ZoneName, ASSETS_DIR}};
+use crate::{camera::ExposureCompensation, sky::SunAngles, world::{ZoneMesh, ZoneName, ASSETS_DIR}, world::Unlit};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ReportMode>()
@@ -307,6 +308,8 @@ fn text_entry(
     mut commands: Commands,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     ev: Res<ExposureCompensation>,
+    sun: Res<SunAngles>,
+    unlit: Res<Unlit>,
     mut text: Single<&mut Text, With<ReportText>>,
 ) {
     let events: Vec<_> = input.read().filter(|e| e.state == ButtonState::Pressed).cloned().collect();
@@ -317,7 +320,7 @@ fn text_entry(
                 let target = mode.target.clone();
                 mode.note = None;
                 mode.last = match target {
-                    Some(t) => write_report(&t, reason, note.trim(), &mut commands, camera.translation(), ev.0),
+                    Some(t) => write_report(&t, reason, note.trim(), &mut commands, camera.translation(), ev.0, *sun, unlit.0),
                     None => "nothing to report".into(),
                 };
                 return;
@@ -355,7 +358,8 @@ fn report(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
 }
 
 /// Appends the report line and saves the screenshot; returns the status message.
-fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, eye: Vec3, ev: f32) -> String {
+#[allow(clippy::too_many_arguments)]
+fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, eye: Vec3, ev: f32, sun: SunAngles, unlit: bool) -> String {
     let dir = std::path::Path::new(ASSETS_DIR).parent().unwrap().join("reports");
     let _ = std::fs::create_dir_all(&dir);
     let id = std::time::SystemTime::now()
@@ -374,6 +378,8 @@ fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, e
         "uv0": t.uv.map(|uv| [uv.x, uv.y]),
         "triangle": t.triangle,
         "ev": ev,
+        "sun": format!("{},{}", sun.azimuth, sun.elevation),
+        "unlit": unlit,
         "camera": format!("{},{},{},{},{},{}", eye.x, eye.y, eye.z, t.point.x, t.point.y, t.point.z),
     });
     let written = std::fs::OpenOptions::new()

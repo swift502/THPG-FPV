@@ -12,15 +12,29 @@ use bevy::{
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(GlobalAmbientLight::NONE)
-        .insert_resource(SunAngles { azimuth: 0.6, elevation: 0.6 })
+        .insert_resource(SunAngles::from_env())
         .add_systems(Startup, setup)
         .add_systems(Update, (move_sun.run_if(crate::report::not_typing), apply_sun.run_if(resource_changed::<SunAngles>)).chain());
 }
 
-#[derive(Resource)]
-struct SunAngles {
-    azimuth: f32,
-    elevation: f32,
+/// The sun's direction, radians. THPG_SUN="azimuth,elevation" sets the start (default 0.6,0.6); reports record it.
+#[derive(Resource, Clone, Copy)]
+pub struct SunAngles {
+    pub azimuth: f32,
+    pub elevation: f32,
+}
+
+impl SunAngles {
+    fn from_env() -> Self {
+        let v: Vec<f32> = std::env::var("THPG_SUN")
+            .ok()
+            .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        match v[..] {
+            [azimuth, elevation] => Self { azimuth, elevation },
+            _ => Self { azimuth: 0.6, elevation: 0.6 },
+        }
+    }
 }
 
 #[derive(Component)]
