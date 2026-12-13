@@ -10,7 +10,7 @@ from .pak import pak_files, qbkey
 from .qb import FLAGS, QB
 from . import scene as S
 from . import textures as T
-from .shader_recipes import RECIPES
+from .shader_recipes import RECIPES, SAMPLERS, UV_INPUTS
 
 # Cut-out shaders whose mask layer samples its own, differently tiled UV set. A glTF material has one base colour
 # texture, so the mask can't be baked in; these (ground leaf overlays) are skipped. README "Conversion".
@@ -21,6 +21,9 @@ MASK_SHADER_LAYERS = 3
 
 # A layer recipe whose base would be this many times blurrier on its UV set than on UV 0 is rejected.
 BLURRY = 4.0
+
+# UV sets this coarse (metres per UV unit) are world-map coordinates (zone-wide atlases: 190-860 m), not a layer's.
+WORLD_UV_METRES = 150.0
 
 # Alpha-blended materials keep blending with an alpha test up to this reference (it only drops fully clear pixels);
 # a hard cut-out would make their soft edges (decals, stains) solid.
@@ -41,6 +44,14 @@ WATER_COLOUR = [0.02, 0.045, 0.05, 0.9]
 # Debug (convert.py --pink-unmatched): materials whose shader has no recipe come out solid pink.
 PINK_UNMATCHED = False
 
+# Shaders whose meshes are left out: puddle overlays (only normal, environment and reflection maps; drawn as opaque
+# cloud reflections, see README "Skipped meshes").
+SKIPPED_SHADERS = {0x7B278EF6}
+
+# Textures whose meshes are left out wherever they're used: the soft light glow cards (45e6a153), drawn additively on
+# the WP bridge's lights and alpha-blended on its floating lights.
+SKIPPED_TEXTURES = {0x45E6A153}
+
 DEFAULT_SPAWN = [0.0, 0.0, 0.0]
 
 # Zones without a LOD shell that are part of a world segment, in place. Z_MUSEUM_INT holds the Air and Space
@@ -54,10 +65,14 @@ def uses_uv1(mat):
 
 
 def global_textures(data_dir):
-    """Shared GLOBAL_ENV_TEX pack, which many zone materials also use."""
-    pak = os.path.join(data_dir, 'PAK', 'GLOBAL_ENV_TEX%s.PAK.PS3')
-    files, vram = pak_files(pak % ''), pak_files(pak % '_VRAM')
-    return T.load_textures(files.get(qbkey('.tex'), b''), vram.get(qbkey('.tvx')) or files.get(qbkey('.tvx'), b''))
+    """Shared texture packs many zone materials also use: GLOBAL_ENV_TEX (environment textures) and GLOBAL_AD_TEX
+    (billboard and poster advertisements)."""
+    out = {}
+    for name in ('GLOBAL_ENV_TEX', 'GLOBAL_AD_TEX'):
+        pak = os.path.join(data_dir, 'PAK', name + '%s.PAK.PS3')
+        files, vram = pak_files(pak % ''), pak_files(pak % '_VRAM')
+        out.update(T.load_textures(files.get(qbkey('.tex'), b''), vram.get(qbkey('.tvx')) or files.get(qbkey('.tvx'), b'')))
+    return out
 
 
 class SceneExport:
@@ -89,7 +104,9 @@ class SceneExport:
                     pos, _, _, _, _, idx = S.decode_mesh(rec, self.scv, None)
                     if idx:
                         p = struct.unpack('<%df' % (len(pos) // 4), pos)
-                        self.uv_density[mk] = [metres_per_uv(p, S.uv_set(rec, self.scv, k), idx) for k in range(4)]
+                        shader = self.materials[mk].shader if mk in self.materials else None
+                        uvs = [input_uv(rec, self.scv, shader, k) for k in range(4)]
+                        self.uv_density[mk] = [metres_per_uv(p, u, idx) if any(u) else 0.0 for u in uvs]
         self.g = Gltf('THPG-Drone converter')
         self.cache = {}
         self.diffuse_slot = {}
@@ -116,31 +133,47 @@ class SceneExport:
                    if r == 'L' and k in self.textures and not self.textures[k].placeholder())
 
     def base_slot(self, m, roles):
-        """The diffuse slot, or None without layers. In shaders that start with a layer, that layer is the diffuse,
-        even a flat placeholder (the surface is then a flat tint: metal, glass, cloth). Shaders that start with normal
-        maps may fill the next layer slot with a placeholder; their diffuse is the first real layer after it."""
+        """The diffuse slot, or None without layers: the first layer read with a Diffuse sampler (SAMPLERS), even a
+        flat placeholder (the surface is then a flat tint: metal, glass, cloth). For shaders the material library
+        doesn't describe: the first slot when it is a layer, else the first real layer."""
         layers = [i for i, r in enumerate(roles) if r == 'L' and m.textures[i] in self.textures]
         if not layers:
             return None
+        names = SAMPLERS.get(m.shader)
+        if names:
+            diffuse = [i for i in layers if 'Diffuse' in names[i]]
+            if diffuse:
+                return diffuse[0]
         if roles[0] == 'L' and layers[0] == 0:
             return 0
         real = [i for i in layers if not self.textures[m.textures[i]].placeholder()]
         return (real or layers)[0]
 
     def tint(self, m):
-        """The material's RGBA tint (+0x110), for shaders where it is one: colour components in 0-1 in all of the
-        shader's materials. None otherwise, and for an alpha of 0 (water and some effect shaders keep other values
-        there)."""
-        v = m.consts.get(0x110)
+        """The material's RGBA tint: at the address the shader's recipe reads the base tint from, else +0x110 for
+        shaders where it is one (colour components in 0-1 in all of the shader's materials). None otherwise, and for an
+        alpha of 0 (water and some effect shaders keep other values there)."""
         recipe_tint = RECIPES.get(m.shader, {}).get('base', {}).get('tint')
-        known = recipe_tint is not None and recipe_tint[0] == 'm' and recipe_tint[1] == 0x110
+        known = recipe_tint is not None and recipe_tint[0] == 'm' and recipe_tint[2] == 0
+        v = m.consts.get(recipe_tint[1] if known else 0x110)
         if not v or not (known or self.colour_shaders.get(m.shader)) or v[3] <= 0:
             return None
         return list(v)
 
-    def uv_scale(self, m):
-        """The diffuse's UV scale (+0x120 x), for shaders that keep layer scales there: shaders where some material
-        has a component above 1, which a colour never has. 1 otherwise."""
+    def uv_scale(self, m, slot):
+        """The UV scale of the diffuse in `slot`: the one its shader's recipe reads it with (base, layer or mask),
+        else +0x120 x for shaders that keep layer scales there (shaders where some material has a component above 1,
+        which a colour never has). 1 otherwise."""
+        recipe = RECIPES.get(m.shader)
+        if recipe:
+            uses = [recipe['base'], recipe['alpha']['mask']] + [x for L in recipe['layers'] for x in (L, L['alpha']['mask'])]
+            for u in uses:
+                if u and u['slot'] == slot and u['uv'] is not None:
+                    s = 1.0
+                    for r in u['scale']:
+                        s *= r[1] if r[0] == 'k' else m.consts.get(r[1], (1.0,) * 4)[r[2]]
+                    return s if 0.01 < s < 1000 else 1.0
+            return 1.0  # the recipe doesn't read this slot with a scale; +0x120 is something else in this shader
         v = m.consts.get(0x120)
         if not v or not self.scale_shaders.get(m.shader) or not 0.01 < v[0] < 1000:
             return 1.0
@@ -178,8 +211,8 @@ class SceneExport:
         if not m:
             return None, None, 1.0, False
         additive = m.blend == S.BLEND_ADDITIVE
-        if additive and m.flags & S.SHAFT_FLAG:
-            return None  # light shafts / beams: glTF has no additive blending, they'd be solid blobs
+        if additive or m.shader in SKIPPED_SHADERS or SKIPPED_TEXTURES & set(m.textures):
+            return None  # light effects (shafts, cones, flares, glows): glTF has no additive blending; puddles
         if PINK_UNMATCHED and m.shader not in RECIPES:
             self.diffuse_slot[key] = 0
             return self.g.add('materials', {'name': 'pink_%08x' % m.shader, 'doubleSided': True,
@@ -191,7 +224,7 @@ class SceneExport:
             if layered is not None:
                 return layered
         roles = self.roles(m)
-        mat = {'name': '%08x' % key, 'doubleSided': True,
+        mat = {'name': '%08x' % key, 'doubleSided': bool(m.flags & S.TWO_SIDED_FLAG),
                'pbrMetallicRoughness': {'metallicFactor': 0.0, 'roughnessFactor': 0.9}}
         n = next((i for i, r in enumerate(roles) if r == 'N'), None)
         normal = self.textures.get(m.textures[n]) if n is not None else None
@@ -207,7 +240,8 @@ class SceneExport:
         base = self.textures[m.textures[b]] if b is not None else None
         flat = base is not None and base.placeholder()
         tint = self.tint(m) or [1.0, 1.0, 1.0, 1.0]
-        colour = [tint[c] * (base.mean()[c] if flat else 1.0) for c in range(3)]
+        # the game multiplies in gamma space; glTF factors are linear, 0-1
+        colour = [min(1.0, srgb_to_linear(tint[c] * (base.mean()[c] if flat else 1.0))) for c in range(3)]
         alpha = tint[3] if m.blend == S.BLEND_ALPHA else 1.0
         pbr = mat['pbrMetallicRoughness']
         if colour != [1.0, 1.0, 1.0] or alpha != 1.0:
@@ -252,7 +286,7 @@ class SceneExport:
             mat['alphaMode'], mat['alphaCutoff'] = 'MASK', round(alpha_test / 255, 3)
         elif m.blend in (S.BLEND_ADDITIVE, S.BLEND_ALPHA):
             mat['alphaMode'] = 'BLEND'
-        scale = 1.0 if 'baseColorTexture' not in pbr or pbr['baseColorTexture'].get('texCoord') else self.uv_scale(m)
+        scale = 1.0 if 'baseColorTexture' not in pbr or pbr['baseColorTexture'].get('texCoord') else self.uv_scale(m, b)
         # Meshes with a UV set per texture slot give each slot its own; the diffuse then isn't always on set 0.
         self.diffuse_slot[key] = b if b and not flat else 0
         return self.g.add('materials', mat), count, scale, False
@@ -271,8 +305,8 @@ class SceneExport:
         def tint(r):
             if r and r[0] == 'm' and r[2] == 0:
                 v = m.consts.get(r[1], (1.0, 1.0, 1.0, 1.0))
-                return [round(x, 4) for x in v[:3]]
-            v = ref(r)
+                return [round(srgb_to_linear(x), 4) for x in v[:3]]
+            v = round(srgb_to_linear(ref(r)), 4)
             return [v, v, v]
 
         def scale(refs):
@@ -307,33 +341,60 @@ class SceneExport:
         # Guards: a recipe that doesn't fit this material (a decoding mistake, or a program variant the log never
         # showed) falls back to the plain export, which handles flat tints, glass and normal-map-first shaders.
         roles = self.roles(m)
+        names = SAMPLERS.get(m.shader)
         b = recipe['base']
         if b['uv'] is None or b['uv'] > 3 or b['slot'] >= len(roles) or roles[b['slot']] != 'L':
             return None
         if b['slot'] != self.base_slot(m, roles) or self.textures.get(m.textures[b['slot']]) is None:
-            return None
-        if self.textures[m.textures[b['slot']]].placeholder():
-            return None
+            return None  # the recipe's base isn't the diffuse: a decoding mistake (e.g. a spec map read as the base)
+        flat = self.textures[m.textures[b['slot']]].placeholder()
+        decal = False
+        if flat:
+            # a flat tint: the plain export handles plain ones (glass, metal, cloth); the layered material takes blended
+            # decals shaped by a mask (blob shadows, stains), which the plain export can't cut out, and flat bases with
+            # detail layers (painted kerbs, trims, curtains behind window glass)
+            am = recipe['alpha']['mask']
+            mask_tex = am and am['slot'] < len(m.textures) and self.textures.get(m.textures[am['slot']])
+            decal = m.blend == S.BLEND_ALPHA and mask_tex and not mask_tex.placeholder() and roles[am['slot']] == 'L'
         dens = self.uv_density.get(key)
-        overlay = m.alpha_test or m.blend == S.BLEND_ALPHA  # cut-out overlays (leaves) do use coarse UV sets
-        if dens and b['uv'] and not overlay and dens[b['uv']] > BLURRY * dens[0]:
-            return None  # an opaque base far blurrier on its UV set than on UV 0: not how the game maps it
+        overlay = m.alpha_test or m.blend == S.BLEND_ALPHA
+        base_uv = b['uv']
+        # UV 0, or the finest set when the mesh stores no UV 0 (its shader's vertex program doesn't read it)
+        ref_density = dens[0] if dens and dens[0] > 0 else min((x for x in dens or () if x > 0), default=0)
+        if dens and base_uv and not overlay and dens[base_uv] > BLURRY * ref_density:
+            return None  # an opaque base far blurrier on its UV set than the mesh's texture UVs: not how the game maps it
         base_tex = tex(b['slot'], True)
         if base_tex is None:
             return None
         alpha = {'tex': recipe['alpha']['tex'], 'vc': recipe['alpha']['vc'],
-                 'value': round(ref(recipe['alpha']['const']), 4), 'mask': mask(recipe['alpha'])}
+                 'value': round(min(1.0, ref(recipe['alpha']['const'])), 4), 'mask': mask(recipe['alpha'])}  # some set 100
         am = recipe['alpha']['mask']
         if am and (am['slot'] >= len(roles) or roles[am['slot']] != 'L'):
             # the recipe's alpha reads an environment / normal map here: that program variant writes something else
             # to alpha (the log never showed this material's); its cut-out is the base texture's alpha
             alpha = {'tex': True, 'vc': False, 'value': 1.0, 'mask': None}
-        out = {'base': {'tex': base_tex, 'uv': b['uv'], 'scale': scale(b['scale']), 'tint': tint(b['tint']),
+        out = {'base': {'tex': base_tex, 'uv': base_uv, 'scale': scale(b['scale']), 'tint': tint(b['tint']),
                         'clamp': m.address[b['slot']]},
                'alpha': alpha, 'layers': []}
+        # the base's normal map (Pass0Normal, else the first), on the base's UV set and scale
+        n = next((i for i, r in enumerate(roles) if r == 'N' and (not names or names[i] == 'Pass0Normal')),
+                 next((i for i, r in enumerate(roles) if r == 'N'), None))
+        normal = self.textures.get(m.textures[n]) if n is not None else None
+        if normal and not normal.placeholder():
+            self.png(normal, '_n', lambda: T.normal_map(normal), m.address[n])
+            out['normal'] = {'tex': 'textures/%08x_n.png' % normal.key, 'uv': base_uv, 'scale': out['base']['scale']}
+        # a colour layer on UV coordinates as coarse as a world map's (repeating less than every WORLD_UV_METRES) is one
+        # flat colour over the mesh: the vertex program feeds that layer other coordinates. Masks on coarse sets are
+        # leaf patches, as in the game.
+        dens = dens or [1.0] * 4
+        detail = False  # a layer adding texture detail
         for L in recipe['layers']:
             if L['slot'] >= len(roles) or roles[L['slot']] != 'L':
                 continue  # the material fills this layer's slot with something else (a world map): unused
+            if names and 'Diffuse' not in names[L['slot']]:
+                continue  # a spec or mask map decoded as a colour layer
+            if L['uv'] is not None and L['uv'] <= 3 and dens[L['uv']] > WORLD_UV_METRES:
+                continue
             t = tex(L['slot'], True)
             a = L['alpha']
             weight = ref(a['const']) if a['const'] else 1.0
@@ -341,19 +402,27 @@ class SceneExport:
                 continue
             if self.textures[m.textures[L['slot']]].placeholder() and not a['mask']:
                 continue  # an unused layer slot
+            detail = detail or not self.textures[m.textures[L['slot']]].placeholder() or bool(
+                a['mask'] and a['mask']['slot'] < len(m.textures) and m.textures[a['mask']['slot']] in self.textures
+                and not self.textures[m.textures[a['mask']['slot']]].placeholder())
             out['layers'].append({'tex': t, 'uv': L['uv'], 'scale': scale(L['scale']), 'tint': tint(L['tint']),
                                   'clamp': m.address[L['slot']],
                                   'alpha': {'tex': a['tex'], 'vc': a['vc'], 'value': round(weight, 4),
                                             'mask': mask(a)}})
         if any(x['mask'] and x['mask']['uv'] > 3 for x in [out['alpha']] + [l['alpha'] for l in out['layers']]):
             return None
-        mat = {'name': '%08x' % key, 'doubleSided': True, 'extras': {'thpg_layers': out},
+        if flat and not decal and not detail:
+            return None  # only the flat tint: the plain export draws it
+        mat = {'name': '%08x' % key, 'doubleSided': bool(m.flags & S.TWO_SIDED_FLAG), 'extras': {'thpg_layers': out},
                'pbrMetallicRoughness': {'metallicFactor': 0.0, 'roughnessFactor': 0.9}}
+        if 'E' in roles and (flat or m.blend == S.BLEND_ALPHA):
+            mat['pbrMetallicRoughness']['roughnessFactor'] = 0.1  # glass: the game reflects its environment map
         # Transparent draws can't batch, so blending is kept only where the recipe can really fade: an alpha below 1
         # or vertex alpha. Texture alpha and masks alone are cut-outs (as in most of the game's blended layers).
         base_alpha = out['alpha']['tex'] and self.textures[m.textures[b['slot']]].has_alpha()
         cutout = base_alpha or out['alpha']['mask'] is not None
-        fades = out['alpha']['value'] < 0.999 or out['alpha']['vc'] and key in self.vertex_alpha
+        fades = (out['alpha']['value'] < 0.999 or out['alpha']['vc'] and key in self.vertex_alpha
+                 or base_alpha and self.textures[m.textures[b['slot']]].soft_alpha())
         if m.alpha_test and not (m.blend == S.BLEND_ALPHA and m.alpha_test <= BLEND_TEST_MAX):
             mat['alphaMode'], mat['alphaCutoff'] = 'MASK', round(m.alpha_test / 255, 3)
         elif m.blend == S.BLEND_ALPHA and fades:
@@ -375,13 +444,13 @@ class SceneExport:
         g = self.g
         gated = gated or {}
         stats = {'objects': 0, 'hidden_skipped': 0, 'unsupported_skipped': 0, 'triangles': 0, 'instances': 0,
-                 'gated': 0, 'alternates_dropped': 0, 'breakables': 0}
+                 'gated': 0, 'alternates_dropped': 0, 'removed': 0}
         masters = {m for m, *_ in instances}
         decoded = []  # (owner, [(material index, pos, nrm, col, t0, t1, idx)], bounds, variable or None)
         master_meshes = {}
         for obj in S.objects(self.scn):
             if obj.owner in removed and obj.owner not in masters:
-                stats['breakables'] += 1
+                stats['removed'] += 1
                 continue
             master = obj.owner in masters and (not obj.created or obj.owner in local)
             if obj.owner in local and not master:
@@ -451,11 +520,13 @@ class SceneExport:
                 pos, nrm, col, _, _, idx = S.decode_mesh(rec, self.scv, None)
                 if not idx:
                     continue
-                sets = [struct.unpack('<%df' % (2 * S.vertex_count(rec)), S.uv_set(rec, self.scv, k)) for k in range(4)]
+                shader = self.materials[S.mesh_material(rec)].shader
+                raw = [input_uv(rec, self.scv, shader, k) for k in range(4)]  # the recipe's UV sets: In.UV0-3
+                sets = [struct.unpack('<%df' % (2 * S.vertex_count(rec)), r) for r in raw]
                 tan = struct.pack('<%df' % (4 * S.vertex_count(rec)), *(
                     x for v in range(S.vertex_count(rec)) for x in (*sets[2][2 * v:2 * v + 2], *sets[3][2 * v:2 * v + 2])))
                 meshes.append((index, struct.unpack('<%df' % (len(pos) // 4), pos), nrm, col,
-                               S.uv_set(rec, self.scv, 0), S.uv_set(rec, self.scv, 1), idx, tan))
+                               raw[0], raw[1], idx, tan))
                 continue
             nuv = S.uv_set_count(rec)
             second = nuv - world_count if world_count and nuv - world_count >= 0 else None
@@ -496,6 +567,27 @@ class SceneExport:
             prims.append(prim)
             stats['triangles'] += len(idx) // 3
         return g.add('meshes', {'primitives': prims})
+
+
+def srgb_to_linear(x):
+    """A gamma-space colour factor (the game's shaders multiply textures, tints and vertex colours as stored) as the
+    linear factor that gives the same result on linear colours; above 1 (overbright tints) by the 2.2 power."""
+    if x <= 0:
+        return 0.0
+    if x > 1:
+        return x ** 2.2
+    return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+
+
+def input_uv(rec, scv, shader, k):
+    """Little-endian f32x2 buffer of vertex UV input In.UVk, the UV set index recipes use. Meshes store only the inputs
+    their shader's vertex program reads (UV_INPUTS), packed; an input it doesn't read is zero."""
+    inputs = UV_INPUTS.get(shader)
+    if not inputs or S.uv_set_count(rec) != len(inputs):
+        return S.uv_set(rec, scv, k)
+    if k not in inputs:
+        return bytes(8 * S.vertex_count(rec))
+    return S.uv_set(rec, scv, inputs.index(k))
 
 
 def metres_per_uv(p, t0, idx):
@@ -646,6 +738,15 @@ def world_state(data_dir):
     return state
 
 
+def in_default_world(var, missions, state):
+    """Whether objects of a creation variable are exported: created at start (unknown variables: yes), and for one a
+    mission sets, only when the world starts with it on (the before state of a mission's change: horror movie poster,
+    scaffolding before the mod); off ones are mission sets and after states."""
+    if mission_variable(var, missions):
+        return all(state.get(v) is True for v in (var if isinstance(var, tuple) else (var,)))
+    return created_at_start(var, state)
+
+
 def created_at_start(var, state):
     """Whether objects of a creation variable exist in the default world (unknown variables: yes)."""
     return all(state.get(v, True) for v in (var if isinstance(var, tuple) else (var,)))
@@ -667,13 +768,36 @@ def gated_objects(nodes, missions, state):
             count[n[CFV]] = count.get(n[CFV], 0) + 1
     for n in nodes:
         if isinstance(n, dict) and CFV in n and qbkey('name') in n and not (TS in n and set(n) <= TRIGGER_KEYS):
-            if not mission_variable(n[CFV], missions) and created_at_start(n[CFV], state):
+            if in_default_world(n[CFV], missions, state):
                 out[n[qbkey('name')]] = (n[CFV], count[n[CFV]])
     return out
 
 
 # Objects removed by hand that no rule catches: the museum's timed grate, river foam masks.
 REMOVED = {'Z_MUSEUM_INT': {0xE9E2F7DE}, 'Z_BW_BRIDGE': {0xB0ACA0EB}, 'Z_PB_BRIDGE': {0x6BCEA4B0}}
+# Moving trains and trams (level objects driven along the tracks by their TriggerScript); static here, so left out.
+TRAINS = {qbkey(n) for n in ('Z_bcity_train_01', 'Z_bcity_train_02', 'Z_Slums_train', 'z_slums_train2',
+                              'Z_WP_Bridge_Train_01', 'Z_WP_Bridge_Train_02', 'Z_WP_Bridge_Train_03',
+                              'Z_WP_Bridge_Train_04')}
+# Career pickups and ambient animals, named `<zone>_<pattern % n>`: the floating cash icons (bill and shadow) and the
+# seagull flocks that scatter when skated through. Static here, so they're left out.
+AMBIENT_NAMES = ('GetCash_%02d_icon', 'PH_Seagulls_Scatter%02d', 'PH_FDR_Seagulls_Scatter%02d',
+                 'PH_FDR_Seagulls_Under%02d', 'PH_Seagull_Under_Single%02d')
+
+
+def ambient_objects(zone):
+    return {qbkey('%s_%s' % (zone, p % n)) for p in AMBIENT_NAMES for n in range(100)}
+
+
+# Textures only the game's chalk markers use: the arrows and lines on the ground showing goal lines (Chalk_Arrow_*,
+# Chalk_Manual_*, Chalk_Height_Start, ...), in every zone. Objects with a mesh drawn with one are left out.
+CHALK_TEXTURES = {0x35D23614, 0x248FFED4}
+
+
+def chalk_objects(scn):
+    mats = S.materials(scn)
+    return {o.owner for o in S.objects(scn)
+            if any(CHALK_TEXTURES & set(mats[S.mesh_material(r)].textures) for r in o.meshes if S.mesh_material(r) in mats)}
 KILL_NAME = b'\x16' + struct.pack('<I', qbkey('Kill')) + b'\x16' + struct.pack('<I', qbkey('name')) + b'\x07'
 
 
@@ -722,7 +846,7 @@ def node_instances(nodes, missions, state, removed=()):
             continue
         if qbkey('CreatedAtStart') not in n.get(FLAGS, ()) and CFV not in n:
             continue
-        if CFV in n and (mission_variable(n[CFV], missions) or not created_at_start(n[CFV], state)):
+        if CFV in n and not in_default_world(n[CFV], missions, state):
             continue
         scale = n.get(qbkey('scale'), (1.0, 1.0, 1.0))
         if isinstance(scale, float):
@@ -764,7 +888,7 @@ def export_zone(data_dir, zone, out_dir, global_tex, missions, state, parent=Non
     vram = pak_files(os.path.join(zones, zone + '_VRAM.PAK.PS3'))
     nodes = node_array(files.get(qbkey('.nqb')), zone)
     entry = {'spawn': spawn_point(nodes), 'glb': '%s/%s.glb' % (zone, zone)}
-    removed = breakables(files, zone)
+    removed = breakables(files, zone) | ambient_objects(zone) | chalk_objects(files[qbkey('.scn')]) | TRAINS
     stats, center, lo, hi = SceneExport(files, vram, global_tex, tex_dir).export(
         os.path.join(out_dir, entry['glb']), include_hidden=False, center=parent and parent['center'],
         instances=node_instances(nodes, missions, state, removed), gated=gated_objects(nodes, missions, state),

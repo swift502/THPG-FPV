@@ -231,6 +231,10 @@ fn prepare_zone_meshes(
             if let Some(mut mat) = materials.get_mut(material) {
                 mat.occlusion_texture = None;
                 mat.unlit = unlit.0;
+                // StandardMaterial has no per-pass culling, and its shadows need both faces: plain materials stay
+                // two-sided (the layered material culls back faces in the main pass only)
+                mat.cull_mode = None;
+                mat.double_sided = true;
                 if water {
                     mat.reflectance = 0.5;
                     mat.uv_transform = Affine2::from_scale(Vec2::splat(WATER_TILING));

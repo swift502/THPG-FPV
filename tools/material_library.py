@@ -80,3 +80,38 @@ class Library:
             return None
         off = passes[0][0][1]
         return self.ucode(off), {u: name for name, offs in self.params(off) for u in offs}
+
+    def samplers(self, shader):
+        """[(name without 'm_samp', texture unit)] of the main fragment program's used material samplers, in
+        declaration order. A material lists its textures in this order (resource 0x800 + unit), which isn't unit
+        order: e.g. normal maps first, or the environment cube map wherever the shader has it."""
+        passes = self.shaders[shader][1]
+        if not passes or not passes[0]:
+            return []
+        o = PROGRAMS + passes[0][0][1]
+        out = []
+        for i in range(self._w(o + 0xC)):
+            f = struct.unpack_from('>12I', self.d, o + self._w(o + 0x10) + 0x30 * i)
+            name = self._str(o + f[4])
+            if name.startswith('m_samp') and f[10] and 0x800 <= f[1] < 0x810:
+                out.append((name[len('m_samp'):], f[1] - 0x800))
+        return out
+
+    def slots(self, shader):
+        """{texture unit: material texture slot} (see samplers)."""
+        return {u: slot for slot, (_, u) in enumerate(self.samplers(shader))}
+
+    def uv_inputs(self, shader):
+        """The vertex UV inputs (In.UVk, attribute 9 + k) the main vertex program reads, in order. Meshes store only
+        these, packed: mesh UV set i is In.UV[uv_inputs[i]]. The vertex programs pass them through unchanged, In.UV2N
+        to tcN.xy and In.UV2N+1 to tcN.zw, which is what fragment programs (and recipes) index."""
+        passes = self.shaders[shader][1]
+        if not passes or not passes[0]:
+            return []
+        o = PROGRAMS + passes[0][0][0]
+        out = []
+        for i in range(self._w(o + 0xC)):
+            f = struct.unpack_from('>12I', self.d, o + self._w(o + 0x10) + 0x30 * i)
+            if 0x849 <= f[1] <= 0x84F and f[10] and self._str(o + f[4]).startswith('In.'):
+                out.append(f[1] - 0x849)
+        return sorted(out)

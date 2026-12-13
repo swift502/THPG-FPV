@@ -9,9 +9,10 @@ use std::collections::HashMap;
 use bevy::{
     asset::embedded_asset,
     image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
-    pbr::{ExtendedMaterial, MaterialExtension},
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshPipelineKey},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+    mesh::MeshVertexBufferLayoutRef,
     shader::ShaderRef,
 };
 use serde::Deserialize;
@@ -35,15 +36,17 @@ pub struct LayerParams {
     layer: [Vec4; 3],
     tint: [Vec4; 3],
     layer_alpha: [Vec4; 3],
+    /// normal map: uv set, scale, enabled
+    normal: Vec4,
 }
 
 /// Bindless, like `StandardMaterial`, so the many layered materials batch
 /// instead of each needing its own bind group and draw. Index table slots
-/// 50-66 (binding 100), parameters in an array at binding 101; without bindless
+/// 50-68 (binding 100), parameters in an array at binding 101; without bindless
 /// support the same numbers are the bindings.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 #[data(50, LayerParams, binding_array(101))]
-#[bindless(index_table(range(50..67), binding(100)))]
+#[bindless(index_table(range(50..69), binding(100)))]
 pub struct Layers {
     params: LayerParams,
     #[texture(51)]
@@ -70,6 +73,9 @@ pub struct Layers {
     #[texture(65)]
     #[sampler(66)]
     alpha_mask: Option<Handle<Image>>,
+    #[texture(67)]
+    #[sampler(68)]
+    normal: Option<Handle<Image>>,
 }
 
 impl From<&Layers> for LayerParams {
@@ -86,6 +92,20 @@ impl MaterialExtension for Layers {
     fn fragment_shader() -> ShaderRef {
         SHADER.into()
     }
+
+    /// One-sided materials cull their back faces in the main pass only: the shadow pass (a depth prepass) draws both
+    /// faces, so walls of roofless buildings and one-sided shells still cast shadows from the side facing away.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
+            descriptor.primitive.cull_mode = None;
+        }
+        Ok(())
+    }
 }
 
 /// The converter's `thpg_layers` extras.
@@ -94,6 +114,14 @@ struct Recipe {
     base: Source,
     alpha: Alpha,
     layers: Vec<Layer>,
+    normal: Option<NormalMap>,
+}
+
+#[derive(Deserialize)]
+struct NormalMap {
+    tex: String,
+    uv: u32,
+    scale: f32,
 }
 
 #[derive(Deserialize)]
@@ -206,8 +234,12 @@ fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &A
     let mut ext = Layers {
         base: Some(load(&r.base.tex)),
         alpha_mask: r.alpha.mask.as_ref().map(|m| load(&m.tex)),
+        normal: r.normal.as_ref().map(|n| load(&n.tex)),
         ..default()
     };
+    if let Some(n) = &r.normal {
+        params.normal = Vec4::new(n.uv as f32, n.scale, 1.0, 0.0);
+    }
     for (i, l) in r.layers.iter().take(3).enumerate() {
         let mask_clamp = l.alpha.mask.as_ref().map_or(0, |m| m.clamp);
         params.layer[i] = Vec4::new(l.source.uv as f32, l.source.scale, 1.0, (l.source.clamp + 4 * mask_clamp) as f32);

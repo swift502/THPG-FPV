@@ -270,11 +270,36 @@ def describe_alpha(t):
     return out
 
 
+def is_cube(t):
+    """A colour sampled from an environment map (possibly tinted): a cube map, or a texture read at computed, non-mesh
+    coordinates (RPCS3 compiles the same program with the env map as 2D or 3D, depending on what was bound)."""
+    texs = [f for f in factors(t) if f[0] == 'tex']
+    return len(texs) == 1 and (texs[0][2] in ('TEX3D', 'TEXCUBE') or not uv_of(texs[0][3][0]))
+
+
+def inner_lerp(t):
+    """The first lerp to an environment reflection found under a lit term (through sums and products, not into
+    textures): a lit base lerped with its reflection, under a specular term and lighting factors."""
+    queue = [t]
+    while queue:
+        n = queue.pop(0)
+        if n[0] not in ('add', 'mul'):
+            continue
+        lp = lerp_parts(n)
+        if lp and n is not t and describe_colour(lp[0]) and is_cube(lp[1]):
+            return n
+        queue.extend(x for x in n[1:] if isinstance(x, tuple))
+    return None
+
+
 def recipe(text):
     """Diffuse recipe: the longest chain of lerps between tinted textures, else the texture feeding the output colour;
     plus the output alpha factors."""
     p = Prog(text)
-    out_rgb = p.regs.get('h0', p.regs.get('r0', [('num', 0.0)] * 4))
+    m = re.match(r'// out (\w+)', text)
+    out_rgb = p.regs.get(m.group(1)) if m else None
+    if out_rgb is None:
+        out_rgb = p.regs.get('h0', p.regs.get('r0', [('num', 0.0)] * 4))
     cands = []
     for v in p.regs.values():
         walk(v[0], lambda n: cands.append(n) if n[0] == 'add' else None)
@@ -283,7 +308,16 @@ def recipe(text):
         out = []
         while True:
             lp = lerp_parts(t)
-            if not lp or not describe_colour(lp[1], lit):
+            if not lp and lit and out:
+                inner = inner_lerp(t)  # the lit layers' base: specular + lighting x (base lerped with reflection)
+                lp = inner and lerp_parts(inner)
+            if not lp:
+                return out, t
+            if is_cube(lp[1]):
+                out.append(lp)  # environment reflection: a layer without mesh UVs
+                t = lp[0]
+                continue
+            if not describe_colour(lp[1], lit):
                 return out, t
             if lit and not all(f['uv'][0] and f['uv'][0]['tc'] < 2 for f in describe_alpha(lp[2]) if 'tex' in f) or \
                     lit and not any('tex' in f for f in describe_alpha(lp[2])):
@@ -302,15 +336,30 @@ def recipe(text):
         ch, base, lit = best
         res['base'] = describe_colour(base, lit)
         for P, L, a in reversed(ch):
-            res['layers'].append({'colour': describe_colour(L, lit), 'alpha': describe_alpha(a)})
+            res['layers'].append({'colour': describe_colour(L, lit) or describe_colour(L), 'alpha': describe_alpha(a)})
     else:
         texs = []
         walk(out_rgb[0], lambda n: texs.append(n) if n[0] == 'tex' and n[1] < 12 and n[2] == 'TEX2D' else None)
         for t in texs:
             uv = (uv_of(t[3][0]), uv_of(t[3][1]))
             if uv[0]:
-                res['base'] = {'unit': t[1], 'channel': t[4], 'uv': uv, 'tint': []}
+                # its tint: the constants of the largest product it is a factor of (beside lighting and vertex colour)
+                prods = []
+                walk(out_rgb[0], lambda n: prods.append(factors(n)) if n[0] == 'mul' and t in factors(n) else None)
+                tint = [(f[1], f[2]) for f in max(prods, key=len, default=[]) if f[0] == 'c']
+                res['base'] = {'unit': t[1], 'channel': t[4], 'uv': uv, 'tint': tint}
                 break
     a = out_rgb[3]
+    if a[0] == 'add' and res.get('base'):
+        # glazing shaders sum the alpha of each layer (and lighting terms) into the output: the base's own term
+        # (texture alpha x tint alpha x vertex alpha) is the one carrying the base texture's alpha
+        terms, stack = [], [a]
+        while stack:
+            t = stack.pop()
+            stack.extend((t[1], t[2])) if t[0] == 'add' else terms.append(t)
+        own = [t for t in terms if any(f[0] == 'tex' and f[1] == res['base']['unit'] and f[4] == 'w'
+                                       for f in factors(t))]
+        if len(own) == 1:
+            a = own[0]
     res['alpha'] = describe_alpha(a)
     return res, p

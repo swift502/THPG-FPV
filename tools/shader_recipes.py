@@ -81,8 +81,55 @@ def masked(d):
 
 
 def glsl_body(text):
+    """The program's code from fs_main, after an `// out <register>` line naming its colour output (RPCS3's
+    `#define col0 h0` or `r0`): programs writing r0 also use h0 as a temporary."""
     i = text.find('void fs_main(')
-    return '\n'.join((text[i:] if i >= 0 else text).splitlines())
+    m = re.search(r'#define col0 (\w+)', text)
+    return ('// out %s\n' % m.group(1) if m else '') + '\n'.join((text[i:] if i >= 0 else text).splitlines())
+
+
+def spec_to_diffuse(entry, names):
+    """Lit shaders lerp the specular colour with the same masks as the diffuse, and the decoder may take that chain:
+    a base or layer read with a Spec sampler whose mask is a Diffuse texture's alpha. The colour is that Diffuse
+    texture (its alpha the coverage), tinted by the material colour whose alpha is the weight; a second mask the chain
+    had (the pass's Mask texture) becomes its mask. `names`: the sampler of each slot (Library.samplers), or None."""
+    if not names:
+        names = None
+
+    def fix(c, a):
+        m = a and a.get('mask')
+        if not (c and c['slot'] < len(names) and 'Spec' in names[c['slot']] and m and m['ch'] == 'w'
+                and m['slot'] < len(names) and 'Diffuse' in names[m['slot']]):
+            return
+        c.update(slot=m['slot'], uv=m['uv'], scale=m['scale'])
+        const = a.get('const')
+        c['tint'] = ('m', const[1], 0) if const and const[0] == 'm' and const[2] == 3 else c['tint']
+        a.update(tex=True, mask=a.pop('mask2', None))
+
+    if names:
+        fix(entry['base'], entry['alpha'])
+        for L in entry['layers']:
+            fix(L, L['alpha'])
+    for a in [entry['alpha']] + [L['alpha'] for L in entry['layers']]:
+        a.pop('mask2', None)
+    return entry
+
+
+def unit_slots(entry, slots):
+    """Map an entry's texture units to material slots (Library.slots). Units it doesn't list stay as they are."""
+    def slot(u):
+        return slots.get(u, u)
+
+    def fix(a):
+        if a and a.get('mask'):
+            a['mask']['slot'] = slot(a['mask']['slot'])
+
+    entry['base']['slot'] = slot(entry['base']['slot'])
+    fix(entry['alpha'])
+    for L in entry['layers']:
+        L['slot'] = slot(L['slot'])
+        fix(L['alpha'])
+    return entry
 
 
 def colour_pass(body):
@@ -277,9 +324,12 @@ def recipe_entry(st, refs):
             if 'slot' in f and f['slot'] == own_slot and f['ch'] == 'w':
                 out['tex'] = True
             elif 'slot' in f:
+                m = {'slot': f['slot'], 'ch': f['ch'], 'uv': f['uv'],
+                     'scale': [refs.get(prefix + (j, 'scale', i), ('k', 1.0)) for i in range(f['scales'])]}
                 if out['mask'] is None:
-                    out['mask'] = {'slot': f['slot'], 'ch': f['ch'], 'uv': f['uv'],
-                                   'scale': [refs.get(prefix + (j, 'scale', i), ('k', 1.0)) for i in range(f['scales'])]}
+                    out['mask'] = m
+                elif 'mask2' not in out:
+                    out['mask2'] = m  # a second mask: used when spec_to_diffuse turns the first into the colour
             elif f.get('const'):
                 out['const'] = refs.get(prefix + (j, 'const'))
             elif f.get('vc'):
@@ -325,12 +375,19 @@ def main():
         for m in S.materials(scn).values():
             mats[m.shader].append(m)
             zones[m.shader].add(zone)
-    kept = {}
-    if a.keep and os.path.exists(a.out):
+    kept, previous = {}, {}
+    if os.path.exists(a.out):
         scope = {}
         exec(open(a.out, encoding='utf-8').read(), scope)
-        kept = scope['RECIPES']
+        previous = scope['RECIPES']
+        kept = previous if a.keep else {}
     table, stats, missing = dict(kept), collections.Counter(), []
+    # per shader, the role of each material texture slot, by the sampler the program reads it with
+    samplers = {}
+    for shader, ml in sorted(mats.items()):
+        names_ = [n for n, _ in lib.samplers(shader)] if shader in lib.shaders else []
+        if names_ and {len(m.textures) for m in ml} == {len(names_)}:
+            samplers[shader] = names_
     for shader, ml in sorted(mats.items()):
         if shader in kept:
             stats['kept'] += 1
@@ -348,6 +405,10 @@ def main():
         for b in found:
             rec = fpsym.recipe(b)[0]
             recs[json.dumps(rec, sort_keys=True, default=str)] = rec
+        if not recs and shader in previous:
+            table[shader] = previous[shader]  # logged in an earlier run whose logs are gone: keep its recipe
+            stats['kept (not logged now)'] += 1
+            continue
         if len(recs) != 1:
             stats['not logged' if not recs else 'ambiguous'] += 1
             missing.append((shader, 'program not logged' if not recs else 'several logged programs fit'))
@@ -359,16 +420,30 @@ def main():
             stats['no base'] += 1
             missing.append((shader, 'no diffuse base'))
             continue
-        table[shader] = recipe_entry(st, resolve(st, [refs], ml))
+        # the declarations don't describe some shaders' materials: their units are taken as slots
+        slots = lib.slots(shader) if shader in samplers else {}
+        table[shader] = spec_to_diffuse(unit_slots(recipe_entry(st, resolve(st, [refs], ml)), slots),
+                                        samplers.get(shader))
         stats['layered' if table[shader]['layers'] else 'single'] += 1
     with open(a.out, 'w', encoding='utf-8', newline='\n') as f:
         f.write('"""Generated by tools/shader_recipes.py from the game\'s fragment programs; see that file and README '
                 '"Conversion".\n\nPer material shader: the diffuse base and lerped layers (texture slot, UV set, '
                 'scale and tint\nreferences, alpha factors). References are (\'m\', constant address, component) or '
-                '(\'k\', value)."""\n\n')
+                '(\'k\', value). UV sets are vertex UV inputs (In.UVk).\nSAMPLERS: per material shader, the sampler each '
+                'texture slot is read with (Pass0Diffuse, Pass0Normal,\nShadowMap, ...), from the material library.\n'
+                'UV_INPUTS: per material shader whose vertex program skips some, the In.UVk its meshes store, in order '
+                '(the rest: 0, 1, 2, ...)."""\n\n')
         f.write('RECIPES = {\n')
         for shader, e in sorted(table.items()):
             f.write('    0x%08X: %r,\n' % (shader, e))
+        f.write('}\n\nSAMPLERS = {\n')
+        for shader, n in sorted(samplers.items()):
+            f.write('    0x%08X: %r,\n' % (shader, tuple(n)))
+        f.write('}\n\nUV_INPUTS = {\n')
+        for shader in sorted(mats):
+            uv = lib.uv_inputs(shader) if shader in lib.shaders else []
+            if uv and uv != list(range(len(uv))):
+                f.write('    0x%08X: %r,\n' % (shader, tuple(uv)))
         f.write('}\n')
     print('%d shaders: %s -> %s' % (len(mats), dict(stats), a.out))
     for shader, why in missing:

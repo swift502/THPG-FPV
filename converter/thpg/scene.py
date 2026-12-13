@@ -7,7 +7,8 @@ CREATED = 0x40000  # object flag: exists at level start
 RESTART = 0x7FFF   # triangle strip restart index
 
 # material record fields
-OPAQUE_FLAG, SHAFT_FLAG = 0x40, 0x20  # +0xCC
+# +0xCC: 0x8 drawn two-sided (foliage, cables, light cards), 0x20 light shaft, 0x40 opaque
+TWO_SIDED_FLAG, SHAFT_FLAG, OPAQUE_FLAG = 0x8, 0x20, 0x40
 BLEND_OPAQUE, BLEND_ADDITIVE, BLEND_ALPHA = 0, 1, 3  # +0xD8
 
 
@@ -126,13 +127,17 @@ def uv_set(rec, scv, k):
                     for v in range(vc))
 
 
+# vertex colour byte -> linear: the game multiplies by the stored (gamma-space) colour, glTF COLOR_0 is linear
+LINEAR = [c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in range(256)]
+
+
 def decode_mesh(rec, scv, second_uv, first_uv=0):
     """Little-endian glTF buffers (positions, normals, colours, uv0, uv1 or None, triangle indices).
     first_uv / second_uv: UV set indices for uv0 and uv1 (None: no uv1).
 
     Record: +0x1C offsets word (normal byte 3, colour byte 0), +0x24 counts (lo16 vertices, hi16 indices),
     +0x40 vertex offset, +0x58 stride word, +0x5C index offset. Vertex: f32x3 position, packed 11/11/10 normal,
-    RGBA8 colour (0xFF = 1.0; the game's shaders multiply the diffuse by it), half2 UV sets."""
+    RGBA8 colour (0xFF = 1.0; the game's shaders multiply the diffuse by it; RGB exported linear), half2 UV sets."""
     vc, ic = u32(rec, 0x24) & 0xFFFF, u32(rec, 0x24) >> 16
     voff, ioff = u32(rec, 0x40), u32(rec, 0x5C)
     offs = u32(rec, 0x1C)
@@ -146,7 +151,8 @@ def decode_mesh(rec, scv, second_uv, first_uv=0):
         n = (_signed(w & 0x7FF, 11) / 1023, _signed((w >> 11) & 0x7FF, 11) / 1023, _signed(w >> 22, 10) / 511)
         ln = (n[0] ** 2 + n[1] ** 2 + n[2] ** 2) ** 0.5 or 1
         nrm += struct.pack('<3f', n[0] / ln, n[1] / ln, n[2] / ln)
-        col += struct.pack('<4f', *(c / 255 for c in scv[o + coff:o + coff + 4]))
+        c = scv[o + coff:o + coff + 4]
+        col += struct.pack('<4f', *(LINEAR[x] for x in c[:3]), c[3] / 255)
         t0 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0 + 4 * first_uv))
         if second_uv is not None:
             t1 += struct.pack('<2f', *struct.unpack_from('>2e', scv, o + uv0 + 4 * second_uv))

@@ -34,9 +34,11 @@ struct LayerParams {
     tint: array<vec4<f32>, 3>,
     // per layer: texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
     layer_alpha: array<vec4<f32>, 3>,
+    // normal map: uv set, scale, enabled
+    normal: vec4<f32>,
 }
 
-// Bindless: index table at binding 100 (slots 50-66), parameters at 101, textures in the shared arrays.
+// Bindless: index table at binding 100 (slots 50-68), parameters at 101, textures in the shared arrays.
 struct LayerIndices {
     params: u32,
     base: u32, base_sampler: u32,
@@ -47,6 +49,7 @@ struct LayerIndices {
     layer2: u32, layer2_sampler: u32,
     mask2: u32, mask2_sampler: u32,
     alpha_mask: u32, alpha_mask_sampler: u32,
+    normal: u32, normal_sampler: u32,
 }
 
 @if(BINDLESS) {
@@ -71,9 +74,11 @@ struct LayerIndices {
 @group(constants::MATERIAL_BIND_GROUP) @binding(64) var mask2_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(65) var alpha_mask_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(66) var alpha_mask_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(67) var normal_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(68) var normal_sampler: sampler;
 }
 
-// texture k: 0 base, 1/2 layer 0 colour/mask, 3/4 layer 1, 5/6 layer 2, 7 alpha mask
+// texture k: 0 base, 1/2 layer 0 colour/mask, 3/4 layer 1, 5/6 layer 2, 7 alpha mask, 8 normal map
 fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
 @if(BINDLESS) {
     let t = layer_indices[slot];
@@ -87,6 +92,7 @@ fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
         case 5u: { tex = t.layer2; smp = t.layer2_sampler; }
         case 6u: { tex = t.mask2; smp = t.mask2_sampler; }
         case 7u: { tex = t.alpha_mask; smp = t.alpha_mask_sampler; }
+        case 8u: { tex = t.normal; smp = t.normal_sampler; }
         default: {}
     }
     return textureSample(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv);
@@ -100,6 +106,7 @@ fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
         case 5u: { return textureSample(layer2_texture, layer2_sampler, uv); }
         case 6u: { return textureSample(mask2_texture, mask2_sampler, uv); }
         case 7u: { return textureSample(alpha_mask_texture, alpha_mask_sampler, uv); }
+        case 8u: { return textureSample(normal_texture, normal_sampler, uv); }
         default: { return textureSample(base_texture, base_sampler, uv); }
     }
 }
@@ -120,6 +127,7 @@ fn sample_level(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
         case 5u: { tex = t.layer2; smp = t.layer2_sampler; }
         case 6u: { tex = t.mask2; smp = t.mask2_sampler; }
         case 7u: { tex = t.alpha_mask; smp = t.alpha_mask_sampler; }
+        case 8u: { tex = t.normal; smp = t.normal_sampler; }
         default: {}
     }
     return textureSampleLevel(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv, 0.0);
@@ -133,6 +141,7 @@ fn sample_level(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
         case 5u: { return textureSampleLevel(layer2_texture, layer2_sampler, uv, 0.0); }
         case 6u: { return textureSampleLevel(mask2_texture, mask2_sampler, uv, 0.0); }
         case 7u: { return textureSampleLevel(alpha_mask_texture, alpha_mask_sampler, uv, 0.0); }
+        case 8u: { return textureSampleLevel(normal_texture, normal_sampler, uv, 0.0); }
         default: { return textureSampleLevel(base_texture, base_sampler, uv, 0.0); }
     }
 }
@@ -150,6 +159,7 @@ fn texture_size(slot: u32, k: u32) -> vec2<u32> {
         case 5u: { tex = t.layer2; }
         case 6u: { tex = t.mask2; }
         case 7u: { tex = t.alpha_mask; }
+        case 8u: { tex = t.normal; }
         default: {}
     }
     return textureDimensions(bindless_textures_2d[tex]);
@@ -163,6 +173,7 @@ fn texture_size(slot: u32, k: u32) -> vec2<u32> {
         case 5u: { return textureDimensions(layer2_texture); }
         case 6u: { return textureDimensions(mask2_texture); }
         case 7u: { return textureDimensions(alpha_mask_texture); }
+        case 8u: { return textureDimensions(normal_texture); }
         default: { return textureDimensions(base_texture); }
     }
 }
@@ -247,6 +258,21 @@ fn channel(v: vec4<f32>, c: f32) -> f32 {
     return v.x;
 }
 
+// Normal mapping without vertex tangents (these meshes carry UV sets in TANGENT): the tangent frame from screen-space
+// derivatives of the position and the normal map's UVs (a cotangent frame).
+fn perturb_normal(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, tn: vec3<f32>) -> vec3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let len = max(dot(t, t), dot(b, b));
+    if len <= 0.0 {
+        return n;
+    }
+    let s = inverseSqrt(len);
+    return normalize(mat3x3<f32>(t * s, b * s, n) * tn);
+}
+
 fn vertex_alpha(in: VertexOutput) -> f32 {
     var a = 1.0;
 @if(VERTEX_COLORS)
@@ -265,6 +291,12 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let params = get_params(slot);
 
     let base = sample(slot, 0u, address(slot, 0u, uv_set(in, params.base.x) * params.base.y, params.base.z));
+    // derivatives in uniform control flow, for the normal map below
+    let normal_uv = uv_set(in, params.normal.x) * params.normal.y;
+    let dp1 = dpdx(in.world_position.xyz);
+    let dp2 = dpdy(in.world_position.xyz);
+    let duv1 = dpdx(normal_uv);
+    let duv2 = dpdy(normal_uv);
     var colour = srgb_to_linear(base.rgb) * params.base_tint.rgb;
 
     // Unused layers and masks are skipped. The branches depend only on per-material parameters, so a
@@ -298,6 +330,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
 @if(VERTEX_COLORS)
     colour *= in.color.rgb;
+
+    if params.normal.z > 0.5 {
+        let tn = sample_level(slot, 8u, normal_uv).rgb * 2.0 - 1.0;
+        pbr_input.N = perturb_normal(pbr_input.N, dp1, dp2, duv1, duv2, tn);
+    }
 
     pbr_input.material.base_color = vec4<f32>(colour, alpha);
     pbr_input.material.base_color = alpha_discard(

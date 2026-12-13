@@ -1,5 +1,7 @@
 //! Texture bug reports. F toggles report mode: a crosshair, and a readout of the
-//! surface under it. 1 (texture / material) or 2 (object) then asks for a typed
+//! surface under it, outlined (object bounds, mesh wireframe, hit triangle). Tab
+//! steps to the next surface along the ray, through transparent and cut-out ones.
+//! 1 (texture / material) or 2 (object) then asks for a typed
 //! description (Enter saves, Esc cancels) and logs that surface, appending a line
 //! to `reports/reports.jsonl` and saving `reports/<id>.png`. While typing, the
 //! other controls are paused (see [`not_typing`]).
@@ -11,9 +13,12 @@
 use std::io::Write;
 
 use bevy::{
+    camera::primitives::Aabb,
     camera_controller::free_camera::FreeCameraState,
+    gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     gltf::GltfMaterialName,
     input::{keyboard::{Key, KeyboardInput}, ButtonState},
+    shape::Aabb3d,
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
     prelude::*,
     text::FontSize,
@@ -24,16 +29,26 @@ use crate::{camera::ExposureCompensation, world::{ZoneMesh, ZoneName, ASSETS_DIR
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ReportMode>()
+        .init_gizmo_group::<ReportGizmos>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
             (
                 toggle.run_if(not_typing),
-                (probe.run_if(not_typing), text_entry, report).chain().run_if(|m: Res<ReportMode>| m.active),
+                (pick.run_if(not_typing), probe.run_if(not_typing), text_entry, report, highlight)
+                    .chain()
+                    .run_if(|m: Res<ReportMode>| m.active),
                 pause_camera.run_if(resource_changed::<ReportMode>),
             ),
         );
 }
+
+/// Outlines of the reported surface, drawn over everything.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct ReportGizmos;
+
+/// Above this many triangles, the targeted mesh is outlined by its bounds instead of its wireframe.
+const WIREFRAME_MAX_TRIANGLES: usize = 20_000;
 
 /// Run condition for the app's other key bindings: false while a report note is being typed.
 pub fn not_typing(mode: Res<ReportMode>) -> bool {
@@ -47,6 +62,8 @@ const REASONS: [(KeyCode, &str); 2] = [(KeyCode::Digit1, "texture/material"), (K
 pub struct ReportMode {
     active: bool,
     target: Option<Target>,
+    /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
+    pick: usize,
     last: String,
     /// The reason and the description being typed for it, about `target` (frozen meanwhile).
     note: Option<(&'static str, String)>,
@@ -55,6 +72,12 @@ pub struct ReportMode {
 /// The surface under the crosshair.
 #[derive(Clone)]
 struct Target {
+    /// The mesh primitive hit, and the glTF node (scene object) it belongs to.
+    entity: Entity,
+    node: Entity,
+    /// Its position among the surfaces along the ray, and their count.
+    index: usize,
+    hits: usize,
     zone: String,
     lod: bool,
     object: String,
@@ -71,6 +94,7 @@ impl Default for ReportMode {
         Self {
             active: std::env::var("THPG_REPORT").is_ok_and(|v| v == "1"),
             target: None,
+            pick: 0,
             last: String::new(),
             note: None,
         }
@@ -83,7 +107,10 @@ struct ReportUi;
 #[derive(Component)]
 struct ReportText;
 
-fn setup(mut commands: Commands, mode: Res<ReportMode>) {
+fn setup(mut commands: Commands, mode: Res<ReportMode>, mut gizmos: ResMut<GizmoConfigStore>) {
+    let (config, _) = gizmos.config_mut::<ReportGizmos>();
+    config.depth_bias = -1.0;
+    config.line.width = 1.5;
     let visibility = if mode.active { Visibility::Inherited } else { Visibility::Hidden };
     commands
         .spawn((
@@ -126,9 +153,17 @@ fn toggle(
 ) {
     if keys.just_pressed(KeyCode::KeyF) {
         mode.active = !mode.active;
+        mode.pick = 0;
         for mut v in &mut ui {
             *v = if mode.active { Visibility::Inherited } else { Visibility::Hidden };
         }
+    }
+}
+
+/// Tab: target the next surface along the ray (through transparent and cut-out surfaces), wrapping to the front.
+fn pick(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
+    if keys.just_pressed(KeyCode::Tab) {
+        mode.pick += 1;
     }
 }
 
@@ -144,12 +179,18 @@ fn probe(
     let Some(size) = camera.logical_viewport_size() else { return };
     let Ok(ray) = camera.viewport_to_world(transform, size / 2.0) else { return };
     let filter = |e: Entity| meshes.contains(e);
-    let settings = MeshRayCastSettings::default().with_filter(&filter);
-    mode.target = ray_cast.cast_ray(ray, &settings).first().and_then(|(entity, hit)| {
+    let settings = MeshRayCastSettings::default().with_filter(&filter).never_early_exit();
+    let hits = ray_cast.cast_ray(ray, &settings);
+    if !hits.is_empty() && mode.pick >= hits.len() {
+        mode.pick = 0;
+    }
+    let (index, count) = (mode.pick, hits.len());
+    mode.target = hits.get(index).and_then(|(entity, hit)| {
         let (zone_mesh, material, child_of) = meshes.get(*entity).ok()?;
         // primitive -> glTF node (named by the object's node checksum) -> ... -> zone scene root
-        let object = parents.get(child_of.parent()).ok().and_then(|(n, ..)| n).map_or("?".into(), |n| n.to_string());
-        let mut e = child_of.parent();
+        let node = child_of.parent();
+        let object = parents.get(node).ok().and_then(|(n, ..)| n).map_or("?".into(), |n| n.to_string());
+        let mut e = node;
         let zone = loop {
             let (_, up, zone) = parents.get(e).ok()?;
             if let Some(z) = zone {
@@ -158,6 +199,10 @@ fn probe(
             e = up?.parent();
         };
         Some(Target {
+            entity: *entity,
+            node,
+            index,
+            hits: count,
             zone,
             lod: zone_mesh.lod,
             object,
@@ -171,11 +216,13 @@ fn probe(
     });
     let target = match &mode.target {
         Some(t) => format!(
-            "{} {}  object {}  material {}\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
+            "{} {}  object {}  material {}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
             t.zone,
             if t.lod { "(LOD)" } else { "" },
             t.object,
             t.material,
+            t.index + 1,
+            t.hits,
             t.point.x,
             t.point.y,
             t.point.z,
@@ -192,6 +239,63 @@ fn probe(
 fn pause_camera(mode: Res<ReportMode>, mut cameras: Query<&mut FreeCameraState>) {
     for mut camera in &mut cameras {
         camera.enabled = mode.note.is_none();
+    }
+}
+
+/// Outlines the target: the object's bounds in cyan, the hit mesh (its material) as a yellow wireframe, the hit
+/// triangle in red.
+fn highlight(
+    mode: Res<ReportMode>,
+    mut gizmos: Gizmos<ReportGizmos>,
+    primitives: Query<(&Mesh3d, &GlobalTransform, &Aabb)>,
+    children: Query<&Children>,
+    meshes: Res<Assets<Mesh>>,
+) {
+    let Some(t) = &mode.target else { return };
+    let corners = |aabb: &Aabb, tf: &GlobalTransform| -> [Vec3; 8] {
+        let (lo, hi) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
+        std::array::from_fn(|i| {
+            tf.transform_point(Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            ))
+        })
+    };
+    // object bounds: all primitives of the glTF node, in world space
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for e in children.iter_descendants(t.node) {
+        if let Ok((_, tf, aabb)) = primitives.get(e) {
+            for p in corners(aabb, tf) {
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+        }
+    }
+    if lo.x <= hi.x {
+        let centre = (lo + hi) / 2.0;
+        gizmos.aabb_3d(Aabb3d::new(centre, (hi - lo) / 2.0), Transform::IDENTITY, Color::srgb(0.2, 0.9, 1.0));
+    }
+    let Ok((mesh, tf, aabb)) = primitives.get(t.entity) else { return };
+    let Some(mesh) = meshes.get(&mesh.0) else { return };
+    let Some(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()) else { return };
+    let vertex = |i: usize| tf.transform_point(Vec3::from(positions[i]));
+    let indices: Vec<usize> = match mesh.indices() {
+        Some(idx) => idx.iter().collect(),
+        None => (0..positions.len()).collect(),
+    };
+    let yellow = Color::srgb(1.0, 0.85, 0.1);
+    if indices.len() / 3 <= WIREFRAME_MAX_TRIANGLES {
+        for tri in indices.chunks_exact(3) {
+            let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+            gizmos.linestrip([a, b, c, a], yellow);
+        }
+    } else {
+        let (lo, hi) = corners(aabb, tf).iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
+        gizmos.aabb_3d(Aabb3d::new((lo + hi) / 2.0, (hi - lo) / 2.0), Transform::IDENTITY, yellow);
+    }
+    if let Some(tri) = t.triangle.and_then(|k| indices.get(3 * k..3 * k + 3)) {
+        let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+        gizmos.linestrip([a, b, c, a], Color::srgb(1.0, 0.15, 0.15));
     }
 }
 
