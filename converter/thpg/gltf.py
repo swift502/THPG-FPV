@@ -4,17 +4,20 @@ import struct
 
 FLOAT, USHORT = 5126, 5123
 ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER = 34962, 34963
-REPEAT, LINEAR, LINEAR_MIPMAP_LINEAR = 10497, 9729, 9987
+REPEAT, CLAMP_TO_EDGE, LINEAR, LINEAR_MIPMAP_LINEAR = 10497, 33071, 9729, 9987
 
 
 class Gltf:
     def __init__(self, generator):
         self.j = {'asset': {'version': '2.0', 'generator': generator}, 'scene': 0, 'scenes': [{'nodes': []}],
                   'nodes': [], 'meshes': [], 'materials': [], 'textures': [], 'images': [],
-                  'samplers': [{'wrapS': REPEAT, 'wrapT': REPEAT, 'magFilter': LINEAR,
-                                'minFilter': LINEAR_MIPMAP_LINEAR}],
+                  # sampler k: bit 0 clamps S (U), bit 1 T (V)
+                  'samplers': [{'wrapS': CLAMP_TO_EDGE if k & 1 else REPEAT,
+                                'wrapT': CLAMP_TO_EDGE if k & 2 else REPEAT,
+                                'magFilter': LINEAR, 'minFilter': LINEAR_MIPMAP_LINEAR} for k in range(4)],
                   'accessors': [], 'bufferViews': [], 'buffers': [{'byteLength': 0}]}
         self.bin = bytearray()
+        self._images = {}
         self._textures = {}
 
     def accessor(self, data, ctype, count, typ, target, components=0):
@@ -32,12 +35,14 @@ class Gltf:
         self.j['accessors'].append(a)
         return len(self.j['accessors']) - 1
 
-    def texture(self, uri):
-        if uri not in self._textures:
+    def texture(self, uri, clamp=0):
+        if uri not in self._images:
             self.j['images'].append({'uri': uri})
-            self.j['textures'].append({'source': len(self.j['images']) - 1, 'sampler': 0})
-            self._textures[uri] = len(self.j['textures']) - 1
-        return self._textures[uri]
+            self._images[uri] = len(self.j['images']) - 1
+        if (uri, clamp) not in self._textures:
+            self.j['textures'].append({'source': self._images[uri], 'sampler': clamp})
+            self._textures[uri, clamp] = len(self.j['textures']) - 1
+        return self._textures[uri, clamp]
 
     def add(self, key, item):
         self.j[key].append(item)

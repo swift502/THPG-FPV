@@ -230,15 +230,25 @@ def uv_of(coord):
     return {'tc': n, 'comp': c, 'scale': consts}
 
 
-def describe_colour(t):
-    """A layer colour component: tex(u).c * consts -> {unit, uv, tint}."""
+def describe_colour(t, lit=False):
+    """A layer colour component: tex(u).c * consts -> {unit, uv, tint}. With lit, the colour may also be multiplied
+    by vertex colour and lighting terms and have a specular term added, as in shaders lighting each layer before the
+    lerp; the textured diffuse term must then be sampled with mesh UVs."""
+    if lit and t[0] == 'add':
+        ds = [d for d in (describe_colour(x, True) for x in (t[1], t[2])) if d]
+        return ds[0] if len(ds) == 1 else None
     fs = factors(t)
     texs = [f for f in fs if f[0] == 'tex']
     if len(texs) != 1:
         return None
     tx = texs[0]
     rest = [f for f in fs if f is not tx]
-    if any(f[0] != 'c' for f in rest):
+    if lit:
+        uv = (uv_of(tx[3][0]), uv_of(tx[3][1]))
+        if not (uv[0] and uv[1] and uv[0]['tc'] < 2) or any(f[0] == 'tex' for f in rest):
+            return None
+        rest = [f for f in rest if f[0] == 'c']
+    elif any(f[0] != 'c' for f in rest):
         return None
     return {'unit': tx[1], 'channel': tx[4], 'uv': (uv_of(tx[3][0]), uv_of(tx[3][1])),
             'tint': [(f[1], f[2]) for f in rest]}
@@ -269,26 +279,30 @@ def recipe(text):
     for v in p.regs.values():
         walk(v[0], lambda n: cands.append(n) if n[0] == 'add' else None)
 
-    def chain(t):
+    def chain(t, lit):
         out = []
         while True:
             lp = lerp_parts(t)
-            if not lp or not describe_colour(lp[1]):
+            if not lp or not describe_colour(lp[1], lit):
                 return out, t
+            if lit and not all(f['uv'][0] and f['uv'][0]['tc'] < 2 for f in describe_alpha(lp[2]) if 'tex' in f) or \
+                    lit and not any('tex' in f for f in describe_alpha(lp[2])):
+                return out, t  # lit chains also lerp lighting terms; real layers are masked by mesh-UV textures
             out.append(lp)
             t = lp[0]
 
     best = None
-    for c in cands:
-        ch, b = chain(c)
-        if ch and describe_colour(b) and (best is None or len(ch) > len(best[0])):
-            best = (ch, b)
+    for lit in (False, True):
+        for c in cands:
+            ch, b = chain(c, lit)
+            if ch and describe_colour(b, lit) and (best is None or len(ch) > len(best[0])):
+                best = (ch, b, lit)
     res = {'layers': []}
     if best:
-        ch, base = best
-        res['base'] = describe_colour(base)
+        ch, base, lit = best
+        res['base'] = describe_colour(base, lit)
         for P, L, a in reversed(ch):
-            res['layers'].append({'colour': describe_colour(L), 'alpha': describe_alpha(a)})
+            res['layers'].append({'colour': describe_colour(L, lit), 'alpha': describe_alpha(a)})
     else:
         texs = []
         walk(out_rgb[0], lambda n: texs.append(n) if n[0] == 'tex' and n[1] < 12 and n[2] == 'TEX2D' else None)

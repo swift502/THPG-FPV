@@ -103,6 +103,9 @@ struct Source {
     scale: f32,
     #[serde(default = "white")]
     tint: [f32; 3],
+    /// the game's address mode: bit 0 clamps U, bit 1 V (otherwise wrap)
+    #[serde(default)]
+    clamp: u32,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +114,8 @@ struct Mask {
     uv: u32,
     scale: f32,
     channel: u32,
+    #[serde(default)]
+    clamp: u32,
 }
 
 #[derive(Deserialize)]
@@ -126,8 +131,6 @@ struct Layer {
     #[serde(flatten)]
     source: Source,
     alpha: Alpha,
-    #[serde(default)]
-    clamp: bool,
 }
 
 #[derive(Deserialize)]
@@ -189,7 +192,12 @@ fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &A
         Vec4::new(a.tex as u32 as f32, a.vc as u32 as f32, uv, scale)
     };
     let mut params = LayerParams {
-        base: Vec4::new(r.base.uv as f32, r.base.scale, 0.0, 0.0),
+        base: Vec4::new(
+            r.base.uv as f32,
+            r.base.scale,
+            r.base.clamp as f32,
+            r.alpha.mask.as_ref().map_or(0, |m| m.clamp) as f32,
+        ),
         base_tint: Vec3::from(r.base.tint).extend(r.alpha.value),
         alpha: alpha_vec(&r.alpha),
         channels: Vec4::new(r.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32, 0.0, 0.0, 0.0),
@@ -201,7 +209,8 @@ fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &A
         ..default()
     };
     for (i, l) in r.layers.iter().take(3).enumerate() {
-        params.layer[i] = Vec4::new(l.source.uv as f32, l.source.scale, 1.0, l.clamp as u32 as f32);
+        let mask_clamp = l.alpha.mask.as_ref().map_or(0, |m| m.clamp);
+        params.layer[i] = Vec4::new(l.source.uv as f32, l.source.scale, 1.0, (l.source.clamp + 4 * mask_clamp) as f32);
         params.tint[i] = Vec3::from(l.source.tint).extend(l.alpha.value);
         params.layer_alpha[i] = alpha_vec(&l.alpha);
         params.channels[i + 1] = l.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32;

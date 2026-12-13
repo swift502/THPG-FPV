@@ -64,7 +64,11 @@ fn fps(
     }
 }
 
-fn update(mode: Res<LodMode>, ev: Res<ExposureCompensation>, mut help: Single<&mut Text, With<HelpText>>) {
+fn update(
+    mode: Res<LodMode>,
+    ev: Res<ExposureCompensation>,
+    mut help: Single<&mut Text, With<HelpText>>,
+) {
     if !mode.is_changed() && !ev.is_changed() {
         return;
     }

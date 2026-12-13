@@ -33,14 +33,6 @@ class Texture:
             self._normal = abs(r - 128) < 24 and abs(g - 128) < 24 and b > 200 and min(p[2::4]) > 100
         return self._normal
 
-    def clear_border(self, channel=3):
-        """Whether the outermost pixels of a channel are (nearly) all 0: transparent (alpha) or masked out (a mask's
-        red). Such decals and their masks are drawn once rather than tiled."""
-        p, w, h = self.rgba(), self.w, self.h
-        border = [p[(y * w + x) * 4 + channel] for x in range(w) for y in (0, h - 1)] + \
-                 [p[(y * w + x) * 4 + channel] for y in range(h) for x in (0, w - 1)]
-        return sum(border) < 12 * len(border)
-
     def mean(self):
         """Mean RGBA, 0-1."""
         p, n = self.rgba(), self.w * self.h

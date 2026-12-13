@@ -20,7 +20,7 @@ import bevy_pbr::render::{
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 struct LayerParams {
-    // uv set, scale, -, -
+    // uv set, scale, clamp bits (bit 0: U, bit 1: V), alpha mask clamp bits
     base: vec4<f32>,
     // rgb tint, alpha value
     base_tint: vec4<f32>,
@@ -28,7 +28,7 @@ struct LayerParams {
     alpha: vec4<f32>,
     // mask channels: alpha mask, layer 0, 1, 2
     channels: vec4<f32>,
-    // per layer: uv set, scale, enabled, clamp (a decal: drawn once, inside its 0-1 UV square)
+    // per layer: uv set, scale, enabled, clamp bits (colour + 4 * mask)
     layer: array<vec4<f32>, 3>,
     // per layer: rgb tint, alpha value
     tint: array<vec4<f32>, 3>,
@@ -138,6 +138,50 @@ fn sample_level(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
 }
 }
 
+fn texture_size(slot: u32, k: u32) -> vec2<u32> {
+@if(BINDLESS) {
+    let t = layer_indices[slot];
+    var tex = t.base;
+    switch k {
+        case 1u: { tex = t.layer0; }
+        case 2u: { tex = t.mask0; }
+        case 3u: { tex = t.layer1; }
+        case 4u: { tex = t.mask1; }
+        case 5u: { tex = t.layer2; }
+        case 6u: { tex = t.mask2; }
+        case 7u: { tex = t.alpha_mask; }
+        default: {}
+    }
+    return textureDimensions(bindless_textures_2d[tex]);
+}
+@else {
+    switch k {
+        case 1u: { return textureDimensions(layer0_texture); }
+        case 2u: { return textureDimensions(mask0_texture); }
+        case 3u: { return textureDimensions(layer1_texture); }
+        case 4u: { return textureDimensions(mask1_texture); }
+        case 5u: { return textureDimensions(layer2_texture); }
+        case 6u: { return textureDimensions(mask2_texture); }
+        case 7u: { return textureDimensions(alpha_mask_texture); }
+        default: { return textureDimensions(base_texture); }
+    }
+}
+}
+
+// The game's per-texture address mode (bit 0: clamp U, bit 1: clamp V; otherwise wrap). The samplers
+// repeat, so clamping stops half a texel inside the edge, where bilinear filtering doesn't wrap.
+fn address(slot: u32, k: u32, uv: vec2<f32>, bits: f32) -> vec2<f32> {
+    let b = u32(bits);
+    if b == 0u {
+        return uv;
+    }
+    let h = 0.5 / vec2<f32>(texture_size(slot, k));
+    var r = uv;
+    if (b & 1u) != 0u { r.x = clamp(r.x, h.x, 1.0 - h.x); }
+    if (b & 2u) != 0u { r.y = clamp(r.y, h.y, 1.0 - h.y); }
+    return r;
+}
+
 fn get_params(slot: u32) -> LayerParams {
 @if(BINDLESS)
     return layer_params[layer_indices[slot].params];
@@ -220,7 +264,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     let params = get_params(slot);
 
-    let base = sample(slot, 0u, uv_set(in, params.base.x) * params.base.y);
+    let base = sample(slot, 0u, address(slot, 0u, uv_set(in, params.base.x) * params.base.y, params.base.z));
     var colour = srgb_to_linear(base.rgb) * params.base_tint.rgb;
 
     // Unused layers and masks are skipped. The branches depend only on per-material parameters, so a
@@ -231,21 +275,15 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             continue;
         }
         let f = params.layer_alpha[i];
-        let uv = uv_set(in, layer.x) * layer.y;
-        let texel = sample_level(slot, 1u + 2u * i, uv);
+        let bits = u32(layer.w);
+        let texel = sample_level(slot, 1u + 2u * i,
+            address(slot, 1u + 2u * i, uv_set(in, layer.x) * layer.y, f32(bits & 3u)));
         var w = params.tint[i].w;
-        // a decal: drawn once, where its own UVs and its mask's are inside the 0-1 square
-        if layer.w > 0.5 {
-            let mask_uv = uv_set(in, f.z) * f.w;
-            if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))
-                || (f.z >= 0.0 && (any(mask_uv < vec2<f32>(0.0)) || any(mask_uv > vec2<f32>(1.0)))) {
-                w = 0.0;
-            }
-        }
         if f.x > 0.5 { w *= texel.a; }
         if f.y > 0.5 { w *= vertex_alpha(in); }
         if f.z >= 0.0 {
-            w *= channel(sample_level(slot, 2u + 2u * i, uv_set(in, f.z) * f.w), params.channels[i + 1u]);
+            let mask_uv = address(slot, 2u + 2u * i, uv_set(in, f.z) * f.w, f32(bits >> 2u));
+            w *= channel(sample_level(slot, 2u + 2u * i, mask_uv), params.channels[i + 1u]);
         }
         colour = mix(colour, srgb_to_linear(texel.rgb) * params.tint[i].rgb, clamp(w, 0.0, 1.0));
     }
@@ -254,7 +292,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     if params.alpha.x > 0.5 { alpha *= base.a; }
     if params.alpha.y > 0.5 { alpha *= vertex_alpha(in); }
     if params.alpha.z >= 0.0 {
-        alpha *= channel(sample_level(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w), params.channels.x);
+        let mask_uv = address(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w, params.base.w);
+        alpha *= channel(sample_level(slot, 7u, mask_uv), params.channels.x);
     }
 
 @if(VERTEX_COLORS)

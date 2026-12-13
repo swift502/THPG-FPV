@@ -1,6 +1,7 @@
 """Zone -> glTF export. See README "Conversion" for the material rules."""
 import math
 import os
+import re
 import shutil
 import struct
 
@@ -25,8 +26,11 @@ BLURRY = 4.0
 # a hard cut-out would make their soft edges (decals, stains) solid.
 BLEND_TEST_MAX = 8
 
-# Shaders not exported: e2d4e7a3 scrolls a texture over the mesh (waterfalls), which a static material can't show.
-SKIPPED_SHADERS = {0xE2D4E7A3}
+CFV = qbkey('CreatedFromVariable')
+
+# Alternate states: objects (from different creation variables) whose bounds match within this (metres) are one
+# prop in two states, of which only one is kept.
+ALT_STATE_TOLERANCE = 0.3
 
 # Water normal maps repeat about this often (metres), whatever the mesh's UVs.
 WATER_TILE_METRES = 4.0
@@ -139,13 +143,13 @@ class SceneExport:
             return 1.0
         return v[0]
 
-    def png(self, tex, suffix, rgba):
+    def png(self, tex, suffix, rgba, clamp=0):
         name = '%08x%s.png' % (tex.key, suffix)
         path = os.path.join(self.tex_dir, name)
         if not os.path.exists(path):
             with open(path, 'wb') as f:
                 f.write(T.png(rgba(), tex.w, tex.h))
-        return self.g.texture('textures/' + name)
+        return self.g.texture('textures/' + name, clamp)
 
     def cutout_mask(self, m, roles, base):
         """Mask layer of a cut-out shader: the last layer before the world-map and env slots. Only simple shaders
@@ -170,8 +174,6 @@ class SceneExport:
         m = self.materials.get(key)
         if not m:
             return None, None, 1.0, False
-        if m.shader in SKIPPED_SHADERS:
-            return None
         additive = m.blend == S.BLEND_ADDITIVE
         if additive and m.flags & S.SHAFT_FLAG:
             return None  # light shafts / beams: glTF has no additive blending, they'd be solid blobs
@@ -182,12 +184,13 @@ class SceneExport:
         roles = self.roles(m)
         mat = {'name': '%08x' % key, 'doubleSided': True,
                'pbrMetallicRoughness': {'metallicFactor': 0.0, 'roughnessFactor': 0.9}}
-        normal = next((self.textures.get(k) for k, r in zip(m.textures, roles) if r == 'N'), None)
+        n = next((i for i, r in enumerate(roles) if r == 'N'), None)
+        normal = self.textures.get(m.textures[n]) if n is not None else None
         if roles[:1] == 'N' and normal and self.layer_count(m, roles) == 0:
             # Water: the game's shader draws it from scrolling normal maps and reflections alone, with no diffuse.
             # The app recognises the name and animates the normal map.
             mat.update(name='water_%08x' % key, alphaMode='BLEND',
-                       normalTexture={'index': self.png(normal, '_n', lambda: T.normal_map(normal))})
+                       normalTexture={'index': self.png(normal, '_n', lambda: T.normal_map(normal), m.address[n])})
             mat['pbrMetallicRoughness'] = {'baseColorFactor': WATER_COLOUR, 'metallicFactor': 0.0,
                                            'roughnessFactor': 0.05}
             return self.g.add('materials', mat), None, 1.0, True
@@ -210,14 +213,14 @@ class SceneExport:
                 if not mask and self.layer_count(m, roles) > MASK_SHADER_LAYERS:
                     alpha_test = 0  # nothing in the exported material for the test to act on
             if additive:
-                index = self.png(base, '_add', lambda: T.additive(base))
+                index = self.png(base, '_add', lambda: T.additive(base), m.address[b])
             elif mask:
-                index = self.png(base, '_m%08x' % mask.key, lambda: T.masked(base, mask.cutout_mask()))
+                index = self.png(base, '_m%08x' % mask.key, lambda: T.masked(base, mask.cutout_mask()), m.address[b])
             else:
-                index = self.png(base, '', base.rgba)
+                index = self.png(base, '', base.rgba, m.address[b])
             pbr['baseColorTexture'] = {'index': index}
         if normal:
-            mat['normalTexture'] = {'index': self.png(normal, '_n', lambda: T.normal_map(normal))}
+            mat['normalTexture'] = {'index': self.png(normal, '_n', lambda: T.normal_map(normal), m.address[n])}
         if flat and 'E' in roles:
             # a flat tint with an environment map: glass, polished metal; reflections carry the look
             pbr['metallicFactor'], pbr['roughnessFactor'] = 0.8, 0.08
@@ -227,7 +230,7 @@ class SceneExport:
             # the game's baked lighting; world maps read the last UV sets, in slot order
             count = len(world_slots)
             lightmap = self.textures[m.textures[world_slots[0]]]
-            ref = {'index': self.png(lightmap, '', lightmap.rgba), 'texCoord': 1}
+            ref = {'index': self.png(lightmap, '', lightmap.rgba, m.address[world_slots[0]]), 'texCoord': 1}
             if (base is None or flat) and self.layer_count(m, roles) == 0 and 'E' not in roles:
                 # only placeholders: the surface's shading comes entirely from the world map (cloth, tarps), tinted
                 pbr['baseColorTexture'] = ref
@@ -290,7 +293,7 @@ class SceneExport:
             if uri is None:
                 return None
             return {'tex': uri, 'uv': a['mask']['uv'], 'scale': scale(a['mask']['scale']),
-                    'channel': 'xyzw'.index(a['mask']['ch'])}
+                    'channel': 'xyzw'.index(a['mask']['ch']), 'clamp': m.address[a['mask']['slot']]}
 
         # Guards: a recipe that doesn't fit this material (a decoding mistake, or a program variant the log never
         # showed) falls back to the plain export, which handles flat tints, glass and normal-map-first shaders.
@@ -309,10 +312,16 @@ class SceneExport:
         base_tex = tex(b['slot'], True)
         if base_tex is None:
             return None
-        out = {'base': {'tex': base_tex, 'uv': b['uv'], 'scale': scale(b['scale']), 'tint': tint(b['tint'])},
-               'alpha': {'tex': recipe['alpha']['tex'], 'vc': recipe['alpha']['vc'],
-                         'value': round(ref(recipe['alpha']['const']), 4), 'mask': mask(recipe['alpha'])},
-               'layers': []}
+        alpha = {'tex': recipe['alpha']['tex'], 'vc': recipe['alpha']['vc'],
+                 'value': round(ref(recipe['alpha']['const']), 4), 'mask': mask(recipe['alpha'])}
+        am = recipe['alpha']['mask']
+        if am and (am['slot'] >= len(roles) or roles[am['slot']] != 'L'):
+            # the recipe's alpha reads an environment / normal map here: that program variant writes something else
+            # to alpha (the log never showed this material's); its cut-out is the base texture's alpha
+            alpha = {'tex': True, 'vc': False, 'value': 1.0, 'mask': None}
+        out = {'base': {'tex': base_tex, 'uv': b['uv'], 'scale': scale(b['scale']), 'tint': tint(b['tint']),
+                        'clamp': m.address[b['slot']]},
+               'alpha': alpha, 'layers': []}
         for L in recipe['layers']:
             if L['slot'] >= len(roles) or roles[L['slot']] != 'L':
                 continue  # the material fills this layer's slot with something else (a world map): unused
@@ -324,22 +333,18 @@ class SceneExport:
             if self.textures[m.textures[L['slot']]].placeholder() and not a['mask']:
                 continue  # an unused layer slot
             out['layers'].append({'tex': t, 'uv': L['uv'], 'scale': scale(L['scale']), 'tint': tint(L['tint']),
+                                  'clamp': m.address[L['slot']],
                                   'alpha': {'tex': a['tex'], 'vc': a['vc'], 'value': round(weight, 4),
-                                            'mask': mask(a)},
-                                  # decals (transparent border) are drawn once, not repeated
-                                  'clamp': self.textures[m.textures[L['slot']]].clear_border() or (
-                                      a['mask'] is not None and m.textures[a['mask']['slot']] in self.textures and
-                                      self.textures[m.textures[a['mask']['slot']]].clear_border(
-                                          'xyzw'.index(a['mask']['ch'])))})
+                                            'mask': mask(a)}})
         if any(x['mask'] and x['mask']['uv'] > 3 for x in [out['alpha']] + [l['alpha'] for l in out['layers']]):
             return None
         mat = {'name': '%08x' % key, 'doubleSided': True, 'extras': {'thpg_layers': out},
                'pbrMetallicRoughness': {'metallicFactor': 0.0, 'roughnessFactor': 0.9}}
         # Transparent draws can't batch, so blending is kept only where the recipe can really fade: an alpha below 1
         # or vertex alpha. Texture alpha and masks alone are cut-outs (as in most of the game's blended layers).
-        base_alpha = recipe['alpha']['tex'] and self.textures[m.textures[b['slot']]].has_alpha()
+        base_alpha = out['alpha']['tex'] and self.textures[m.textures[b['slot']]].has_alpha()
         cutout = base_alpha or out['alpha']['mask'] is not None
-        fades = out['alpha']['value'] < 0.999 or recipe['alpha']['vc'] and key in self.vertex_alpha
+        fades = out['alpha']['value'] < 0.999 or out['alpha']['vc'] and key in self.vertex_alpha
         if m.alpha_test and not (m.blend == S.BLEND_ALPHA and m.alpha_test <= BLEND_TEST_MAX):
             mat['alphaMode'], mat['alphaCutoff'] = 'MASK', round(m.alpha_test / 255, 3)
         elif m.blend == S.BLEND_ALPHA and fades:
@@ -349,20 +354,33 @@ class SceneExport:
         self.layered.add(key)
         return self.g.add('materials', mat), None, 1.0, False
 
-    def export(self, out_path, include_hidden, center=None, instances=()):
+    def export(self, out_path, include_hidden, center=None, instances=(), gated=None, removed=(), local=()):
         """Write the scene under one root node placed at `center` (default: the centre of its own bounds), with
         vertices relative to it, so every mesh shares the zone's origin for distance-based LOD switching.
-        `instances`: (master object key, position, quaternion, scale) of node-array placements of hidden master
-        objects (props modelled around their own origin). Returns (stats, center, bounds min, bounds max)."""
+        `instances`: (master object key, position, quaternion, scale, creation variable or None) of node-array
+        placements of hidden master objects (props modelled around their own origin).
+        `gated`: {object owner: (creation variable, node count of that variable)} of objects not created at level
+        start but by a script variable (unlocked areas, game progress); they're kept, except alternate states (see
+        resolve_alternates). `removed`: owners left out (breakables). `local`: LevelObject owners, modelled around
+        their own origin and placed only through `instances`, even when created at level start. Returns (stats, center, bounds min, bounds max)."""
         g = self.g
-        stats = {'objects': 0, 'hidden_skipped': 0, 'unsupported_skipped': 0, 'triangles': 0, 'instances': 0}
+        gated = gated or {}
+        stats = {'objects': 0, 'hidden_skipped': 0, 'unsupported_skipped': 0, 'triangles': 0, 'instances': 0,
+                 'gated': 0, 'alternates_dropped': 0, 'breakables': 0}
         masters = {m for m, *_ in instances}
-        decoded = []  # (owner, [(material index, pos, nrm, col, t0, t1, idx)])
+        decoded = []  # (owner, [(material index, pos, nrm, col, t0, t1, idx)], bounds, variable or None)
         master_meshes = {}
-        lo, hi = [float('inf')] * 3, [float('-inf')] * 3
         for obj in S.objects(self.scn):
-            master = obj.owner in masters and not obj.created
-            if not obj.created and not include_hidden and not master:
+            if obj.owner in removed and obj.owner not in masters:
+                stats['breakables'] += 1
+                continue
+            master = obj.owner in masters and (not obj.created or obj.owner in local)
+            if obj.owner in local and not master:
+                stats['hidden_skipped'] += 1
+                continue
+            g_ = None if obj.created or include_hidden or master else gated.get(obj.owner)
+            var = g_[0] if g_ else None
+            if not obj.created and not include_hidden and not master and var is None:
                 stats['hidden_skipped'] += 1
                 continue
             meshes = self.decode_object(obj, stats)
@@ -371,23 +389,31 @@ class SceneExport:
             if master:
                 master_meshes[obj.owner] = meshes
                 continue
+            blo, bhi = [float('inf')] * 3, [float('-inf')] * 3
             for m in meshes:
                 p = m[1]
                 for k in range(3):
-                    lo[k], hi[k] = min(lo[k], *p[k::3]), max(hi[k], *p[k::3])
-            decoded.append((obj.owner, meshes))
+                    blo[k], bhi[k] = min(blo[k], *p[k::3]), max(bhi[k], *p[k::3])
+            decoded.append((obj.owner, meshes, (blo, bhi), var))
+        decoded, losers = resolve_alternates(decoded, gated, stats)
+        instances = [i for i in instances if i[4] not in losers]
+        lo, hi = [float('inf')] * 3, [float('-inf')] * 3
+        for _, _, (blo, bhi), var in decoded:
+            stats['gated'] += var is not None
+            for k in range(3):
+                lo[k], hi[k] = min(lo[k], blo[k]), max(hi[k], bhi[k])
         if not decoded:
             lo = hi = [0.0] * 3
         if center is None:
             center = [(a + b) / 2 for a, b in zip(lo, hi)]
         root = g.add('nodes', {'name': 'zone', 'translation': center, 'children': []})
         g.j['scenes'][0]['nodes'].append(root)
-        for owner, meshes in decoded:
+        for owner, meshes, _, _ in decoded:
             node = g.add('nodes', {'name': '%08x' % owner, 'mesh': self.mesh(meshes, center, stats)})
             g.j['nodes'][root]['children'].append(node)
             stats['objects'] += 1
         shared = {}
-        for k, (master, pos, rot, scale) in enumerate(instances):
+        for k, (master, pos, rot, scale, _) in enumerate(instances):
             if master not in master_meshes:
                 continue
             if master not in shared:
@@ -493,20 +519,213 @@ def quaternion(angles):
     return mul(mul(q(1, angles[1]), q(0, angles[0])), q(2, angles[2]))
 
 
-def node_instances(nodes):
-    """Placements of master objects: levelgeometry nodes with a `mastername`, created at level start."""
+def same_bounds(a, b):
+    return all(abs(a[0][k] - b[0][k]) < ALT_STATE_TOLERANCE and abs(a[1][k] - b[1][k]) < ALT_STATE_TOLERANCE
+               for k in range(3))
+
+
+def resolve_alternates(decoded, gated, stats):
+    """Drop alternate states among gated objects. A gated object matching the bounds of one created at start is a
+    replacement for it (dropped); gated objects matching ones of another variable link the two variables, and of
+    each linked group only the variable with the most nodes is kept. Returns (kept objects, dropped variables)."""
+    same = same_bounds
+    parent = {}
+    def find(v):
+        while parent.setdefault(v, v) != v:
+            v = parent[v]
+        return v
+    dropped = set()
+    for i, (owner, _, box, var) in enumerate(decoded):
+        if var is None:
+            continue
+        for other, _, obox, ovar in decoded:
+            if ovar == var or not same(box, obox):
+                continue
+            if ovar is None:
+                dropped.add(owner)
+            else:
+                parent[find(var)] = find(ovar)
+    groups = {}
+    for v in list(parent):
+        groups.setdefault(find(v), []).append(v)
+    counts = dict(gated.values())
+    losers = set()
+    for vs in groups.values():
+        keep = min(vs, key=lambda v: (-counts.get(v, 0), str(v)))  # a variable may be a tuple of them
+        losers.update(v for v in vs if v != keep)
+    kept = [d for d in decoded if d[0] not in dropped and d[3] not in losers]
+    stats['alternates_dropped'] = len(decoded) - len(kept)
+    return kept, losers
+
+
+def mission_scripts(data_dir):
+    """The scripts and node arrays of all missions (MISSIONS/*.PAK.PS3), concatenated."""
+    out = []
+    mdir = os.path.join(data_dir, 'MISSIONS')
+    for name in sorted(os.listdir(mdir)) if os.path.isdir(mdir) else ():
+        if name.upper().endswith('.PAK.PS3'):
+            files = pak_files(os.path.join(mdir, name))
+            out += [files[k] for k in (qbkey('.qb'), qbkey('.nqb')) if k in files]
+    return b''.join(out)
+
+
+def mission_variable(var, missions):
+    """Whether a creation variable is set by a mission: its objects are that mission's set (a competition stage),
+    not part of the world, and aren't exported."""
+    for v in var if isinstance(var, tuple) else (var,):
+        if isinstance(v, int) and (struct.pack('>I', v) in missions or struct.pack('<I', v) in missions):
+            return True
+    return False
+
+
+def lzss(src, size):
+    """Decompress a script body (LZSS: 4 KiB window starting at 4078, flag byte per 8 items, LSB first)."""
+    ring, r, out, i, flags = bytearray(4096), 4078, bytearray(), 0, 0
+    while len(out) < size and i < len(src):
+        flags >>= 1
+        if not flags & 0x100:
+            flags, i = src[i] | 0xFF00, i + 1
+        if flags & 1:
+            run, i = src[i:i + 1], i + 1
+        else:
+            off, n = src[i] | (src[i + 1] & 0xF0) << 4, (src[i + 1] & 0x0F) + 3
+            run, i = bytes(ring[(off + k) & 4095] for k in range(n)), i + 2
+        for c in run:
+            out.append(c)
+            ring[r], r = c, (r + 1) & 4095
+    return bytes(out)
+
+
+def qb_scripts(qb):
+    """{name: decompressed body} of the script items (type 0x00200700) of a QB file, or of QB.PAB's concatenation."""
+    out, i = {}, 0
+    while True:
+        i = qb.find(b'\x00\x20\x07\x00', i)
+        if i < 0 or i + 32 > len(qb):
+            return out
+        name, _, _, _, _, usize, csize = struct.unpack_from('>7I', qb, i + 4)
+        if 0 < csize <= usize < 1 << 20 and i + 32 + csize <= len(qb):
+            body = qb[i + 32:i + 32 + csize]
+            try:
+                out.setdefault(name, lzss(body, usize) if csize < usize else body)
+            except IndexError:
+                pass
+        i += 4
+
+
+# The global script setting every world-state variable to its initial value: `{ var = 0|1 }` structs in a row.
+WORLD_STATE_SCRIPT = 0x4C763C30
+# `area_unlock_*` structs (QB.PAB) list per locked area the variables of its unlocked state (open gate, ramps, the
+# tunnel boat) and of its locked state (closed gate and doors).
+UNLOCKED_VARS, LOCKED_VARS = 0x798AF645, 0xED79286A
+
+
+def world_state(data_dir):
+    """{creation variable: created?} of the world as at game start, but with every area unlocked."""
+    pab = open(os.path.join(data_dir, 'PAK', 'QB.PAB.PS3'), 'rb').read()
+    script = qb_scripts(pab).get(WORLD_STATE_SCRIPT, b'')
+    state = {struct.unpack('<I', v)[0]: struct.unpack('<i', x)[0] != 0
+             for v, x in re.findall(rb'\x03\x16(.{4})\x17(.{4})\x04', script, re.S)}
+    for key, value in ((UNLOCKED_VARS, True), (LOCKED_VARS, False)):
+        # struct item: 008c0000 key value-offset next-offset, then the checksum array: 00010d00 count [offset] items
+        for m in re.finditer(re.escape(b'\x00\x8c\x00\x00' + struct.pack('>I', key)), pab):
+            i = m.end() + 8
+            if pab[i:i + 4] == b'\x00\x01\x0d\x00':
+                n = struct.unpack_from('>I', pab, i + 4)[0]
+                for v in struct.unpack_from('>%dI' % n, pab, i + 8 + (4 if n > 1 else 0)):
+                    state[v] = value
+    return state
+
+
+def created_at_start(var, state):
+    """Whether objects of a creation variable exist in the default world (unknown variables: yes)."""
+    return all(state.get(v, True) for v in (var if isinstance(var, tuple) else (var,)))
+
+
+TS = qbkey('TriggerScript')
+TRIGGER_KEYS = {qbkey(k) for k in ('name', 'pos', 'angles', 'class', 'CollisionMode', 'CreatedFromVariable',
+                                    'TriggerScript')}
+
+
+def gated_objects(nodes, missions, state):
+    """{node name: (creation variable, node count of that variable)} of nodes created by a script variable
+    (`CreatedFromVariable`) rather than at level start. Left out: variables off in the default world (world_state)
+    or set by a mission (mission_variable), and bare trigger volumes: nodes with only a `TriggerScript` and
+    `CollisionMode` besides the placement, which are invisible walls closing locked areas."""
+    count, out = {}, {}
+    for n in nodes:
+        if isinstance(n, dict) and CFV in n:
+            count[n[CFV]] = count.get(n[CFV], 0) + 1
+    for n in nodes:
+        if isinstance(n, dict) and CFV in n and qbkey('name') in n and not (TS in n and set(n) <= TRIGGER_KEYS):
+            if not mission_variable(n[CFV], missions) and created_at_start(n[CFV], state):
+                out[n[qbkey('name')]] = (n[CFV], count[n[CFV]])
+    return out
+
+
+# Objects removed by hand that no rule catches: the museum's timed grate, river foam masks.
+REMOVED = {'Z_MUSEUM_INT': {0xE9E2F7DE}, 'Z_BW_BRIDGE': {0xB0ACA0EB}, 'Z_PB_BRIDGE': {0x6BCEA4B0}}
+KILL_NAME = b'\x16' + struct.pack('<I', qbkey('Kill')) + b'\x16' + struct.pack('<I', qbkey('name')) + b'\x07'
+
+
+def breakables(files, zone):
+    """Names of the zone's objects a script destroys (`Kill name = X`), directly or by passing the object as `name`
+    to a script that kills `<name>` (node TriggerScripts calling a shared break script): breakable glass, crates,
+    boards. Left out so the drone can fly through, plus REMOVED."""
+    scripts = {}
+    for key in (qbkey('.qb'), qbkey('.nqb')):
+        if key in files:
+            scripts.update(qb_scripts(files[key]))
+    out, killers = set(REMOVED.get(zone, ())), set()
+    name_le, name_be = struct.pack('<I', qbkey('name')), struct.pack('>I', qbkey('name'))
+    for name, body in scripts.items():
+        for m in re.finditer(re.escape(KILL_NAME), body):
+            arg = body[m.end():m.end() + 5]
+            if arg[:1] == b'\x16':
+                out.add(struct.unpack('<I', arg[1:])[0])
+            elif arg[:2] == b'\x2d\x16':  # <name>
+                killers.add(name)
+        # `Kill` with a packed struct argument (0x4a): ... 008d0000 name object, both big-endian
+        for m in re.finditer(re.escape(KILL_NAME[:5]) + rb'\x4a', body):
+            out.update(struct.unpack('>I', t)[0]
+                       for t in re.findall(re.escape(name_be) + rb'(.{4})', body[m.end():m.end() + 40], re.S))
+    for body in scripts.values():
+        for m in re.finditer(rb'\x16(.{4})', body, re.S):
+            if struct.unpack('<I', m.group(1))[0] in killers:
+                args = body[m.end():m.end() + 60]
+                out.update(struct.unpack('<I', t)[0]
+                           for t in re.findall(rb'\x16' + re.escape(name_le) + rb'\x07\x16(.{4})', args, re.S))
+                out.update(struct.unpack('>I', t)[0] for t in re.findall(re.escape(name_be) + rb'(.{4})', args, re.S))
+    return out
+
+
+def node_instances(nodes, missions, state, removed=()):
+    """Placements of master objects: levelgeometry nodes with a `mastername`, and LevelObject nodes (their scene
+    object, modelled around its own origin, is the master), created at level start or by a script variable that no
+    mission sets, and not in `removed`: (master, position, quaternion, scale, variable or None)."""
     out = []
     for n in nodes:
-        if not isinstance(n, dict) or qbkey('mastername') not in n:
+        if not isinstance(n, dict) or n.get(qbkey('name')) in removed:
             continue
-        if qbkey('CreatedAtStart') not in n.get(FLAGS, ()):
+        if n.get(qbkey('class')) == qbkey('levelobject') and qbkey('name') in n:
+            n = {**n, qbkey('mastername'): n[qbkey('name')]}
+        if qbkey('mastername') not in n:
+            continue
+        if qbkey('CreatedAtStart') not in n.get(FLAGS, ()) and CFV not in n:
+            continue
+        if CFV in n and (mission_variable(n[CFV], missions) or not created_at_start(n[CFV], state)):
             continue
         scale = n.get(qbkey('scale'), (1.0, 1.0, 1.0))
         if isinstance(scale, float):
             scale = (scale,) * 3
         out.append((n[qbkey('mastername')], tuple(n.get(qbkey('pos'), (0.0, 0.0, 0.0))),
-                    quaternion(n.get(qbkey('angles'), (0.0, 0.0, 0.0))), tuple(scale)))
+                    quaternion(n.get(qbkey('angles'), (0.0, 0.0, 0.0))), tuple(scale), n.get(CFV)))
     return out
+
+
+def level_objects(nodes):
+    return {n[qbkey('name')] for n in nodes
+            if isinstance(n, dict) and n.get(qbkey('class')) == qbkey('levelobject') and qbkey('name') in n}
 
 
 def node_array(nqb, zone):
@@ -521,10 +740,10 @@ def spawn_point(nodes):
     return DEFAULT_SPAWN
 
 
-def export_zone(data_dir, zone, out_dir, global_tex, parent=None):
+def export_zone(data_dir, zone, out_dir, global_tex, missions, state, parent=None):
     """Write <out_dir>/<zone>/<zone>.glb, <zone>_LOD.glb (when the zone has one) and textures/. Returns the
-    world.json entry. `parent`: the world.json entry of the segment this zone belongs to (see PART_OF); the zone then
-    shares its origin and LOD switching."""
+    world.json entry. `missions`: mission_scripts(); `state`: world_state(). `parent`: the world.json entry of the
+    segment this zone belongs to (see PART_OF); the zone then shares its origin and LOD switching."""
     zones = os.path.join(data_dir, 'ZONES')
     zdir = os.path.join(out_dir, zone)
     shutil.rmtree(zdir, ignore_errors=True)
@@ -536,9 +755,11 @@ def export_zone(data_dir, zone, out_dir, global_tex, parent=None):
     vram = pak_files(os.path.join(zones, zone + '_VRAM.PAK.PS3'))
     nodes = node_array(files.get(qbkey('.nqb')), zone)
     entry = {'spawn': spawn_point(nodes), 'glb': '%s/%s.glb' % (zone, zone)}
+    removed = breakables(files, zone)
     stats, center, lo, hi = SceneExport(files, vram, global_tex, tex_dir).export(
         os.path.join(out_dir, entry['glb']), include_hidden=False, center=parent and parent['center'],
-        instances=node_instances(nodes))
+        instances=node_instances(nodes, missions, state, removed), gated=gated_objects(nodes, missions, state),
+        removed=removed, local=level_objects(nodes))
     if parent:
         entry.update(lod_parent=PART_OF[zone], center=center, radius=parent['radius'])
         entry['stats'] = stats

@@ -6,7 +6,7 @@
 //!
 //! Each line identifies the surface the way the converter does: zone, scene
 //! object (node checksum), material key, plus the hit point, its UV, the
-//! camera pose and whether it was the LOD shell.
+//! camera pose, the exposure compensation (EV) and whether it was the LOD shell.
 
 use std::io::Write;
 
@@ -20,7 +20,7 @@ use bevy::{
     render::view::screenshot::{save_to_disk, Screenshot},
 };
 
-use crate::world::{ZoneMesh, ZoneName, ASSETS_DIR};
+use crate::{camera::ExposureCompensation, world::{ZoneMesh, ZoneName, ASSETS_DIR}};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ReportMode>()
@@ -202,6 +202,7 @@ fn text_entry(
     mut mode: ResMut<ReportMode>,
     mut commands: Commands,
     camera: Single<&GlobalTransform, With<Camera3d>>,
+    ev: Res<ExposureCompensation>,
     mut text: Single<&mut Text, With<ReportText>>,
 ) {
     let events: Vec<_> = input.read().filter(|e| e.state == ButtonState::Pressed).cloned().collect();
@@ -212,7 +213,7 @@ fn text_entry(
                 let target = mode.target.clone();
                 mode.note = None;
                 mode.last = match target {
-                    Some(t) => write_report(&t, reason, note.trim(), &mut commands, camera.translation()),
+                    Some(t) => write_report(&t, reason, note.trim(), &mut commands, camera.translation(), ev.0),
                     None => "nothing to report".into(),
                 };
                 return;
@@ -250,7 +251,7 @@ fn report(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
 }
 
 /// Appends the report line and saves the screenshot; returns the status message.
-fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, eye: Vec3) -> String {
+fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, eye: Vec3, ev: f32) -> String {
     let dir = std::path::Path::new(ASSETS_DIR).parent().unwrap().join("reports");
     let _ = std::fs::create_dir_all(&dir);
     let id = std::time::SystemTime::now()
@@ -268,6 +269,7 @@ fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, e
         "normal": [t.normal.x, t.normal.y, t.normal.z],
         "uv0": t.uv.map(|uv| [uv.x, uv.y]),
         "triangle": t.triangle,
+        "ev": ev,
         "camera": format!("{},{},{},{},{},{}", eye.x, eye.y, eye.z, t.point.x, t.point.y, t.point.z),
     });
     let written = std::fs::OpenOptions::new()

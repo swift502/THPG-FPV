@@ -14,7 +14,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from thpg.export import PART_OF, export_zone, global_textures, world_zones  # noqa: E402
+from thpg.export import PART_OF, export_zone, global_textures, mission_scripts, world_state, world_zones  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAME_PATH_FILE = os.path.join(ROOT, '.game-path')
@@ -52,6 +52,8 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     start = time.time()
     global_tex = global_textures(data_dir)
+    missions = mission_scripts(data_dir)
+    state = world_state(data_dir)
     zones = [z.upper() for z in a.zones] if a.zones else world_zones(data_dir)
     # a zone that is part of a segment needs that segment converted first
     zones += [PART_OF[z] for z in zones if z in PART_OF and PART_OF[z] not in zones]
@@ -61,7 +63,7 @@ def main():
     for zone in zones:
         t = time.time()
         parent = world['zones'].get(PART_OF.get(zone))
-        entry = export_zone(data_dir, zone, a.out, global_tex, parent)
+        entry = export_zone(data_dir, zone, a.out, global_tex, missions, state, parent)
         world['zones'][zone] = entry
         print('%s: %s (%.0f s)' % (zone, ', '.join('%s %s' % (v, k.replace('_', ' '))
                                                     for k, v in entry['stats'].items()), time.time() - t))

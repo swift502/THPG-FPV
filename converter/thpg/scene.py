@@ -17,15 +17,17 @@ def u32(d, o):
 
 class Material:
     """A material record: +0 key, +0xA0 shader, +0xB8 texture count, +0xBC texture key offset, +0xC4 record size,
-    +0xCC flags, +0xD8 blend, +0xE8 alpha-test word (reference in the top byte), then the shader constants as f32x4
+    +0xCC flags, +0xD8 blend, +0xE8 alpha-test word (reference in the top byte), +0xEA one address-mode byte per
+    texture slot (bit 0 clamps U, bit 1 V, bit 2 presumably W; 0 wraps), then the shader constants as f32x4
     vectors from +0x100 up to the texture keys. Their layout depends on the shader; in most shaders +0x110 is an RGBA
     tint and +0x120 holds per-layer UV scales, the diffuse's first (see SceneExport)."""
-    __slots__ = ('key', 'shader', 'textures', 'flags', 'blend', 'alpha_test', 'consts')
+    __slots__ = ('key', 'shader', 'textures', 'flags', 'blend', 'alpha_test', 'consts', 'address')
 
     def __init__(self, d, o):
         self.key, self.shader = u32(d, o), u32(d, o + 0xA0)
         toff = u32(d, o + 0xBC)
         self.textures = [u32(d, o + toff + 4 * k) for k in range(u32(d, o + 0xB8))]
+        self.address = [d[o + 0xEA + k] & 3 for k in range(len(self.textures))]
         self.flags, self.blend, self.alpha_test = u32(d, o + 0xCC), u32(d, o + 0xD8), u32(d, o + 0xE8) >> 24
         self.consts = {a: struct.unpack_from('>4f', d, o + a) for a in range(0x100, toff - 15, 16)}
 
