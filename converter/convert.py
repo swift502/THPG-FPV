@@ -14,6 +14,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from thpg import export  # noqa: E402
 from thpg.export import PART_OF, export_zone, global_textures, mission_scripts, world_state, world_zones  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,7 +36,10 @@ def main():
     ap.add_argument('--game', help='THPG game folder (remembered in .game-path)')
     ap.add_argument('--zones', nargs='+', help='zones to convert (default: every world segment, i.e. zone with a LOD)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'assets'))
+    ap.add_argument('--pink-unmatched', action='store_true',
+                    help='debug: solid pink materials for shaders without a recipe')
     a = ap.parse_args()
+    export.PINK_UNMATCHED = a.pink_unmatched
 
     game = a.game
     if not game and os.path.exists(GAME_PATH_FILE):

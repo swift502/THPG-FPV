@@ -38,6 +38,9 @@ WATER_TILE_METRES = 4.0
 # Linear RGBA of water surfaces: a dark green-blue, slightly see-through; the look comes from reflections.
 WATER_COLOUR = [0.02, 0.045, 0.05, 0.9]
 
+# Debug (convert.py --pink-unmatched): materials whose shader has no recipe come out solid pink.
+PINK_UNMATCHED = False
+
 DEFAULT_SPAWN = [0.0, 0.0, 0.0]
 
 # Zones without a LOD shell that are part of a world segment, in place. Z_MUSEUM_INT holds the Air and Space
@@ -177,6 +180,12 @@ class SceneExport:
         additive = m.blend == S.BLEND_ADDITIVE
         if additive and m.flags & S.SHAFT_FLAG:
             return None  # light shafts / beams: glTF has no additive blending, they'd be solid blobs
+        if PINK_UNMATCHED and m.shader not in RECIPES:
+            self.diffuse_slot[key] = 0
+            return self.g.add('materials', {'name': 'pink_%08x' % m.shader, 'doubleSided': True,
+                                             'pbrMetallicRoughness': {'baseColorFactor': [1.0, 0.0, 1.0, 1.0],
+                                                                      'metallicFactor': 0.0, 'roughnessFactor': 0.9}}), \
+                None, 1.0, False
         if m.shader in RECIPES and not additive:
             layered = self.layered_material(key, m, RECIPES[m.shader])
             if layered is not None:

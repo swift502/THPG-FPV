@@ -3,18 +3,21 @@ own fragment programs as RPCS3 logs and caches them.
 
     python tools/shader_recipes.py --log <rpcs3>/shaderlog --cache <rpcs3>/cache/<serial>/<ppu-...>/shaders_cache/raw
 
+Repeat --log/--cache for several logging runs (each log folder with the raw cache of the same run; back both up before
+clearing the cache for a new run). --keep leaves the entries already in the output, including hand fixes, and only adds
+shaders it lacks. Shaders without a recipe are listed with the reason and their zones.
+
 Needs RPCS3's "Log shader programs" (config.yml, Video section) on while playing, after clearing the game's shader
 cache, so every program is both logged (GLSL) and cached (raw RSX ucode).
 
-1. Raw ucode: texture units in instruction order, and the inline constants (each instruction that reads a constant is
-   followed by it, as four halfword-swapped floats). The engine writes the material's constants into the program, so a
-   cached program carries the values of the material it was first drawn with.
-2. Each logged GLSL program pairs with the raw program that has the same texture unit sequence and constant count.
-3. Each game shader (the material record's +0xA0) pairs with programs whose constants match its materials' constants.
-4. tools/fpsym.py evaluates the GLSL symbolically and finds the diffuse recipe (base layer, lerped layers, alpha factors);
-   constant references become material constant addresses, intersected over all programs of the shader. Where that
-   stays ambiguous (values like 1.0 that most materials share) the usual layout decides: base tint at BASE_TINT, layer
-   i's tint at LAYER_TINT + i * LAYER_STRIDE, each followed by its scales (x colour, y mask); alphas are the tints' w.
+1. The game's material library (tools/material_library.py) holds each shader's fragment program, with named uniforms
+   and the material constant address of each.
+2. The raw cached programs are that ucode with the material's constants filled in: with the constants zeroed, the
+   library program finds its cached copies, and through them their logged GLSL (paired by texture units and constant
+   count). Of several logged programs, depth-pass compiles (no colour output) are dropped, then any whose destination
+   registers don't follow the ucode's.
+3. tools/fpsym.py evaluates the GLSL symbolically and finds the diffuse recipe (base layer, lerped layers, alpha
+   factors); each constant it reads becomes the material address the library names for it.
 """
 import argparse
 import collections
@@ -29,13 +32,13 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, 'converter'))
 import fpsym  # noqa: E402
+from material_library import Library  # noqa: E402
 from convert import find_data_dir  # noqa: E402
 from thpg.pak import pak_files, qbkey  # noqa: E402
 from thpg import scene as S  # noqa: E402
 from thpg.export import world_zones  # noqa: E402
 
 TEXOPS = {0x17, 0x18, 0x19, 0x2E, 0x30}  # TEX, TXP, TXD, TXL, TXB
-ENGINE_UNITS = {12, 13, 14, 15}  # noise and shadow maps
 BASE_TINT, LAYER_TINT, LAYER_STRIDE = 0x110, 0x140, 0x20
 C = 'xyzw'
 
@@ -61,17 +64,63 @@ def parse_ucode(d):
     return texs, consts
 
 
+def masked(d):
+    """(ucode up to its last instruction with the inline constants zeroed, ucode offsets of those constants)."""
+    i, out, offs = 0, bytearray(), []
+    while i + 16 <= len(d):
+        out += d[i:i + 16]
+        w = [swap(x) for x in struct.unpack('>4I', d[i:i + 16])]
+        i += 16
+        if any((w[k] & 3) == 2 for k in (1, 2, 3)):
+            offs.append(i)
+            out += bytes(16)
+            i += 16
+        if w[0] & 1:
+            break
+    return bytes(out), offs
+
+
 def glsl_body(text):
     i = text.find('void fs_main(')
-    return text[i:] if i >= 0 else text
+    return '\n'.join((text[i:] if i >= 0 else text).splitlines())
 
 
-def load_programs(log_dir, cache_dir):
-    """{raw program name: (texture units, constants, GLSL body)} of the logged programs."""
-    raw = {fn: parse_ucode(open(os.path.join(cache_dir, fn), 'rb').read())
-           for fn in os.listdir(cache_dir) if fn.endswith('.fp')}
+def colour_pass(body):
+    """False for programs RPCS3 compiled without colour outputs (depth passes): it strips their colour code."""
+    m = re.search(r'_MRT_BUFFERS_COUNT (\d+)', body)
+    return not m or int(m.group(1)) > 0
+
+
+def ucode_dests(d):
+    """Destination registers ('h0', 'r1', ...) of a raw program's instructions, in order."""
+    i, out = 0, []
+    while i + 16 <= len(d):
+        w = [swap(x) for x in struct.unpack('>4I', d[i:i + 16])]
+        i += 16
+        if not (w[0] >> 30) & 1:
+            out.append(('h' if (w[0] >> 7) & 1 else 'r') + str((w[0] >> 1) & 63))
+        if any((w[k] & 3) == 2 for k in (1, 2, 3)):
+            i += 16
+        if w[0] & 1:
+            break
+    return out
+
+
+def glsl_dests(body):
+    """Destination registers of a logged program's assignments, to tell apart programs logged for the same ucode."""
+    return re.findall(r'^\s*([hr]\d+)(?:\.\w+)?\s*=', body, re.M)
+
+
+def load_programs(log_dir, cache_dir, tag=''):
+    """{raw program name: (texture units, constants, GLSL body, ucode with constants zeroed)} of the logged programs.
+    `tag` prefixes the names, so several logging runs (each a log folder with its own raw cache) can be merged."""
+    raw = {}
+    for fn in os.listdir(cache_dir):
+        if fn.endswith('.fp'):
+            d = open(os.path.join(cache_dir, fn), 'rb').read()
+            raw[fn] = parse_ucode(d) + (masked(d)[0],)
     by_key = collections.defaultdict(list)
-    for fn, (texs, consts) in raw.items():
+    for fn, (texs, consts, _) in raw.items():
         by_key[(tuple(texs), len(consts))].append(fn)
     programs = {}
     for fn in os.listdir(log_dir):
@@ -81,23 +130,23 @@ def load_programs(log_dir, cache_dir):
         seq = tuple(int(x) for x in re.findall(r'TEX\w*\((\d+)', body))
         nconst = max([int(x) for x in re.findall(r'_fetch_constant\((\d+)\)', body)] or [-1]) + 1
         for r in by_key.get((seq, nconst), []):
-            programs.setdefault(r, (raw[r][0], raw[r][1], body))
+            programs.setdefault(tag + r, (raw[r][0], raw[r][1], body, raw[r][2]))
     return programs
-
-
-def material_values(m):
-    return {round(x, 3) for a, v in m.consts.items() if a != 0x100 for x in v if x not in (0.0, 1.0)}
 
 
 def uvset(uv):
     return None if not uv or not uv[0] else 2 * uv[0]['tc'] + (uv[0]['comp'] in 'zw')
 
 
-def skeleton(rec, consts, mat):
-    """Recipe structure plus, per constant reference, the material addresses holding its value."""
+def skeleton(rec, consts, mat, addrs=None):
+    """Recipe structure plus, per constant reference, the material addresses holding its value. `addrs` (constant
+    index: material address) gives them exactly instead."""
     refs = {}
 
     def ref(key, k, comp):
+        if addrs is not None and k in addrs:
+            refs[key] = frozenset({(addrs[k], C.index(comp))})
+            return
         v = consts[k][C.index(comp)] if k < len(consts) else None
         if v is None:
             return
@@ -249,55 +298,68 @@ def recipe_entry(st, refs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--log', required=True, help='RPCS3 shaderlog folder')
-    ap.add_argument('--cache', required=True, help="the game's shaders_cache/raw folder")
+    ap.add_argument('--log', required=True, action='append',
+                    help='RPCS3 shaderlog folder; repeat with --cache for several logging runs')
+    ap.add_argument('--cache', required=True, action='append',
+                    help="the game's shaders_cache/raw folder of the same run as the matching --log")
     ap.add_argument('--game', help='THPG game folder (default: .game-path)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'converter', 'thpg', 'shader_recipes.py'))
+    ap.add_argument('--keep', action='store_true',
+                    help='keep the entries already in --out (including hand fixes); only add shaders it lacks')
     a = ap.parse_args()
+    if len(a.log) != len(a.cache):
+        ap.error('give one --cache per --log')
     game = a.game or open(os.path.join(ROOT, '.game-path'), encoding='utf-8').read().strip()
     data_dir = find_data_dir(game)
-    programs = load_programs(a.log, a.cache)
-    fpvals = {r: {round(x, 3) for c in p[1] for x in c} for r, p in programs.items()}
-    mats = collections.defaultdict(list)
+    programs = {}
+    for i, (log, cache) in enumerate(zip(a.log, a.cache)):
+        programs.update(load_programs(log, cache, '%d:' % i))
+    bodies = collections.defaultdict(set)
+    for units, consts, body, mk in programs.values():
+        if colour_pass(body):
+            bodies[mk].add(body)
+    lib = Library(os.path.join(data_dir, 'FXFILES', 'MATERIALLIBRARY.BIN.PS3'))
+    mats, zones = collections.defaultdict(list), collections.defaultdict(set)
     for zone in world_zones(data_dir):
         scn = pak_files(os.path.join(data_dir, 'ZONES', zone + '.PAK.PS3'))[qbkey('.scn')]
         for m in S.materials(scn).values():
             mats[m.shader].append(m)
-    table, stats = {}, collections.Counter()
+            zones[m.shader].add(zone)
+    kept = {}
+    if a.keep and os.path.exists(a.out):
+        scope = {}
+        exec(open(a.out, encoding='utf-8').read(), scope)
+        kept = scope['RECIPES']
+    table, stats, missing = dict(kept), collections.Counter(), []
     for shader, ml in sorted(mats.items()):
-        nslots = len(ml[0].textures)
-        cands = []
-        for r, (units, consts, body) in programs.items():
-            u = set(units) - ENGINE_UNITS
-            if not u or max(u) >= nslots:
-                continue
-            best = max(((len(material_values(m) & fpvals[r]), len(material_values(m) & fpvals[r]) /
-                         max(1, len(material_values(m))), m) for m in ml if material_values(m)),
-                       key=lambda x: (x[1], x[0]), default=None)
-            if best and best[1] >= 0.8:
-                cands.append((best[0], len(u), r, best[2]))
-        if not cands:
-            stats['no program'] += 1
+        if shader in kept:
+            stats['kept'] += 1
             continue
-        # most matching constants first, then the program using most of the shader's texture slots
-        cands.sort(key=lambda c: (-c[0], -c[1]))
-        parsed = []
-        for n, _, r, m in cands:
-            rec, _ = fpsym.recipe(programs[r][2])
-            st, refs = skeleton(rec, programs[r][1], m)
-            parsed.append((n, json.dumps(st, sort_keys=True), st, refs, r))
-        # The engine builds per-material programs without the layers a material leaves unused, so the program with the
-        # most layers shows the shader's full recipe. Only programs using all of the best match's texture units
-        # qualify, matching at least half as many constants: shaders with few constants also match unrelated programs.
-        best_units = set(programs[cands[0][2]][0]) - ENGINE_UNITS
-        full = [p for p in parsed if best_units <= set(programs[p[4]][0]) and p[0] >= max(2, parsed[0][0] / 2)] or parsed[:1]
-        top = max(full, key=lambda p: (len(p[2]['layers']), p[0]))[1]
-        group = [p for p in full if p[1] == top]
-        st = group[0][2]
+        if shader not in lib.shaders:
+            stats['not in library'] += 1
+            missing.append((shader, 'not in the material library'))
+            continue
+        ucode, names = lib.fragment(shader)
+        mk, offs = masked(ucode)
+        found = bodies.get(mk, set())
+        if len(found) > 1:
+            found = {b for b in found if glsl_dests(b) == ucode_dests(ucode)}
+        recs = {}
+        for b in found:
+            rec = fpsym.recipe(b)[0]
+            recs[json.dumps(rec, sort_keys=True, default=str)] = rec
+        if len(recs) != 1:
+            stats['not logged' if not recs else 'ambiguous'] += 1
+            missing.append((shader, 'program not logged' if not recs else 'several logged programs fit'))
+            continue
+        layout = lib.layout(shader)
+        addrs = {k: layout[names[o]] for k, o in enumerate(offs) if names.get(o) in layout}
+        st, refs = skeleton(next(iter(recs.values())), parse_ucode(ucode)[1], ml[0], addrs)
         if not st['base']:
             stats['no base'] += 1
+            missing.append((shader, 'no diffuse base'))
             continue
-        table[shader] = recipe_entry(st, resolve(st, [p[3] for p in group], ml))
+        table[shader] = recipe_entry(st, resolve(st, [refs], ml))
         stats['layered' if table[shader]['layers'] else 'single'] += 1
     with open(a.out, 'w', encoding='utf-8', newline='\n') as f:
         f.write('"""Generated by tools/shader_recipes.py from the game\'s fragment programs; see that file and README '
@@ -309,6 +371,9 @@ def main():
             f.write('    0x%08X: %r,\n' % (shader, e))
         f.write('}\n')
     print('%d shaders: %s -> %s' % (len(mats), dict(stats), a.out))
+    for shader, why in missing:
+        print('  no recipe: %08x (%d materials, %s) %s' % (shader, len(mats[shader]), why,
+                                                          ' '.join(sorted(zones[shader]))))
 
 
 if __name__ == '__main__':
