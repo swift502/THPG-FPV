@@ -259,17 +259,21 @@ fn channel(v: vec4<f32>, c: f32) -> f32 {
 }
 
 // Normal mapping without vertex tangents (these meshes carry UV sets in TANGENT): the tangent frame from screen-space
-// derivatives of the position and the normal map's UVs (a cotangent frame).
+// derivatives of the position and the normal map's UVs (a cotangent frame). T follows +u, B +v (the game's maps: x
+// along N x tangent = +u, y along its stored tangent = +v).
 fn perturb_normal(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, tn: vec3<f32>) -> vec3<f32> {
     let dp2perp = cross(dp2, n);
     let dp1perp = cross(n, dp1);
     let t = dp2perp * duv1.x + dp1perp * duv2.x;
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
     let len = max(dot(t, t), dot(b, b));
-    if len <= 0.0 {
+    // the solve's determinant, dot(dp1, dp2perp), is dropped for its sign: negative wherever the screen's derivative
+    // basis is left-handed about n (wgpu's y-down framebuffer), which would flip the frame
+    let det = dot(dp1, dp2perp);
+    if len <= 0.0 || det == 0.0 {
         return n;
     }
-    let s = inverseSqrt(len);
+    let s = inverseSqrt(len) * sign(det);
     return normalize(mat3x3<f32>(t * s, b * s, n) * tn);
 }
 

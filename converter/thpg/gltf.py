@@ -48,7 +48,28 @@ class Gltf:
         self.j[key].append(item)
         return len(self.j[key]) - 1
 
+    def _prune_textures(self):
+        """Drop textures no material references (some are registered on paths that end up not using them), and
+        their images: Bevy's glTF loader loads every texture, as sRGB unless a material uses it as a normal map, so
+        an orphaned normal map could win the load of a path another file uses as linear data."""
+        refs = []
+        for m in self.j['materials']:
+            pbr = m.get('pbrMetallicRoughness', {})
+            refs += [t for t in (pbr.get('baseColorTexture'), pbr.get('metallicRoughnessTexture'),
+                                 m.get('normalTexture'), m.get('occlusionTexture'), m.get('emissiveTexture')) if t]
+        keep = sorted({t['index'] for t in refs})
+        tex_map = {old: new for new, old in enumerate(keep)}
+        imgs = sorted({self.j['textures'][i]['source'] for i in keep})
+        img_map = {old: new for new, old in enumerate(imgs)}
+        self.j['textures'] = [dict(self.j['textures'][i], source=img_map[self.j['textures'][i]['source']])
+                              for i in keep]
+        self.j['images'] = [self.j['images'][i] for i in imgs]
+        for t in refs:
+            t['index'] = tex_map[t['index']]
+        self._images = self._textures = None  # indices are final now
+
     def save(self, path):
+        self._prune_textures()
         while len(self.bin) % 4:
             self.bin.append(0)
         self.j['buffers'][0]['byteLength'] = len(self.bin)

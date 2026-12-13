@@ -270,6 +270,20 @@ def describe_alpha(t):
     return out
 
 
+def fetch_uv(p, unit):
+    """(u, v) coordinates (uv_of each) of the first 2D fetch of a texture unit with mesh UVs, anywhere in a program's
+    registers (e.g. the normal map, which feeds lighting rather than the diffuse chain); None if it has none."""
+    found = []
+    for v in p.regs.values():
+        for comp in v:
+            walk(comp, lambda n: found.append(n) if n[0] == 'tex' and n[1] == unit and n[2] == 'TEX2D' else None)
+    for t in found:
+        uv = (uv_of(t[3][0]), uv_of(t[3][1]))
+        if uv[0] and uv[1]:
+            return uv
+    return None
+
+
 def is_cube(t):
     """A colour sampled from an environment map (possibly tinted): a cube map, or a texture read at computed, non-mesh
     coordinates (RPCS3 compiles the same program with the env map as 2D or 3D, depending on what was bound)."""

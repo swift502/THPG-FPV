@@ -179,13 +179,27 @@ class SceneExport:
             return 1.0
         return v[0]
 
+    @staticmethod
+    def reflective(m, roles):
+        """Reflects an environment map all over (glass, polished metal). Terrain shaders' WetCube reflects only where
+        their WetMask paints wet patches: grass, roads and pavements stay matte."""
+        names = SAMPLERS.get(m.shader)
+        return any(r == 'E' and not (names and names[i] == 'WetCube') for i, r in enumerate(roles))
+
     def png(self, tex, suffix, rgba, clamp=0):
+        """glTF texture index of a texture written as a PNG."""
+        return self.g.texture(self.png_file(tex, suffix, rgba), clamp)
+
+    def png_file(self, tex, suffix, rgba):
+        """A texture written as a PNG, without a glTF texture: the uri. The layered materials' textures are files of
+        their own, never glTF textures: Bevy's glTF loader loads every glTF texture (sRGB unless a material uses it
+        as a normal map, with the glTF's sampler), and a path loaded twice keeps the first load's settings."""
         name = '%08x%s.png' % (tex.key, suffix)
         path = os.path.join(self.tex_dir, name)
         if not os.path.exists(path):
             with open(path, 'wb') as f:
                 f.write(T.png(rgba(), tex.w, tex.h))
-        return self.g.texture('textures/' + name, clamp)
+        return 'textures/' + name
 
     def cutout_mask(self, m, roles, base):
         """Mask layer of a cut-out shader: the last layer before the world-map and env slots. Only simple shaders
@@ -264,7 +278,7 @@ class SceneExport:
             pbr['baseColorTexture'] = {'index': index}
         if normal:
             mat['normalTexture'] = {'index': self.png(normal, '_n', lambda: T.normal_map(normal), m.address[n])}
-        if flat and 'E' in roles:
+        if flat and self.reflective(m, roles):
             # a flat tint with an environment map: glass, polished metal; reflections carry the look
             pbr['metallicFactor'], pbr['roughnessFactor'] = 0.8, 0.08
         world_slots = [i for i, r in enumerate(roles) if r == 'W']
@@ -322,12 +336,7 @@ class SceneExport:
             if t.usage == 1 or t.key in self.world:
                 return None
             # its own file: the app loads layer textures as linear data, apart from the glTF's sRGB textures
-            name = '%08x_l.png' % t.key
-            path = os.path.join(self.tex_dir, name)
-            if not os.path.exists(path):
-                with open(path, 'wb') as f:
-                    f.write(T.png(t.rgba(), t.w, t.h))
-            return 'textures/' + name
+            return self.png_file(t, '_l', t.rgba)
 
         def mask(a):
             if not a or not a['mask']:
@@ -376,13 +385,18 @@ class SceneExport:
         out = {'base': {'tex': base_tex, 'uv': base_uv, 'scale': scale(b['scale']), 'tint': tint(b['tint']),
                         'clamp': m.address[b['slot']]},
                'alpha': alpha, 'layers': []}
-        # the base's normal map (Pass0Normal, else the first), on the base's UV set and scale
-        n = next((i for i, r in enumerate(roles) if r == 'N' and (not names or names[i] == 'Pass0Normal')),
-                 next((i for i, r in enumerate(roles) if r == 'N'), None))
+        # the normal map: its own fetch (UV set and tiling, often not the diffuse's: m_psPass0Tiling.y,
+        # m_psNormalTiling); recipes without one (kept from older logs) use the Pass0Normal slot on the base's
+        rn = recipe.get('normal')
+        n = rn['slot'] if rn and rn['slot'] < len(roles) and roles[rn['slot']] == 'N' else next(
+            (i for i, r in enumerate(roles) if r == 'N' and (not names or names[i] == 'Pass0Normal')),
+            next((i for i, r in enumerate(roles) if r == 'N'), None))
         normal = self.textures.get(m.textures[n]) if n is not None else None
         if normal and not normal.placeholder():
-            self.png(normal, '_n', lambda: T.normal_map(normal), m.address[n])
-            out['normal'] = {'tex': 'textures/%08x_n.png' % normal.key, 'uv': base_uv, 'scale': out['base']['scale']}
+            nuv, nscale = (rn['uv'], scale(rn['scale'])) if rn and rn['slot'] == n and rn['uv'] <= 3 else \
+                (base_uv, out['base']['scale'])
+            out['normal'] = {'tex': self.png_file(normal, '_ln', lambda: T.normal_map(normal)), 'uv': nuv,
+                             'scale': nscale}
         # a colour layer on UV coordinates as coarse as a world map's (repeating less than every WORLD_UV_METRES) is one
         # flat colour over the mesh: the vertex program feeds that layer other coordinates. Masks on coarse sets are
         # leaf patches, as in the game.
@@ -415,14 +429,18 @@ class SceneExport:
             return None  # only the flat tint: the plain export draws it
         mat = {'name': '%08x' % key, 'doubleSided': bool(m.flags & S.TWO_SIDED_FLAG), 'extras': {'thpg_layers': out},
                'pbrMetallicRoughness': {'metallicFactor': 0.0, 'roughnessFactor': 0.9}}
-        if 'E' in roles and (flat or m.blend == S.BLEND_ALPHA):
+        if self.reflective(m, roles) and (flat or m.blend == S.BLEND_ALPHA):
             mat['pbrMetallicRoughness']['roughnessFactor'] = 0.1  # glass: the game reflects its environment map
         # Transparent draws can't batch, so blending is kept only where the recipe can really fade: an alpha below 1
         # or vertex alpha. Texture alpha and masks alone are cut-outs (as in most of the game's blended layers).
         base_alpha = out['alpha']['tex'] and self.textures[m.textures[b['slot']]].has_alpha()
         cutout = base_alpha or out['alpha']['mask'] is not None
+        # decals (blob shadows, stains) fade by their mask's soft edges, not a cut-out of it
+        mask = out['alpha']['mask']
+        soft_mask = decal and mask and self.textures[m.textures[recipe['alpha']['mask']['slot']]].soft_alpha(
+            mask['channel'])
         fades = (out['alpha']['value'] < 0.999 or out['alpha']['vc'] and key in self.vertex_alpha
-                 or base_alpha and self.textures[m.textures[b['slot']]].soft_alpha())
+                 or base_alpha and self.textures[m.textures[b['slot']]].soft_alpha() or soft_mask)
         if m.alpha_test and not (m.blend == S.BLEND_ALPHA and m.alpha_test <= BLEND_TEST_MAX):
             mat['alphaMode'], mat['alphaCutoff'] = 'MASK', round(m.alpha_test / 255, 3)
         elif m.blend == S.BLEND_ALPHA and fades:

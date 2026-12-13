@@ -25,10 +25,11 @@ class Texture:
         self.rgba()
         return any(a < 255 for a in self._rgba[3::4])
 
-    def soft_alpha(self):
-        """Translucent rather than a cut-out: a quarter of the pixels or more with partial alpha (glass, gauze)."""
+    def soft_alpha(self, channel=3):
+        """Translucent rather than a cut-out: a quarter of the pixels or more with partial alpha (glass, gauze), or
+        partial values in another channel used as a mask."""
         self.rgba()
-        a = self._rgba[3::4]
+        a = self._rgba[channel::4]
         return sum(1 for x in a if 24 < x < 232) * 4 >= len(a)
 
     def looks_normal(self):

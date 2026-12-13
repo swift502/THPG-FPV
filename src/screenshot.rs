@@ -1,12 +1,13 @@
 //! `--screenshot <path>`: once the map has loaded, wait for the image to
 //! settle (pipeline compilation, auto exposure), save it, then exit. Auto exposure
-//! adapts much faster in this mode so the wait stays short. Scenes that fail to
-//! load count as loaded, and every phase has a time limit, so it always exits.
+//! adapts much faster in this mode so the wait stays short. The layered materials' textures, loaded once the
+//! scenes spawn, are waited for before the delay ends. Assets that fail to load count as loaded, and every phase has a time limit,
+//! so it always exits.
 
 use std::path::PathBuf;
 
 use bevy::{
-    asset::RecursiveDependencyLoadState,
+    asset::{LoadState, RecursiveDependencyLoadState},
     prelude::*,
     post_process::auto_exposure::AutoExposure,
     render::view::screenshot::{save_to_disk, Screenshot},
@@ -18,7 +19,7 @@ const LOAD_TIMEOUT_SECS: f32 = 6.0;
 /// Give up waiting for the screenshot file after this long.
 const SAVE_TIMEOUT_SECS: f32 = 1.5;
 /// Hard limit for the whole run, from launch.
-const WATCHDOG_SECS: f32 = 10.0;
+const WATCHDOG_SECS: f32 = 20.0;
 
 #[derive(Resource)]
 pub struct ScreenshotRequest {
@@ -27,6 +28,7 @@ pub struct ScreenshotRequest {
     loaded: bool,
     elapsed: f32,
     taken: bool,
+    taken_at: f32,
 }
 
 pub fn from_args() -> Option<ScreenshotRequest> {
@@ -40,6 +42,7 @@ pub fn from_args() -> Option<ScreenshotRequest> {
             loaded: false,
             elapsed: 0.0,
             taken: false,
+            taken_at: 0.0,
             }
         }),
         _ => panic!("usage: thpg_drone [--screenshot out.png]"),
@@ -68,6 +71,7 @@ fn take_screenshot(
     mut exit: MessageWriter<AppExit>,
     roots: Query<&WorldAssetRoot>,
     asset_server: Res<AssetServer>,
+    layered: Res<Assets<crate::layers::LayeredMaterial>>,
     time: Res<Time>,
 ) {
     if !request.loaded {
@@ -103,13 +107,26 @@ fn take_screenshot(
         request.loaded = true;
     }
     request.elapsed += time.delta_secs();
-    if !request.taken && request.elapsed >= DELAY_SECS {
+    // the layered materials are made as the scenes spawn; their textures load after that
+    let textures = layered.iter().all(|(_, m)| {
+        m.extension.images().all(|h| {
+            matches!(
+                asset_server.get_load_state(h),
+                None | Some(LoadState::Loaded | LoadState::Failed(_))
+            )
+        })
+    });
+    if !request.taken && request.elapsed >= DELAY_SECS && (textures || request.elapsed >= DELAY_SECS + LOAD_TIMEOUT_SECS) {
+        if !textures {
+            warn!("screenshot: layered textures still loading, taking the screenshot anyway");
+        }
         // a stale file from an earlier run would end the wait below early
         let _ = std::fs::remove_file(&request.path);
         request.taken = true;
+        request.taken_at = request.elapsed;
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(request.path.clone()));
     } else if request.taken
-        && (request.path.exists() || request.elapsed >= DELAY_SECS + SAVE_TIMEOUT_SECS)
+        && (request.path.exists() || request.elapsed >= request.taken_at + SAVE_TIMEOUT_SECS)
     {
         if !request.path.exists() {
             error!("screenshot was not saved to {}", request.path.display());
