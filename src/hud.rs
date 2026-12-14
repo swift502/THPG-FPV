@@ -13,8 +13,32 @@ use crate::{
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .init_resource::<HudSettings>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (update, fps));
+        .add_systems(Update, (update, fps, visibility.run_if(resource_changed::<HudSettings>)));
+}
+
+/// Which overlays show; the pause menu edits them.
+#[derive(Resource, Clone, Copy)]
+pub struct HudSettings {
+    pub fps: bool,
+    pub help: bool,
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        Self { fps: true, help: true }
+    }
+}
+
+fn visibility(
+    settings: Res<HudSettings>,
+    mut help: Single<&mut Visibility, (With<HelpText>, Without<FpsText>)>,
+    mut fps: Single<&mut Visibility, With<FpsText>>,
+) {
+    let show = |on| if on { Visibility::Inherited } else { Visibility::Hidden };
+    **help = show(settings.help);
+    **fps = show(settings.fps);
 }
 
 #[derive(Component)]
@@ -80,7 +104,7 @@ fn update(
         return;
     }
     let common = format!(
-        "LOD: {} [L]   Exposure: {:+.1} EV [+/-]   Unlit: U   Report: F",
+        "Menu: Esc   LOD: {} [L]   Exposure: {:+.1} EV [+/-]   Unlit: U   Report: F",
         mode.label(),
         ev.0,
     );

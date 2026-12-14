@@ -17,7 +17,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                move_sun.run_if(crate::report::not_typing).run_if(in_state(crate::drone::CamMode::Free)),
+                move_sun.run_if(crate::menu::controls_active).run_if(in_state(crate::drone::CamMode::Free)),
                 apply_sun.run_if(resource_changed::<SunAngles>),
             )
                 .chain(),

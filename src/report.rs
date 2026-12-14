@@ -35,11 +35,13 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                toggle.run_if(not_typing),
-                (pick.run_if(not_typing), probe.run_if(not_typing), text_entry, report, highlight)
+                toggle.run_if(crate::menu::controls_active),
+                (pick.run_if(crate::menu::controls_active), probe.run_if(crate::menu::controls_active), text_entry, report, highlight)
                     .chain()
                     .run_if(|m: Res<ReportMode>| m.active),
-                pause_camera.run_if(resource_changed::<ReportMode>),
+                pause_camera.run_if(|m: Res<ReportMode>, menu: Res<State<crate::menu::MenuState>>| {
+                    m.is_changed() || menu.is_changed()
+                }),
             ),
         );
 }
@@ -240,10 +242,13 @@ fn probe(
 fn pause_camera(
     mode: Res<ReportMode>,
     cam_mode: Res<State<crate::drone::CamMode>>,
+    menu: Res<State<crate::menu::MenuState>>,
     mut cameras: Query<&mut FreeCameraState>,
 ) {
     for mut camera in &mut cameras {
-        camera.enabled = mode.note.is_none() && *cam_mode.get() == crate::drone::CamMode::Free;
+        camera.enabled = mode.note.is_none()
+            && *menu.get() == crate::menu::MenuState::Closed
+            && *cam_mode.get() == crate::drone::CamMode::Free;
     }
 }
 

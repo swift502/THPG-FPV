@@ -5,6 +5,7 @@ mod camera;
 mod drone;
 mod hud;
 mod layers;
+mod menu;
 mod report;
 mod screenshot;
 mod sky;
@@ -22,8 +23,6 @@ use bevy::{
     },
     window::PresentMode,
 };
-
-const MAX_FPS: f64 = 120.0;
 
 fn main() {
     let screenshot = screenshot::from_args();
@@ -56,7 +55,7 @@ fn main() {
                 }),
                 ..default()
             }),
-        // caps the framerate by sleeping before input is read, not after
+        // caps the framerate by sleeping before input is read, not after (see camera::DisplaySettings)
         bevy_framepace::FramepacePlugin,
         AutoExposurePlugin,
         layers::plugin,
@@ -66,10 +65,8 @@ fn main() {
         drone::plugin,
         hud::plugin,
         report::plugin,
-    ))
-    .insert_resource(bevy_framepace::FramepaceSettings {
-        limiter: bevy_framepace::Limiter::from_framerate(MAX_FPS),
-    });
+        menu::plugin,
+    ));
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((
             bevy::render::diagnostic::RenderDiagnosticsPlugin,

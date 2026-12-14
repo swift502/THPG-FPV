@@ -24,8 +24,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (toggle_lod.run_if(crate::report::not_typing), apply_lod.run_if(resource_changed::<LodMode>)).chain(),
-                (toggle_unlit.run_if(crate::report::not_typing), apply_unlit.run_if(resource_changed::<Unlit>)).chain(),
+                (toggle_lod.run_if(crate::menu::controls_active), apply_lod.run_if(resource_changed::<LodMode>)).chain(),
+                (toggle_unlit.run_if(crate::menu::controls_active), apply_unlit.run_if(resource_changed::<Unlit>)).chain(),
                 animate_water,
             ),
         );

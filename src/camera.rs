@@ -1,10 +1,17 @@
-//! Free-fly camera with auto exposure, tonemapping and bloom.
+//! Free-fly camera with auto exposure, tonemapping and bloom, and the display
+//! settings (vsync, frame cap, DLSS).
 
 use bevy::{
     anti_alias::dlss::{Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature, DlssSuperResolutionSupported},
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
-    core_pipeline::tonemapping::Tonemapping,
-    render::view::ColorGrading,
+    core_pipeline::{
+        prepass::{DepthPrepass, MotionVectorPrepass},
+        tonemapping::Tonemapping,
+    },
+    render::{
+        camera::{MipBias, TemporalJitter},
+        view::ColorGrading,
+    },
     light::AtmosphereEnvironmentMapLight,
     input::keyboard::Key,
     pbr::AtmosphereSettings,
@@ -13,17 +20,23 @@ use bevy::{
         bloom::Bloom,
     },
     prelude::*,
+    window::{PresentMode, PrimaryWindow},
 };
+use bevy_framepace::{FramepaceSettings, Limiter};
 
 use crate::world::{spawn_point, WorldManifest};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(FreeCameraPlugin)
         .init_resource::<ExposureCompensation>()
+        .init_resource::<DisplaySettings>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (adjust_exposure.run_if(crate::report::not_typing), apply_exposure.run_if(resource_changed::<ExposureCompensation>)).chain(),
+            (
+                (adjust_exposure.run_if(crate::menu::controls_active), apply_exposure.run_if(resource_changed::<ExposureCompensation>)).chain(),
+                apply_display.run_if(resource_changed::<DisplaySettings>),
+            ),
         );
 }
 
@@ -64,16 +77,70 @@ fn apply_exposure(compensation: Res<ExposureCompensation>, mut grading: Single<&
     grading.global.exposure = compensation.0;
 }
 
-/// DLSS Performance upscaling. Off for now; kept wired up for Solari.
-const DLSS: bool = false;
+/// Presentation and upscaling; the pause menu edits them.
+#[derive(Resource, Clone, Copy)]
+pub struct DisplaySettings {
+    pub vsync: bool,
+    /// Frame rate limit, 0 for none.
+    pub fps_cap: u32,
+    /// DLSS upscaling, where supported (an NVIDIA RTX GPU).
+    pub dlss: bool,
+    pub dlss_mode: DlssPerfQualityMode,
+}
 
-fn setup(mut commands: Commands, manifest: Res<WorldManifest>, dlss: Option<Res<DlssSuperResolutionSupported>>) {
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read
+        Self { vsync: false, fps_cap: 120, dlss: false, dlss_mode: DlssPerfQualityMode::Performance }
+    }
+}
+
+fn apply_display(
+    settings: Res<DisplaySettings>,
+    supported: Option<Res<DlssSuperResolutionSupported>>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+    mut framepace: ResMut<FramepaceSettings>,
+    camera: Single<(Entity, Option<&mut Dlss>), With<Camera3d>>,
+    mut commands: Commands,
+) {
+    let present_mode = if settings.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    if window.present_mode != present_mode {
+        window.present_mode = present_mode;
+    }
+    framepace.limiter = match settings.fps_cap {
+        0 => Limiter::Off,
+        fps => Limiter::from_framerate(fps as f64),
+    };
+    // DLSS renders fewer pixels and upscales (and anti-aliases)
+    let (entity, dlss) = camera.into_inner();
+    match (settings.dlss && supported.is_some(), dlss) {
+        (true, Some(mut dlss)) if dlss.perf_quality_mode != settings.dlss_mode => {
+            dlss.perf_quality_mode = settings.dlss_mode;
+        }
+        (true, None) => {
+            commands.entity(entity).insert((
+                Dlss::<DlssSuperResolutionFeature> { perf_quality_mode: settings.dlss_mode, ..default() },
+                Msaa::Off,
+            ));
+        }
+        // also drop what DLSS pulled in: left behind, the jitter would shake the image
+        (false, Some(_)) => {
+            commands
+                .entity(entity)
+                .remove::<(Dlss, TemporalJitter, MipBias, DepthPrepass, MotionVectorPrepass)>()
+                .insert(Msaa::default());
+        }
+        _ => {}
+    }
+}
+
+fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
     let spawn = spawn_point(&manifest);
     let transform = start_view().unwrap_or_else(|| {
         Transform::from_translation(spawn + Vec3::new(0.0, 6.0, 0.0))
             .looking_at(spawn + Vec3::new(40.0, 4.0, 40.0), Vec3::Y)
     });
-    let mut camera = commands.spawn((
+    commands.spawn((
         Camera3d::default(),
         transform,
         Projection::Perspective(PerspectiveProjection {
@@ -101,18 +168,6 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>, dlss: Option<Res<
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
     ));
-    // DLSS renders at a quarter of the pixels and upscales (and anti-aliases)
-    if !DLSS {
-        return;
-    }
-    if dlss.is_some() {
-        camera.insert((
-            Dlss::<DlssSuperResolutionFeature> { perf_quality_mode: DlssPerfQualityMode::Performance, ..default() },
-            Msaa::Off,
-        ));
-    } else {
-        info!("DLSS not supported, rendering at full resolution");
-    }
 }
 
 /// `THPG_CAM="x,y,z,tx,ty,tz"` overrides the start view (eye, target).

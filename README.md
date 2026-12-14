@@ -37,6 +37,7 @@ In the GitHub Copilot app, the Run button calls `run.ps1`; Build and Convert map
 | U | unlit view, for checking textures (`THPG_UNLIT=1` starts in it) |
 | F, then 1 or 2 | report the surface under the crosshair (outlined: object bounds cyan, its mesh yellow, the hit triangle red; Tab steps to the next surface behind it, including through transparent ones): 1 texture / material, 2 object, then type a description (Enter saves, Esc cancels). Appends to `reports\reports.jsonl` (zone, object, material key, point, UV, camera, EV, sun, unlit) and saves `reports\<id>.png` |
 | Space | switch free camera / drone |
+| Esc | pause menu: Display (v-sync, FPS cap, DLSS and its mode), Drone (camera FOV / uptilt, Betaflight rates), Physics (mass, thrust to weight, gravity, motor and rate response lag, drag area, vertical drag) and Debug (EV, sun, LOD, unlit, HUD). Pauses the simulation while open |
 
 ### Drone
 

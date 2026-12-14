@@ -21,6 +21,8 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(PhysicsPlugins::default())
         .init_state::<CamMode>()
         .init_resource::<DroneCam>()
+        .init_resource::<Rates>()
+        .init_resource::<FlightModel>()
         .init_resource::<RcMap>()
         .init_resource::<DroneStatus>()
         .add_systems(Startup, spawn_drone)
@@ -31,8 +33,12 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                toggle_mode.run_if(crate::report::not_typing),
-                (adjust_cam.run_if(crate::report::not_typing), fly, follow_camera)
+                toggle_mode.run_if(crate::menu::controls_active),
+                (
+                    adjust_cam.run_if(crate::menu::controls_active),
+                    fly.run_if(in_state(crate::menu::MenuState::Closed)),
+                    follow_camera,
+                )
                     .chain()
                     .run_if(in_state(CamMode::Drone)),
             ),
@@ -47,21 +53,86 @@ pub enum CamMode {
     Drone,
 }
 
-/// Betaflight rates ("Betaflight" rates type), the same on all three axes.
-const RC_RATE: f32 = 1.1;
-const SUPER_RATE: f32 = 0.8;
-const RC_EXPO: f32 = 0.0;
-
 /// Radius of the collision sphere, metres.
 const RADIUS: f32 = 0.15;
-/// Acceleration at full throttle, m/s² (about 4:1 thrust to weight).
-const MAX_THRUST: f32 = 40.0;
-const GRAVITY: f32 = 9.81;
-/// Quadratic drag, 1/m: deceleration = DRAG · speed². Sets the top speed.
-const DRAG: f32 = 0.03;
+
+/// Betaflight rates ("Betaflight" rates type), the same on all three axes.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct Rates {
+    pub rc_rate: f32,
+    pub super_rate: f32,
+    pub rc_expo: f32,
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        Self { rc_rate: 1.1, super_rate: 0.8, rc_expo: 0.0 }
+    }
+}
+
+/// Sea-level air density, kg/m³.
+const AIR_DENSITY: f32 = 1.225;
+
+/// The flight model's physical parameters; the pause menu's Physics tab edits them.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct FlightModel {
+    /// All-up weight, grams. Thrust scales with it, so it only changes how
+    /// much air resistance slows the drone: heavier carries more momentum.
+    pub mass: f32,
+    /// Full-throttle thrust over weight (at 9.81 m/s²).
+    pub thrust_weight: f32,
+    /// Time constant of the motors reaching the throttle, ms. 0 is instant.
+    pub motor_response: f32,
+    /// Time constant of the body rates reaching the sticks' rates, ms. 0 is instant.
+    pub rate_response: f32,
+    /// Drag coefficient times frontal area, cm².
+    pub drag_area: f32,
+    /// Drag along the drone's up axis relative to sideways. Above 1 the drone
+    /// grips the air in turns, like a real quad's flat profile.
+    pub vertical_drag: f32,
+    pub gravity: f32,
+}
+
+impl Default for FlightModel {
+    fn default() -> Self {
+        Self {
+            mass: 650.0,
+            // about 40 m/s² at full throttle
+            thrust_weight: 4.1,
+            motor_response: 0.0,
+            rate_response: 0.0,
+            // 0.03 /m of quadratic drag at 650 g
+            drag_area: 318.0,
+            vertical_drag: 1.0,
+            gravity: 9.81,
+        }
+    }
+}
+
+impl FlightModel {
+    /// Acceleration at full throttle, m/s².
+    pub fn thrust(&self) -> f32 {
+        self.thrust_weight * 9.81
+    }
+
+    /// Quadratic drag, 1/m: deceleration = drag · speed².
+    pub fn drag(&self) -> f32 {
+        0.5 * AIR_DENSITY * self.drag_area * 1e-4 / (self.mass * 1e-3)
+    }
+
+    /// Full-throttle speed where thrust balances drag (ignoring gravity), km/h.
+    pub fn top_speed(&self) -> f32 {
+        (self.thrust() / self.drag()).sqrt() * 3.6
+    }
+}
+
+/// First-order lag: how far to move towards the target this frame.
+fn response(time_constant_ms: f32, dt: f32) -> f32 {
+    if time_constant_ms <= 0.0 { 1.0 } else { 1.0 - (-dt * 1000.0 / time_constant_ms).exp() }
+}
 
 /// Betaflight's rate curve: stick deflection (-1..1) to rotation rate, deg/s.
-fn betaflight_rate(stick: f32, rc_rate: f32, super_rate: f32, expo: f32) -> f32 {
+pub fn betaflight_rate(stick: f32, rc_rate: f32, super_rate: f32, expo: f32) -> f32 {
     let abs = stick.abs();
     let stick = stick * (1.0 - expo) + stick * abs.powi(3) * expo;
     let rc_rate = if rc_rate > 2.0 { rc_rate + 14.54 * (rc_rate - 2.0) } else { rc_rate };
@@ -74,7 +145,7 @@ fn betaflight_rate(stick: f32, rc_rate: f32, super_rate: f32, expo: f32) -> f32 
 }
 
 /// FPV camera: uptilt and horizontal field of view, degrees. Arrow keys adjust.
-#[derive(Resource)]
+#[derive(Resource, Clone, Copy, PartialEq)]
 pub struct DroneCam {
     pub tilt: f32,
     pub fov: f32,
@@ -100,6 +171,10 @@ pub struct DroneStatus {
 #[derive(Component, Default)]
 struct Drone {
     velocity: Vec3,
+    /// Body rotation rates, rad/s.
+    omega: Vec3,
+    /// Motor output, 0..1.
+    motor: f32,
 }
 
 /// Which joystick channel drives roll, pitch, throttle and yaw.
@@ -206,7 +281,7 @@ fn enter_drone(
     free.enabled = false;
     let (yaw, _, _) = cam.rotation.to_euler(EulerRot::YXZ);
     *drone.0 = Transform::from_translation(cam.translation).with_rotation(Quat::from_rotation_y(yaw));
-    drone.1.velocity = Vec3::ZERO;
+    *drone.1 = Drone::default();
 }
 
 /// The free camera continues from the drone's view, levelled, at its default field of view.
@@ -238,6 +313,8 @@ fn adjust_cam(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut cam: ResMut<
 fn fly(
     gamepads: Query<&Gamepad>,
     map: Res<RcMap>,
+    rates: Res<Rates>,
+    flight: Res<FlightModel>,
     time: Res<Time>,
     mut status: ResMut<DroneStatus>,
     drone: Single<(Entity, &mut Transform, &mut Drone, &Collider)>,
@@ -253,13 +330,17 @@ fn fly(
     let throttle = if gamepad.is_some() { throttle } else { -1.0 };
 
     // ACRO: the sticks command body rates (roll right, pitch forward = nose down, yaw right)
-    let rate = |stick| betaflight_rate(stick, RC_RATE, SUPER_RATE, RC_EXPO).to_radians();
-    let omega = -Vec3::new(rate(pitch), rate(yaw), rate(roll));
-    transform.rotation = (transform.rotation * Quat::from_scaled_axis(omega * dt)).normalize();
+    let rate = |stick| betaflight_rate(stick, rates.rc_rate, rates.super_rate, rates.rc_expo).to_radians();
+    let target = -Vec3::new(rate(pitch), rate(yaw), rate(roll));
+    drone.omega = drone.omega.lerp(target, response(flight.rate_response, dt));
+    transform.rotation = (transform.rotation * Quat::from_scaled_axis(drone.omega * dt)).normalize();
 
-    let thrust = transform.up() * (throttle + 1.0) * 0.5 * MAX_THRUST;
+    drone.motor += ((throttle + 1.0) * 0.5 - drone.motor) * response(flight.motor_response, dt);
+    let up = transform.up().as_vec3();
     let v = drone.velocity;
-    let accel = thrust + Vec3::NEG_Y * GRAVITY - DRAG * v.length() * v;
+    let v_up = up * v.dot(up);
+    let drag = flight.drag() * v.length() * (v - v_up + flight.vertical_drag * v_up);
+    let accel = up * drone.motor * flight.thrust() + Vec3::NEG_Y * flight.gravity - drag;
     let velocity = v + accel * dt;
 
     let out = move_and_slide.move_and_slide(
