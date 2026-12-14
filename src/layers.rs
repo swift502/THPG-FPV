@@ -19,12 +19,54 @@ use serde::Deserialize;
 
 pub type LayeredMaterial = ExtendedMaterial<StandardMaterial, Layers>;
 
+/// Blended surfaces draw one at a time, sorted by depth, so consecutive draws
+/// rarely share a material. Each switch to a bindless material's bind group
+/// makes wgpu track every texture in its slab (up to thousands), per draw,
+/// every frame: hundreds of blended draws made the app CPU bound. Wrapped in
+/// this empty, non-bindless extension, a material gets a small bind group of
+/// its own instead, and draws the same.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct Unbindless {}
+
+impl MaterialExtension for Unbindless {}
+
+pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
+pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
+
+/// The non-bindless copy of each blended material, so meshes sharing one still share its copy.
+#[derive(Resource, Default)]
+pub struct BlendCache {
+    layered: HashMap<AssetId<LayeredMaterial>, Handle<BlendLayered>>,
+    standard: HashMap<AssetId<StandardMaterial>, Handle<BlendStandard>>,
+}
+
+impl BlendCache {
+    pub fn layered(&mut self, handle: &Handle<LayeredMaterial>, material: &LayeredMaterial, assets: &mut Assets<BlendLayered>) -> Handle<BlendLayered> {
+        self.layered
+            .entry(handle.id())
+            .or_insert_with(|| assets.add(ExtendedMaterial { base: material.clone(), extension: Unbindless {} }))
+            .clone()
+    }
+
+    pub fn standard(&mut self, handle: &Handle<StandardMaterial>, material: &StandardMaterial, assets: &mut Assets<BlendStandard>) -> Handle<BlendStandard> {
+        self.standard
+            .entry(handle.id())
+            .or_insert_with(|| assets.add(ExtendedMaterial { base: material.clone(), extension: Unbindless {} }))
+            .clone()
+    }
+}
+
 const SHADER: &str = "embedded://thpg_drone/layers.wesl";
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "layers.wesl");
-    app.add_plugins(MaterialPlugin::<LayeredMaterial>::default())
-        .init_resource::<LayeredCache>();
+    app.add_plugins((
+        MaterialPlugin::<LayeredMaterial>::default(),
+        MaterialPlugin::<BlendLayered>::default(),
+        MaterialPlugin::<BlendStandard>::default(),
+    ))
+    .init_resource::<LayeredCache>()
+    .init_resource::<BlendCache>();
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, Reflect)]

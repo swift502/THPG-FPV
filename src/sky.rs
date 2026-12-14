@@ -3,9 +3,10 @@
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
+    camera::visibility::RenderLayers,
     light::{
-        atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, CascadeShadowConfigBuilder, GlobalAmbientLight,
-        SunDisk,
+        atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, CascadeShadowConfigBuilder,
+        AtmosphereEnvironmentMapLight, GeneratedEnvironmentMapLight, GlobalAmbientLight, SunDisk,
     },
     prelude::*,
 };
@@ -21,7 +22,9 @@ pub fn plugin(app: &mut App) {
                 apply_sun.run_if(resource_changed::<SunAngles>),
             )
                 .chain(),
-        );
+        )
+        .add_systems(Update, apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>))
+        .add_systems(Update, freeze_env_map);
 }
 
 /// The sun's direction, radians. THPG_SUN="azimuth,elevation" sets the start (default 0.6,0.6); reports record it.
@@ -57,15 +60,22 @@ fn setup(mut commands: Commands, mut media: ResMut<Assets<ScatteringMedium>>, an
             ..default()
         },
         SunDisk::EARTH,
+        RenderLayers::from_layers(&[0, crate::world::SHADOW_LAYER]),
+        sun_transform(&angles),
+    ));
+}
+
+/// More cascades keep shadows sharp further out, but each one draws the scene again.
+fn apply_cascades(settings: Res<crate::camera::DisplaySettings>, sun: Single<Entity, With<Sun>>, mut commands: Commands) {
+    commands.entity(*sun).insert(
         CascadeShadowConfigBuilder {
-            num_cascades: 4,
+            num_cascades: settings.shadow_cascades.clamp(1, 4) as usize,
             first_cascade_far_bound: 20.0,
             maximum_distance: 450.0,
             ..default()
         }
         .build(),
-        sun_transform(&angles),
-    ));
+    );
 }
 
 fn sun_transform(a: &SunAngles) -> Transform {
@@ -91,4 +101,34 @@ fn move_sun(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut angles: ResMut
 
 fn apply_sun(angles: Res<SunAngles>, mut sun: Single<&mut Transform, With<Sun>>) {
     **sun = sun_transform(&angles);
+}
+
+/// Bevy re-filters the atmosphere's environment cubemap every frame, which costs the render thread about a
+/// millisecond. The sky only changes with the sun, so once the sun has been still for a while the filtering is
+/// switched off, leaving the last filtered maps in `EnvironmentMapLight`; moving the sun switches it back on. The
+/// startup delay leaves time for the filter's pipelines to compile.
+fn freeze_env_map(
+    angles: Res<SunAngles>,
+    time: Res<Time>,
+    mut still_since: Local<f32>,
+    mut frozen: Local<Option<GeneratedEnvironmentMapLight>>,
+    camera: Single<(Entity, Option<&GeneratedEnvironmentMapLight>), With<AtmosphereEnvironmentMapLight>>,
+    mut commands: Commands,
+) {
+    const STARTUP: f32 = 10.0;
+    const STILL: f32 = 1.0;
+    let now = time.elapsed_secs();
+    let (entity, generator) = *camera;
+    if angles.is_changed() && !angles.is_added() {
+        *still_since = now;
+        if let Some(generator) = frozen.take() {
+            commands.entity(entity).insert(generator);
+        }
+    } else if let Some(generator) = generator
+        && now > STARTUP
+        && now - *still_since > STILL
+    {
+        *frozen = Some(generator.clone());
+        commands.entity(entity).remove::<GeneratedEnvironmentMapLight>();
+    }
 }

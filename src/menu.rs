@@ -26,7 +26,7 @@ use crate::{
     hud::HudSettings,
     report::ReportMode,
     sky::SunAngles,
-    world::{LodMode, Unlit},
+    world::{DetailDistance, LodMode, Unlit},
 };
 
 pub fn plugin(app: &mut App) {
@@ -135,6 +135,8 @@ enum Setting {
     FpsCap,
     Dlss,
     DlssMode,
+    ShadowCascades,
+    DetailDistance,
     Fov,
     Tilt,
     RcRate,
@@ -175,6 +177,7 @@ impl Setting {
     /// Slider minimum, maximum and step.
     fn range(self) -> (f32, f32, f32) {
         match self {
+            Setting::DetailDistance => (0.0, 300.0, 10.0),
             Setting::Fov => (60.0, 170.0, 1.0),
             Setting::Tilt => (-30.0, 90.0, 1.0),
             Setting::RcRate => (0.01, 2.55, 0.01),
@@ -197,6 +200,7 @@ impl Setting {
         match self {
             Setting::FpsCap => &["Off", "60", "120", "144", "165", "240"],
             Setting::DlssMode => &["Auto", "DLAA", "Quality", "Balanced", "Performance", "Ultra performance"],
+            Setting::ShadowCascades => &["1", "2", "3", "4"],
             Setting::Lod => &["Auto", "Full detail", "LOD shells"],
             _ => &[],
         }
@@ -215,6 +219,7 @@ struct Settings<'w> {
     ev: ResMut<'w, ExposureCompensation>,
     sun: ResMut<'w, SunAngles>,
     lod: ResMut<'w, LodMode>,
+    detail: ResMut<'w, DetailDistance>,
     unlit: ResMut<'w, Unlit>,
 }
 
@@ -261,6 +266,7 @@ impl Settings<'_> {
 
     fn get_f32(&self, s: Setting) -> f32 {
         match s {
+            Setting::DetailDistance => self.detail.0,
             Setting::Fov => self.cam.fov,
             Setting::Tilt => self.cam.tilt,
             Setting::RcRate => self.rates.rc_rate,
@@ -288,6 +294,7 @@ impl Settings<'_> {
         let (min, max, step) = s.range();
         let v = ((v / step).round() * step).clamp(min, max);
         match s {
+            Setting::DetailDistance => put!(self.detail.0, v),
             Setting::Fov => put!(self.cam.fov, v),
             Setting::Tilt => put!(self.cam.tilt, v),
             Setting::RcRate => put!(self.rates.rc_rate, v),
@@ -311,6 +318,7 @@ impl Settings<'_> {
         match s {
             Setting::FpsCap => FPS_CAPS.iter().position(|&c| c == self.display.fps_cap).unwrap_or(0),
             Setting::DlssMode => DLSS_MODES.iter().position(|&m| m == self.display.dlss_mode).unwrap_or(0),
+            Setting::ShadowCascades => self.display.shadow_cascades.clamp(1, 4) as usize - 1,
             Setting::Lod => LOD_MODES.iter().position(|&m| m == *self.lod).unwrap_or(0),
             _ => 0,
         }
@@ -320,6 +328,7 @@ impl Settings<'_> {
         match s {
             Setting::FpsCap => put!(self.display.fps_cap, FPS_CAPS[i]),
             Setting::DlssMode => put!(self.display.dlss_mode, DLSS_MODES[i]),
+            Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 1),
             Setting::Lod => put!(*self.lod, LOD_MODES[i]),
             _ => {}
         }
@@ -341,7 +350,10 @@ impl Settings<'_> {
             Setting::TopSpeed => format!("top speed {v:.0} km/h"),
             Setting::Gravity => format!("{v:.2} m/s²"),
             Setting::Exposure => format!("{v:+.1} EV"),
-            Setting::FpsCap | Setting::DlssMode | Setting::Lod => s.options()[self.get_choice(s)].into(),
+            Setting::DetailDistance => format!("{v:.0} m"),
+            Setting::FpsCap | Setting::DlssMode | Setting::ShadowCascades | Setting::Lod => {
+                s.options()[self.get_choice(s)].into()
+            }
             _ => String::new(),
         }
     }
@@ -353,6 +365,8 @@ impl Settings<'_> {
             Setting::Dlss if self.dlss_supported.is_none() => "Needs an NVIDIA RTX GPU",
             Setting::Dlss => "NVIDIA DLSS upscaling, also anti-aliases",
             Setting::DlssMode => "Render resolution: lower is faster",
+            Setting::ShadowCascades => "Sharper shadows further out. Each one draws the scene again",
+            Setting::DetailDistance => "How far past each zone full detail shows before its LOD shell. Lower is faster",
             Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
             Setting::Tilt => "Camera uptilt. Up / down arrows",
             Setting::RcRate => "Betaflight RC rate: the rotation rate around centre stick",
@@ -874,6 +888,8 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
     page(content, f, MenuTab::Display, |p| {
         toggle(p, f, Setting::Vsync, "V-sync");
         dropdown(p, f, Setting::FpsCap, "Frame rate cap");
+        dropdown(p, f, Setting::ShadowCascades, "Shadow cascades");
+        slider(p, f, Setting::DetailDistance, "Detail distance");
         heading(p, f, "DLSS", None);
         toggle(p, f, Setting::Dlss, "DLSS");
         dropdown(p, f, Setting::DlssMode, "DLSS mode");

@@ -48,9 +48,10 @@ fn main() {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "THPG Drone".into(),
-                    // FPV wants low input lag: no vsync, and only one frame queued on the GPU
+                    // FPV wants low input lag: no vsync. Two frames in flight let the CPU record the next frame
+                    // while the GPU draws this one; with one, they take turns (58 vs 74 FPS here)
                     present_mode: PresentMode::AutoNoVsync,
-                    desired_maximum_frame_latency: NonZero::new(1),
+                    desired_maximum_frame_latency: NonZero::new(2),
                     ..default()
                 }),
                 ..default()

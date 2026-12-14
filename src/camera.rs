@@ -86,12 +86,22 @@ pub struct DisplaySettings {
     /// DLSS upscaling, where supported (an NVIDIA RTX GPU).
     pub dlss: bool,
     pub dlss_mode: DlssPerfQualityMode,
+    /// Sun shadow cascades, 1 to 4. Each draws the scene once more, the main CPU cost.
+    pub shadow_cascades: u32,
 }
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read
-        Self { vsync: false, fps_cap: 120, dlss: false, dlss_mode: DlssPerfQualityMode::Performance }
+        // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read.
+        // `THPG_FPS_CAP` (0 for none), `THPG_DLSS=1` and `THPG_CASCADES` override, for benchmarking.
+        let env = |name| std::env::var(name).ok().and_then(|v| v.trim().parse::<u32>().ok());
+        Self {
+            vsync: false,
+            fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
+            dlss: env("THPG_DLSS").is_some_and(|v| v != 0),
+            dlss_mode: DlssPerfQualityMode::Performance,
+            shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
+        }
     }
 }
 

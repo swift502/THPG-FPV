@@ -26,7 +26,7 @@ use bevy::{
     render::view::screenshot::{save_to_disk, Screenshot},
 };
 
-use crate::{camera::ExposureCompensation, sky::SunAngles, world::{ZoneMesh, ZoneName, ASSETS_DIR}, world::Unlit};
+use crate::{camera::ExposureCompensation, sky::SunAngles, world::{ShadowProxy, ZoneMesh, ZoneName, ASSETS_DIR}, world::Unlit};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ReportMode>()
@@ -174,7 +174,7 @@ fn probe(
     mut mode: ResMut<ReportMode>,
     mut ray_cast: MeshRayCast,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf)>,
+    meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<ReportText>>,
 ) {

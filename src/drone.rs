@@ -13,9 +13,10 @@ use bevy::{
     camera_controller::free_camera::FreeCameraState,
     input::gamepad::{AxisSettings, ButtonAxisSettings, GamepadSettings},
     prelude::*,
+    world_serialization::WorldInstanceReady,
 };
 
-use crate::world::ZoneMesh;
+use crate::world::{ShadowProxy, ZoneMesh};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(PhysicsPlugins::default())
@@ -54,7 +55,7 @@ pub enum CamMode {
 }
 
 /// Radius of the collision sphere, metres.
-const RADIUS: f32 = 0.15;
+const RADIUS: f32 = 0.05;
 
 /// Betaflight rates ("Betaflight" rates type), the same on all three axes.
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -96,9 +97,9 @@ pub struct FlightModel {
 impl Default for FlightModel {
     fn default() -> Self {
         Self {
-            mass: 650.0,
+            mass: 400.0,
             // about 40 m/s² at full throttle
-            thrust_weight: 4.1,
+            thrust_weight: 6.0,
             motor_response: 0.0,
             rate_response: 0.0,
             // 0.03 /m of quadratic drag at 650 g
@@ -235,13 +236,56 @@ fn raw_gamepad_settings(add: On<Add<Gamepad>>, mut commands: Commands, names: Qu
     });
 }
 
-/// Full-detail world scenes collide (as triangle meshes); LOD shells don't.
-fn world_colliders(add: On<Add<ZoneMesh>>, mut commands: Commands, zones: Query<&ZoneMesh, With<WorldAssetRoot>>) {
-    if zones.get(add.entity).is_ok_and(|z| !z.lod) {
-        commands.entity(add.entity).insert((
-            RigidBody::Static,
-            ColliderConstructorHierarchy::new(ColliderConstructor::TrimeshFromMesh),
-        ));
+/// Full-detail world scenes collide; LOD shells don't. Each zone becomes one
+/// static triangle mesh on its root: one collider per mesh would be thousands
+/// of entities for physics to walk every step.
+fn world_colliders(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    zones: Query<&ZoneMesh, With<WorldAssetRoot>>,
+    children: Query<&Children>,
+    nodes: Query<(&Transform, Option<&ChildOf>, Option<&Mesh3d>)>,
+    proxies: Query<(), With<ShadowProxy>>,
+    meshes: Res<Assets<Mesh>>,
+) {
+    if !zones.get(ready.entity).is_ok_and(|z| !z.lod) {
+        return;
+    }
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for entity in children.iter_descendants(ready.entity) {
+        let Ok((_, _, Some(Mesh3d(mesh)))) = nodes.get(entity) else { continue };
+        if proxies.contains(entity) {
+            continue;
+        }
+        let Some(mesh) = meshes.get(mesh) else { continue };
+        let (Some(positions), Some(mesh_indices)) =
+            (mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()), mesh.indices())
+        else {
+            continue;
+        };
+        // transform into the zone root's space (the root sits at the origin)
+        let mut affine = bevy::math::Affine3A::IDENTITY;
+        let mut node = Some(entity);
+        while let Some(e) = node
+            && let Ok((transform, parent, _)) = nodes.get(e)
+        {
+            affine = transform.compute_affine() * affine;
+            node = parent.map(ChildOf::parent);
+        }
+        let base = vertices.len() as u32;
+        vertices.extend(positions.iter().map(|&p| affine.transform_point3(p.into())));
+        let mesh_indices: Vec<u32> = mesh_indices.iter().map(|i| base + i as u32).collect();
+        indices.extend(mesh_indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+    }
+    if indices.is_empty() {
+        return;
+    }
+    match Collider::try_trimesh_with_config(vertices, indices, TrimeshFlags::MERGE_DUPLICATE_VERTICES) {
+        Ok(collider) => {
+            commands.entity(ready.entity).insert((RigidBody::Static, collider));
+        }
+        Err(e) => warn!("world collider: {e:?}"),
     }
 }
 

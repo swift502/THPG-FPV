@@ -1,4 +1,4 @@
-//! On-screen controls help and frame rate.
+//! On-screen controls help, frame rate and the drone crosshair.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
@@ -15,7 +15,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .init_resource::<HudSettings>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (update, fps, visibility.run_if(resource_changed::<HudSettings>)));
+        .add_systems(Update, (update, fps, visibility.run_if(resource_changed::<HudSettings>), crosshair_visibility.run_if(state_changed::<CamMode>)));
 }
 
 /// Which overlays show; the pause menu edits them.
@@ -27,7 +27,7 @@ pub struct HudSettings {
 
 impl Default for HudSettings {
     fn default() -> Self {
-        Self { fps: true, help: true }
+        Self { fps: true, help: false }
     }
 }
 
@@ -68,6 +68,7 @@ fn setup(mut commands: Commands) {
             ..default()
         },
     ));
+    spawn_crosshair(&mut commands);
 }
 
 /// Smoothed FPS and frame time, top right. `THPG_FPS_LOG=<seconds>` also logs it
@@ -132,4 +133,58 @@ fn update(
             )
         }
     };
+}
+
+#[derive(Component)]
+struct Crosshair;
+
+/// Four ticks around a dot, white with a dark rim so it reads on any background.
+fn spawn_crosshair(commands: &mut Commands) {
+    const GAP: f32 = 5.0;
+    const LEN: f32 = 11.0;
+    const W: f32 = 4.0;
+    let piece = |left: f32, top: f32, width: f32, height: f32| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(left),
+                top: px(top),
+                width: px(width),
+                height: px(height),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(W / 2.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.9)),
+            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+        )
+    };
+    commands
+        .spawn((
+            Crosshair,
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100.0),
+                height: percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|ui| {
+            ui.spawn(Node { width: px(0.0), height: px(0.0), ..default() }).with_children(|c| {
+                let h = -W / 2.0;
+                c.spawn(piece(h, h, W, W));
+                c.spawn(piece(GAP, h, LEN, W));
+                c.spawn(piece(-GAP - LEN, h, LEN, W));
+                c.spawn(piece(h, GAP, W, LEN));
+                c.spawn(piece(h, -GAP - LEN, W, LEN));
+            });
+        });
+}
+
+fn crosshair_visibility(mode: Res<State<CamMode>>, mut crosshair: Single<&mut Visibility, With<Crosshair>>) {
+    **crosshair = if *mode.get() == CamMode::Drone { Visibility::Inherited } else { Visibility::Hidden };
 }

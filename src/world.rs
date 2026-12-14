@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use bevy::{
-    camera::visibility::VisibilityRange,
+    camera::visibility::{RenderLayers, VisibilityRange},
     gltf::{GltfMaterialExtras, GltfMaterialName},
     light::NotShadowCaster,
     math::Affine2,
@@ -13,18 +13,19 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 
-use crate::layers::{self, LayeredCache, LayeredMaterial};
+use crate::layers::{self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial};
 use serde::Deserialize;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .init_resource::<LodMode>()
+        .init_resource::<DetailDistance>()
         .init_resource::<Unlit>()
         .add_systems(Startup, spawn_zones)
         .add_systems(
             Update,
             (
-                (toggle_lod.run_if(crate::menu::controls_active), apply_lod.run_if(resource_changed::<LodMode>)).chain(),
+                (toggle_lod.run_if(crate::menu::controls_active), apply_lod.run_if(resource_changed::<LodMode>.or_else(resource_changed::<DetailDistance>))).chain(),
                 (toggle_unlit.run_if(crate::menu::controls_active), apply_unlit.run_if(resource_changed::<Unlit>)).chain(),
                 animate_water,
             ),
@@ -52,8 +53,17 @@ impl Default for Unlit {
     }
 }
 
-/// Full detail is kept within a zone's radius plus this distance from its centre.
-const DETAIL_MARGIN: f32 = 150.0;
+/// Full detail is kept within a zone's radius plus this distance from its centre, in metres; LOD shells beyond.
+/// Lower is faster: fewer meshes to draw, for the camera and every shadow cascade. The pause menu edits it.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct DetailDistance(pub f32);
+
+impl Default for DetailDistance {
+    fn default() -> Self {
+        // `THPG_DETAIL` overrides, for benchmarking
+        Self(std::env::var("THPG_DETAIL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
+    }
+}
 /// Width of the crossfade between full detail and the LOD shell.
 const FADE: f32 = 40.0;
 /// Beyond the camera's far plane.
@@ -78,6 +88,13 @@ pub struct ZoneEntry {
     /// centre and radius, and its LOD shell stands in for this zone too.
     pub lod_parent: Option<String>,
 }
+
+/// Render layer of [ShadowProxy] meshes: the sun sees it, cameras don't.
+pub const SHADOW_LAYER: usize = 1;
+
+/// Casts the shadow of a blended mesh (its parent) without being drawn.
+#[derive(Component)]
+pub struct ShadowProxy;
 
 /// Which scenes are shown (L cycles).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,24 +122,26 @@ pub struct ZoneMesh {
     pub lod: bool,
     /// Whether the zone has a LOD shell to switch to.
     has_lod: bool,
-    /// Distance from the zone centre at which full detail hands over to the LOD shell.
-    switch: f32,
+    /// Horizontal half-diagonal of the zone's full-detail bounds.
+    radius: f32,
 }
 
 impl ZoneMesh {
-    fn range(self, mode: LodMode) -> VisibilityRange {
+    fn range(self, mode: LodMode, detail: DetailDistance) -> VisibilityRange {
+        // distance from the zone centre at which full detail hands over to the LOD shell
+        let switch = self.radius + detail.0;
         let always = VisibilityRange::abrupt(0.0, FAR);
         let never = VisibilityRange::abrupt(0.0, 0.0);
         match mode {
             LodMode::Auto if !self.has_lod => always,
             LodMode::Auto if self.lod => VisibilityRange {
-                start_margin: self.switch..self.switch + FADE,
+                start_margin: switch..switch + FADE,
                 end_margin: FAR..FAR,
                 use_aabb: false,
             },
             LodMode::Auto => VisibilityRange {
                 start_margin: 0.0..0.0,
-                end_margin: self.switch..self.switch + FADE,
+                end_margin: switch..switch + FADE,
                 use_aabb: false,
             },
             LodMode::FullDetail if self.lod => never,
@@ -156,13 +175,12 @@ fn load_manifest() -> WorldManifest {
 fn spawn_zones(mut commands: Commands, asset_server: Res<AssetServer>, manifest: Res<WorldManifest>) {
     for (name, zone) in &manifest.zones {
         let has_lod = zone.lod_glb.is_some() || zone.lod_parent.is_some();
-        let switch = zone.radius + DETAIL_MARGIN;
         let scenes = std::iter::once((&zone.glb, false)).chain(zone.lod_glb.iter().map(|p| (p, true)));
         for (path, lod) in scenes {
             commands
                 .spawn((
                     WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()))),
-                    ZoneMesh { lod, has_lod, switch },
+                    ZoneMesh { lod, has_lod, radius: zone.radius },
                     ZoneName(name.clone()),
                     ZoneDir(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()),
                     Transform::default(),
@@ -182,10 +200,12 @@ fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     mode: Res<LodMode>,
+    detail: Res<DetailDistance>,
     unlit: Res<Unlit>,
     zones: Query<(&ZoneMesh, &ZoneDir)>,
     children: Query<&Children>,
     mesh_materials: Query<(
+        &Mesh3d,
         &MeshMaterial3d<StandardMaterial>,
         Option<&GltfMaterialName>,
         Option<&GltfMaterialExtras>,
@@ -193,12 +213,14 @@ fn prepare_zone_meshes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut layered: ResMut<Assets<LayeredMaterial>>,
     mut cache: ResMut<LayeredCache>,
+    mut blend: (ResMut<BlendCache>, ResMut<Assets<BlendLayered>>, ResMut<Assets<BlendStandard>>),
     asset_server: Res<AssetServer>,
 ) {
+    let (blend_cache, blend_layered, blend_standard) = (&mut *blend.0, &mut *blend.1, &mut *blend.2);
     let Ok((&zone, dir)) = zones.get(ready.entity) else { return };
     for entity in children.iter_descendants(ready.entity) {
-        if let Ok((MeshMaterial3d(material), name, extras)) = mesh_materials.get(entity) {
-            commands.entity(entity).insert((zone, zone.range(*mode)));
+        if let Ok((mesh, MeshMaterial3d(material), name, extras)) = mesh_materials.get(entity) {
+            commands.entity(entity).insert((zone, zone.range(*mode, *detail)));
             if let Some(extras) = extras
                 && let Some(handle) =
                     layers::layered(
@@ -212,15 +234,24 @@ fn prepare_zone_meshes(
                         &asset_server,
                     )
             {
-                let mask = layered.get(&handle).is_some_and(|m| matches!(m.base.alpha_mode, AlphaMode::Mask(_)));
+                let alpha = layered.get(&handle).map(|m| m.base.alpha_mode);
+                let mask = matches!(alpha, Some(AlphaMode::Mask(_)));
                 if let Some(mut m) = layered.get_mut(&handle) {
                     m.base.unlit = unlit.0;
                 }
                 let mut e = commands.entity(entity);
-                e.remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
+                e.remove::<MeshMaterial3d<StandardMaterial>>();
                 if mask {
                     // shadow passes draw the base material, which has no cut-out
                     e.insert(NotShadowCaster);
+                }
+                if matches!(alpha, Some(AlphaMode::Blend))
+                    && let Some(m) = layered.get(&handle)
+                {
+                    e.insert(MeshMaterial3d(blend_cache.layered(&handle, m, blend_layered)));
+                    shadow_proxy(&mut commands, entity, mesh, MeshMaterial3d(handle), zone.range(*mode, *detail), zone);
+                } else {
+                    e.insert(MeshMaterial3d(handle));
                 }
                 continue;
             }
@@ -240,22 +271,67 @@ fn prepare_zone_meshes(
                     mat.uv_transform = Affine2::from_scale(Vec2::splat(WATER_TILING));
                 }
             }
+            if let Some(mat) = materials.get(material)
+                && matches!(mat.alpha_mode, AlphaMode::Blend)
+            {
+                let handle = blend_cache.standard(material, mat, blend_standard);
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<StandardMaterial>>()
+                    .insert(MeshMaterial3d(handle));
+                shadow_proxy(&mut commands, entity, mesh, MeshMaterial3d(material.clone()), zone.range(*mode, *detail), zone);
+            }
         }
     }
 }
 
+/// Blend materials can't be bindless (see [BlendCache]), so each is its own bind group, and every shadow cascade
+/// would switch between them: at four cascades that cost a third of the frame rate. Instead the blended mesh casts
+/// no shadow, and a copy with the original bindless material that only the sun sees ([SHADOW_LAYER]) casts it.
+fn shadow_proxy(
+    commands: &mut Commands,
+    entity: Entity,
+    mesh: &Mesh3d,
+    material: impl Bundle,
+    range: VisibilityRange,
+    zone: ZoneMesh,
+) {
+    commands.entity(entity).insert(NotShadowCaster);
+    commands.spawn((
+        ShadowProxy,
+        mesh.clone(),
+        material,
+        RenderLayers::layer(SHADOW_LAYER),
+        zone,
+        range,
+        ChildOf(entity),
+    ));
+}
+
 fn animate_water(
     time: Res<Time>,
-    water: Query<&MeshMaterial3d<StandardMaterial>, With<Water>>,
+    water: Query<AnyOf<(&MeshMaterial3d<StandardMaterial>, &MeshMaterial3d<BlendStandard>)>, With<Water>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut blended: ResMut<Assets<BlendStandard>>,
 ) {
-    let offset = (WATER_DRIFT * time.elapsed_secs()).fract();
+    let transform = Affine2::from_scale_angle_translation(
+        Vec2::splat(WATER_TILING),
+        0.0,
+        (WATER_DRIFT * time.elapsed_secs()).fract(),
+    );
     let mut seen = std::collections::HashSet::new();
-    for MeshMaterial3d(material) in &water {
-        if seen.insert(material.id())
+    for (standard, blend) in &water {
+        if let Some(MeshMaterial3d(material)) = standard
+            && seen.insert(material.id().untyped())
             && let Some(mut mat) = materials.get_mut(material)
         {
-            mat.uv_transform = Affine2::from_scale_angle_translation(Vec2::splat(WATER_TILING), 0.0, offset);
+            mat.uv_transform = transform;
+        }
+        if let Some(MeshMaterial3d(material)) = blend
+            && seen.insert(material.id().untyped())
+            && let Some(mut mat) = blended.get_mut(material)
+        {
+            mat.base.uv_transform = transform;
         }
     }
 }
@@ -272,6 +348,8 @@ fn apply_unlit(
     layered_meshes: Query<&MeshMaterial3d<LayeredMaterial>, With<ZoneMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut layered: ResMut<Assets<LayeredMaterial>>,
+    mut blend_standard: ResMut<Assets<BlendStandard>>,
+    mut blend_layered: ResMut<Assets<BlendLayered>>,
 ) {
     for MeshMaterial3d(material) in &meshes {
         if let Some(mut mat) = materials.get_mut(material) {
@@ -282,6 +360,12 @@ fn apply_unlit(
         if let Some(mut mat) = layered.get_mut(material) {
             mat.base.unlit = unlit.0;
         }
+    }
+    for (_, mat) in blend_standard.iter_mut() {
+        mat.base.unlit = unlit.0;
+    }
+    for (_, mat) in blend_layered.iter_mut() {
+        mat.base.base.unlit = unlit.0;
     }
 }
 
@@ -295,9 +379,9 @@ fn toggle_lod(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<LodMode>) {
     }
 }
 
-fn apply_lod(mode: Res<LodMode>, mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>) {
+fn apply_lod(mode: Res<LodMode>, detail: Res<DetailDistance>, mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>) {
     for (zone, mut range) in &mut meshes {
-        *range = zone.range(*mode);
+        *range = zone.range(*mode, *detail);
     }
 }
 
