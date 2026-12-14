@@ -526,6 +526,7 @@ class SceneExport:
 
     def decode_object(self, obj, stats):
         meshes = []
+        turn = S.normal_turn(obj.meshes, self.scv)
         for rec in obj.meshes:
             if S.vertex_count(rec) == 0:
                 continue
@@ -535,7 +536,7 @@ class SceneExport:
                 continue
             index, world_count, scale, water = mat
             if S.mesh_material(rec) in self.layered:
-                pos, nrm, col, _, _, idx = S.decode_mesh(rec, self.scv, None)
+                pos, nrm, col, _, _, idx = S.decode_mesh(rec, self.scv, None, turn=turn)
                 if not idx:
                     continue
                 shader = self.materials[S.mesh_material(rec)].shader
@@ -550,7 +551,7 @@ class SceneExport:
             second = nuv - world_count if world_count and nuv - world_count >= 0 else None
             slot = self.diffuse_slot.get(S.mesh_material(rec), 0)
             first = slot if slot and nuv == len(self.materials[S.mesh_material(rec)].textures) else 0
-            pos, nrm, col, t0, t1, idx = S.decode_mesh(rec, self.scv, second, first)
+            pos, nrm, col, t0, t1, idx = S.decode_mesh(rec, self.scv, second, first, turn)
             if not idx:
                 continue
             p = struct.unpack('<%df' % (len(pos) // 4), pos)
