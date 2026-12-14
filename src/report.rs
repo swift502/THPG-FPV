@@ -237,9 +237,13 @@ fn probe(
     );
 }
 
-fn pause_camera(mode: Res<ReportMode>, mut cameras: Query<&mut FreeCameraState>) {
+fn pause_camera(
+    mode: Res<ReportMode>,
+    cam_mode: Res<State<crate::drone::CamMode>>,
+    mut cameras: Query<&mut FreeCameraState>,
+) {
     for mut camera in &mut cameras {
-        camera.enabled = mode.note.is_none();
+        camera.enabled = mode.note.is_none() && *cam_mode.get() == crate::drone::CamMode::Free;
     }
 }
 

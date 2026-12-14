@@ -5,7 +5,11 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{camera::ExposureCompensation, world::LodMode};
+use crate::{
+    camera::ExposureCompensation,
+    drone::{CamMode, DroneCam, DroneStatus},
+    world::LodMode,
+};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
@@ -67,15 +71,41 @@ fn fps(
 fn update(
     mode: Res<LodMode>,
     ev: Res<ExposureCompensation>,
+    cam_mode: Res<State<CamMode>>,
+    drone: Res<DroneStatus>,
+    cam: Res<DroneCam>,
     mut help: Single<&mut Text, With<HelpText>>,
 ) {
-    if !mode.is_changed() && !ev.is_changed() {
+    if !mode.is_changed() && !ev.is_changed() && !cam_mode.is_changed() && !drone.is_changed() && !cam.is_changed() {
         return;
     }
-    help.0 = format!(
-        "LOD: {} [L]   Exposure: {:+.1} EV [+/-]   Sun: arrows   Unlit: U   Report: F\n\
-         Fly: WASD, Q/E down/up, Shift fast, hold right mouse (or M) to look",
+    let common = format!(
+        "LOD: {} [L]   Exposure: {:+.1} EV [+/-]   Unlit: U   Report: F",
         mode.label(),
         ev.0,
     );
+    help.0 = match cam_mode.get() {
+        CamMode::Free => format!(
+            "{common}   Sun: arrows\n\
+             Fly: WASD, Q/E down/up, Shift fast, hold right mouse (or M) to look   Drone: Space"
+        ),
+        CamMode::Drone => {
+            let sticks = if drone.connected {
+                format!(
+                    "roll {:+.2}  pitch {:+.2}  throttle {:+.2}  yaw {:+.2}",
+                    drone.roll, drone.pitch, drone.throttle, drone.yaw
+                )
+            } else {
+                "no transmitter connected".into()
+            };
+            format!(
+                "{common}\n\
+                 DRONE (acro) [Space: free camera]   FOV {:.0}° [left/right]   Camera tilt {:.0}° [up/down]\n\
+                 {:.0} km/h   {sticks}",
+                cam.fov,
+                cam.tilt,
+                drone.speed * 3.6,
+            )
+        }
+    };
 }

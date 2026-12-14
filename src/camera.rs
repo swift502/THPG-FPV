@@ -1,6 +1,7 @@
 //! Free-fly camera with auto exposure, tonemapping and bloom.
 
 use bevy::{
+    anti_alias::dlss::{Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature, DlssSuperResolutionSupported},
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     core_pipeline::tonemapping::Tonemapping,
     render::view::ColorGrading,
@@ -63,13 +64,16 @@ fn apply_exposure(compensation: Res<ExposureCompensation>, mut grading: Single<&
     grading.global.exposure = compensation.0;
 }
 
-fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
+/// DLSS Performance upscaling. Off for now; kept wired up for Solari.
+const DLSS: bool = false;
+
+fn setup(mut commands: Commands, manifest: Res<WorldManifest>, dlss: Option<Res<DlssSuperResolutionSupported>>) {
     let spawn = spawn_point(&manifest);
     let transform = start_view().unwrap_or_else(|| {
         Transform::from_translation(spawn + Vec3::new(0.0, 6.0, 0.0))
             .looking_at(spawn + Vec3::new(40.0, 4.0, 40.0), Vec3::Y)
     });
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         transform,
         Projection::Perspective(PerspectiveProjection {
@@ -97,6 +101,18 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
     ));
+    // DLSS renders at a quarter of the pixels and upscales (and anti-aliases)
+    if !DLSS {
+        return;
+    }
+    if dlss.is_some() {
+        camera.insert((
+            Dlss::<DlssSuperResolutionFeature> { perf_quality_mode: DlssPerfQualityMode::Performance, ..default() },
+            Msaa::Off,
+        ));
+    } else {
+        info!("DLSS not supported, rendering at full resolution");
+    }
 }
 
 /// `THPG_CAM="x,y,z,tx,ty,tz"` overrides the start view (eye, target).

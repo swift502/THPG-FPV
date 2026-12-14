@@ -14,7 +14,14 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(SunAngles::from_env())
         .add_systems(Startup, setup)
-        .add_systems(Update, (move_sun.run_if(crate::report::not_typing), apply_sun.run_if(resource_changed::<SunAngles>)).chain());
+        .add_systems(
+            Update,
+            (
+                move_sun.run_if(crate::report::not_typing).run_if(in_state(crate::drone::CamMode::Free)),
+                apply_sun.run_if(resource_changed::<SunAngles>),
+            )
+                .chain(),
+        );
 }
 
 /// The sun's direction, radians. THPG_SUN="azimuth,elevation" sets the start (default 0.6,0.6); reports record it.
@@ -70,7 +77,7 @@ fn sun_transform(a: &SunAngles) -> Transform {
     Transform::default().looking_to(-to_sun, Vec3::Y)
 }
 
-/// Arrow keys: left / right turn the sun, up / down raise and lower it.
+/// Arrow keys (free camera): left / right turn the sun, up / down raise and lower it.
 fn move_sun(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut angles: ResMut<SunAngles>) {
     let axis = |neg, pos| keys.pressed(pos) as i8 as f32 - keys.pressed(neg) as i8 as f32;
     let azimuth = axis(KeyCode::ArrowLeft, KeyCode::ArrowRight);

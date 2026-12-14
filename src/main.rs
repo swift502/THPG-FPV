@@ -2,6 +2,7 @@
 //! Bevy PBR. The map comes from `assets/`, written by `converter/convert.py`.
 
 mod camera;
+mod drone;
 mod hud;
 mod layers;
 mod report;
@@ -9,33 +10,66 @@ mod screenshot;
 mod sky;
 mod world;
 
-use bevy::{post_process::auto_exposure::AutoExposurePlugin, prelude::*};
+use std::num::NonZero;
+
+use bevy::{
+    anti_alias::dlss::DlssProjectId,
+    post_process::auto_exposure::AutoExposurePlugin,
+    prelude::*,
+    render::{
+        settings::{Backends, WgpuSettings},
+        RenderPlugin,
+    },
+    window::PresentMode,
+};
+
+const MAX_FPS: f64 = 120.0;
 
 fn main() {
     let screenshot = screenshot::from_args();
 
     let mut app = App::new();
+    // identifies the app to NVIDIA's DLSS runtime; must exist before the renderer starts
+    app.insert_resource(DlssProjectId(bevy::asset::uuid::uuid!("dfd95e1e-ba03-4edc-bcde-995a28a8d4ab")));
     app.add_plugins((
         DefaultPlugins
             .set(AssetPlugin {
                 file_path: world::ASSETS_DIR.into(),
                 ..default()
             })
+            // DLSS (and later Solari) run on Vulkan only
+            .set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: Some(Backends::VULKAN),
+                    ..default()
+                }
+                .into(),
+                ..default()
+            })
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "THPG Drone".into(),
+                    // FPV wants low input lag: no vsync, and only one frame queued on the GPU
+                    present_mode: PresentMode::AutoNoVsync,
+                    desired_maximum_frame_latency: NonZero::new(1),
                     ..default()
                 }),
                 ..default()
             }),
+        // caps the framerate by sleeping before input is read, not after
+        bevy_framepace::FramepacePlugin,
         AutoExposurePlugin,
         layers::plugin,
         world::plugin,
         sky::plugin,
         camera::plugin,
+        drone::plugin,
         hud::plugin,
         report::plugin,
-    ));
+    ))
+    .insert_resource(bevy_framepace::FramepaceSettings {
+        limiter: bevy_framepace::Limiter::from_framerate(MAX_FPS),
+    });
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((
             bevy::render::diagnostic::RenderDiagnosticsPlugin,

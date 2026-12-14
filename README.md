@@ -8,6 +8,7 @@ The map is converted from your own copy of the game. No game data is included in
 - Tony Hawk's Proving Ground (PS3), extracted, for example an RPCS3 game folder
 - [Python 3](https://www.python.org/downloads/) (standard library only)
 - [Rust](https://rustup.rs)
+- For DLSS (renders on Vulkan; NVIDIA RTX GPU): the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) (`VULKAN_SDK`), [LLVM](https://github.com/llvm/llvm-project/releases) (`LIBCLANG_PATH` = its `bin` folder), and the [NVIDIA DLSS SDK v310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1), cloned with its license accepted (`DLSS_SDK` = its folder). The build copies the DLSS DLLs next to the executable. Without an RTX GPU the app renders at full resolution.
 
 ## Usage
 
@@ -35,6 +36,11 @@ In the GitHub Copilot app, the Run button calls `run.ps1`; Build and Convert map
 | + / - (or numpad) | exposure compensation, 0.5 EV steps |
 | U | unlit view, for checking textures (`THPG_UNLIT=1` starts in it) |
 | F, then 1 or 2 | report the surface under the crosshair (outlined: object bounds cyan, its mesh yellow, the hit triangle red; Tab steps to the next surface behind it, including through transparent ones): 1 texture / material, 2 object, then type a description (Enter saves, Esc cancels). Appends to `reports\reports.jsonl` (zone, object, material key, point, UV, camera, EV, sun, unlit) and saves `reports\<id>.png` |
+| Space | switch free camera / drone |
+
+### Drone
+
+ACRO mode, flown with a transmitter plugged in over USB as a joystick (Betaflight rates: RC rate 1.1, super rate 0.8, expo 0). In drone mode, left / right arrows set the camera FOV (default 120°) and up / down the camera uptilt (default 60°). Channels default to AETR; `THPG_RC="0,1,2,3"` remaps roll, pitch, throttle, yaw (channel numbers from 0, a leading `-` inverts).
 
 ## Layout
 
