@@ -70,11 +70,13 @@ pub struct GiSettings {
     pub sky: f32,
     /// Distance between probes, in metres (at least; the GPU's texture limits may raise it).
     pub spacing: f32,
+    /// Share of a probe's rays hitting backfaces above which it counts as inside geometry.
+    pub backfaces: f32,
 }
 
 impl Default for GiSettings {
     fn default() -> Self {
-        Self { enabled: true, strength: 1.0, sky: 1.0, spacing: 5.5 }
+        Self { enabled: true, strength: 1.0, sky: 1.0, spacing: 5.5, backfaces: 0.3 }
     }
 }
 
@@ -91,8 +93,6 @@ const SUN_DELAY: f64 = 0.3;
 const GEOMETRY_DELAY: f64 = 2.0;
 /// Values are stored divided by this, to stay in f16 range.
 const SCALE: f32 = 1000.0;
-/// A probe seeing more backfaces than this is inside geometry: its neighbours fill it in.
-const MAX_BACKFACES: f32 = 0.3;
 /// A full-detail zone's triangles, and which mesh entity each came from (for its albedo).
 struct ZoneGeo {
     mesh: TriMesh,
@@ -345,6 +345,8 @@ struct Scene {
     /// Sky radiance at the horizon and the zenith.
     horizon: Vec3,
     zenith: Vec3,
+    /// A probe seeing more backfaces than this is inside geometry: its neighbours fill it in.
+    max_backfaces: f32,
 }
 
 struct Hit {
@@ -426,7 +428,7 @@ impl Scene {
         }
         let n = dirs.len() as f32;
         let faces = faces.map(|f| (f * 4.0 / n).min(Vec4::new(f32::MAX, f32::MAX, f32::MAX, 1.0)));
-        (faces, backfaces as f32 / n > MAX_BACKFACES)
+        (faces, backfaces as f32 / n > self.max_backfaces)
     }
 
     fn probes(
@@ -645,7 +647,7 @@ struct Baker {
     /// When every brick is due to go stale (the lighting or geometry changed).
     due: Option<f64>,
     geometry_version: u32,
-    last: Option<(f32, f32, f32, f32)>,
+    last: Option<(f32, f32, f32, f32, f32)>,
     albedo: HashMap<AssetId<Image>, Option<Vec3>>,
     scene_albedo: Option<Vec<Arc<Vec<Vec3>>>>,
     started: Option<std::time::Instant>,
@@ -693,7 +695,7 @@ fn schedule(
     }
 
     // the sun or sky settled after a change, or geometry arrived: everything goes stale
-    let lighting = (sun.azimuth, sun.elevation, settings.sky, settings.spacing);
+    let lighting = (sun.azimuth, sun.elevation, settings.sky, settings.spacing, settings.backfaces);
     if baker.last != Some(lighting) {
         if baker.last.is_some() {
             baker.due = Some(now + SUN_DELAY);
@@ -842,6 +844,7 @@ fn schedule(
         sun: sun_light,
         horizon: sky * Vec3::new(1.0, 1.0, 1.05),
         zenith: sky * Vec3::new(0.6, 0.8, 1.2),
+        max_backfaces: settings.backfaces,
     };
     let pool = baker
         .pool

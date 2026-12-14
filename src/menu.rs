@@ -142,6 +142,7 @@ enum Setting {
     GiStrength,
     GiSky,
     GiSpacing,
+    GiBackfaces,
     Fov,
     Tilt,
     RcRate,
@@ -185,6 +186,7 @@ impl Setting {
             Setting::DetailDistance => (0.0, 300.0, 10.0),
             Setting::GiStrength | Setting::GiSky => (0.0, 3.0, 0.05),
             Setting::GiSpacing => (3.0, 12.0, 0.5),
+            Setting::GiBackfaces => (0.0, 1.0, 0.05),
             Setting::Fov => (60.0, 170.0, 1.0),
             Setting::Tilt => (-30.0, 90.0, 1.0),
             Setting::RcRate => (0.01, 2.55, 0.01),
@@ -246,7 +248,7 @@ impl Settings<'_> {
         match s {
             Setting::Dlss => self.dlss_supported.is_some(),
             Setting::DlssMode => self.dlss_supported.is_some() && self.display.dlss,
-            Setting::GiStrength | Setting::GiSky | Setting::GiSpacing => self.gi.enabled,
+            Setting::GiStrength | Setting::GiSky | Setting::GiSpacing | Setting::GiBackfaces => self.gi.enabled,
             _ => true,
         }
     }
@@ -281,6 +283,7 @@ impl Settings<'_> {
             Setting::GiStrength => self.gi.strength,
             Setting::GiSky => self.gi.sky,
             Setting::GiSpacing => self.gi.spacing,
+            Setting::GiBackfaces => self.gi.backfaces,
             Setting::Fov => self.cam.fov,
             Setting::Tilt => self.cam.tilt,
             Setting::RcRate => self.rates.rc_rate,
@@ -312,6 +315,7 @@ impl Settings<'_> {
             Setting::GiStrength => put!(self.gi.strength, v),
             Setting::GiSky => put!(self.gi.sky, v),
             Setting::GiSpacing => put!(self.gi.spacing, v),
+            Setting::GiBackfaces => put!(self.gi.backfaces, v),
             Setting::Fov => put!(self.cam.fov, v),
             Setting::Tilt => put!(self.cam.tilt, v),
             Setting::RcRate => put!(self.rates.rc_rate, v),
@@ -370,6 +374,7 @@ impl Settings<'_> {
             Setting::DetailDistance => format!("{v:.0} m"),
             Setting::GiStrength | Setting::GiSky => format!("×{v:.2}"),
             Setting::GiSpacing => format!("{v:.1} m"),
+            Setting::GiBackfaces => format!("{:.0} %", v * 100.0),
             Setting::FpsCap | Setting::DlssMode | Setting::ShadowCascades | Setting::Lod => {
                 s.options()[self.get_choice(s)].into()
             }
@@ -389,6 +394,7 @@ impl Settings<'_> {
             Setting::Gi => "Baked bounced light: dark tunnels, sunlit colours spilling onto surroundings",
             Setting::GiStrength => "Brightness of the bounced light",
             Setting::GiSky => "Brightness of the sky's light in the bake. Rebakes",
+            Setting::GiBackfaces => "A probe seeing more backfaces than this is treated as inside a wall and takes its neighbours' light. Lower removes more leaks, too low darkens open areas. Rebakes",
             Setting::GiSpacing => "Distance between light probes. Lower is more detailed but takes longer to bake and more memory (about 1 GB at 3.5 m). Rebakes",
             Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
             Setting::Tilt => "Camera uptilt. Up / down arrows",
@@ -918,6 +924,7 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         slider(p, f, Setting::GiStrength, "GI strength");
         slider(p, f, Setting::GiSky, "GI sky light");
         slider(p, f, Setting::GiSpacing, "GI probe spacing");
+        slider(p, f, Setting::GiBackfaces, "GI wall threshold");
         heading(p, f, "DLSS", None);
         toggle(p, f, Setting::Dlss, "DLSS");
         dropdown(p, f, Setting::DlssMode, "DLSS mode");
