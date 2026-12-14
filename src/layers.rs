@@ -121,6 +121,11 @@ pub struct Layers {
 }
 
 impl Layers {
+    /// The texture carrying the surface's colour.
+    pub fn albedo_texture(&self) -> Option<&Handle<Image>> {
+        self.base.as_ref().or(self.layer0.as_ref())
+    }
+
     /// The textures it samples (for waiting until they've loaded).
     pub fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
         [&self.base, &self.layer0, &self.mask0, &self.layer1, &self.mask1, &self.layer2, &self.mask2, &self.alpha_mask, &self.normal]

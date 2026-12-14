@@ -3,6 +3,7 @@
 
 mod camera;
 mod drone;
+mod gi;
 mod hud;
 mod layers;
 mod menu;
@@ -65,6 +66,7 @@ fn main() {
         camera::plugin,
         drone::plugin,
         hud::plugin,
+        gi::plugin,
         report::plugin,
         menu::plugin,
     ));

@@ -154,7 +154,7 @@ pub struct DroneCam {
 
 impl Default for DroneCam {
     fn default() -> Self {
-        Self { tilt: 60.0, fov: 120.0 }
+        Self { tilt: 65.0, fov: 120.0 }
     }
 }
 

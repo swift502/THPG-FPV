@@ -26,6 +26,7 @@ use crate::{
     hud::HudSettings,
     report::ReportMode,
     sky::SunAngles,
+    gi::GiSettings,
     world::{DetailDistance, LodMode, Unlit},
 };
 
@@ -137,6 +138,10 @@ enum Setting {
     DlssMode,
     ShadowCascades,
     DetailDistance,
+    Gi,
+    GiStrength,
+    GiSky,
+    GiSpacing,
     Fov,
     Tilt,
     RcRate,
@@ -178,6 +183,8 @@ impl Setting {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Setting::DetailDistance => (0.0, 300.0, 10.0),
+            Setting::GiStrength | Setting::GiSky => (0.0, 3.0, 0.05),
+            Setting::GiSpacing => (3.0, 12.0, 0.5),
             Setting::Fov => (60.0, 170.0, 1.0),
             Setting::Tilt => (-30.0, 90.0, 1.0),
             Setting::RcRate => (0.01, 2.55, 0.01),
@@ -221,6 +228,7 @@ struct Settings<'w> {
     lod: ResMut<'w, LodMode>,
     detail: ResMut<'w, DetailDistance>,
     unlit: ResMut<'w, Unlit>,
+    gi: ResMut<'w, GiSettings>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -238,6 +246,7 @@ impl Settings<'_> {
         match s {
             Setting::Dlss => self.dlss_supported.is_some(),
             Setting::DlssMode => self.dlss_supported.is_some() && self.display.dlss,
+            Setting::GiStrength | Setting::GiSky | Setting::GiSpacing => self.gi.enabled,
             _ => true,
         }
     }
@@ -247,6 +256,7 @@ impl Settings<'_> {
             Setting::Vsync => self.display.vsync,
             Setting::Dlss => self.display.dlss && self.dlss_supported.is_some(),
             Setting::Unlit => self.unlit.0,
+            Setting::Gi => self.gi.enabled,
             Setting::ShowFps => self.hud.fps,
             Setting::ShowHelp => self.hud.help,
             _ => false,
@@ -258,6 +268,7 @@ impl Settings<'_> {
             Setting::Vsync => put!(self.display.vsync, v),
             Setting::Dlss => put!(self.display.dlss, v),
             Setting::Unlit => put!(self.unlit.0, v),
+            Setting::Gi => put!(self.gi.enabled, v),
             Setting::ShowFps => put!(self.hud.fps, v),
             Setting::ShowHelp => put!(self.hud.help, v),
             _ => {}
@@ -267,6 +278,9 @@ impl Settings<'_> {
     fn get_f32(&self, s: Setting) -> f32 {
         match s {
             Setting::DetailDistance => self.detail.0,
+            Setting::GiStrength => self.gi.strength,
+            Setting::GiSky => self.gi.sky,
+            Setting::GiSpacing => self.gi.spacing,
             Setting::Fov => self.cam.fov,
             Setting::Tilt => self.cam.tilt,
             Setting::RcRate => self.rates.rc_rate,
@@ -295,6 +309,9 @@ impl Settings<'_> {
         let v = ((v / step).round() * step).clamp(min, max);
         match s {
             Setting::DetailDistance => put!(self.detail.0, v),
+            Setting::GiStrength => put!(self.gi.strength, v),
+            Setting::GiSky => put!(self.gi.sky, v),
+            Setting::GiSpacing => put!(self.gi.spacing, v),
             Setting::Fov => put!(self.cam.fov, v),
             Setting::Tilt => put!(self.cam.tilt, v),
             Setting::RcRate => put!(self.rates.rc_rate, v),
@@ -351,6 +368,8 @@ impl Settings<'_> {
             Setting::Gravity => format!("{v:.2} m/s²"),
             Setting::Exposure => format!("{v:+.1} EV"),
             Setting::DetailDistance => format!("{v:.0} m"),
+            Setting::GiStrength | Setting::GiSky => format!("×{v:.2}"),
+            Setting::GiSpacing => format!("{v:.1} m"),
             Setting::FpsCap | Setting::DlssMode | Setting::ShadowCascades | Setting::Lod => {
                 s.options()[self.get_choice(s)].into()
             }
@@ -367,6 +386,10 @@ impl Settings<'_> {
             Setting::DlssMode => "Render resolution: lower is faster",
             Setting::ShadowCascades => "Sharper shadows further out. Each one draws the scene again",
             Setting::DetailDistance => "How far past each zone full detail shows before its LOD shell. Lower is faster",
+            Setting::Gi => "Baked bounced light: dark tunnels, sunlit colours spilling onto surroundings",
+            Setting::GiStrength => "Brightness of the bounced light",
+            Setting::GiSky => "Brightness of the sky's light in the bake. Rebakes",
+            Setting::GiSpacing => "Distance between light probes. Lower is more detailed but takes longer to bake and more memory (about 1 GB at 3.5 m). Rebakes",
             Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
             Setting::Tilt => "Camera uptilt. Up / down arrows",
             Setting::RcRate => "Betaflight RC rate: the rotation rate around centre stick",
@@ -890,6 +913,11 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         dropdown(p, f, Setting::FpsCap, "Frame rate cap");
         dropdown(p, f, Setting::ShadowCascades, "Shadow cascades");
         slider(p, f, Setting::DetailDistance, "Detail distance");
+        heading(p, f, "Global illumination", None);
+        toggle(p, f, Setting::Gi, "Global illumination");
+        slider(p, f, Setting::GiStrength, "GI strength");
+        slider(p, f, Setting::GiSky, "GI sky light");
+        slider(p, f, Setting::GiSpacing, "GI probe spacing");
         heading(p, f, "DLSS", None);
         toggle(p, f, Setting::Dlss, "DLSS");
         dropdown(p, f, Setting::DlssMode, "DLSS mode");

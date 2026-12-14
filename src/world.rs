@@ -61,7 +61,7 @@ pub struct DetailDistance(pub f32);
 impl Default for DetailDistance {
     fn default() -> Self {
         // `THPG_DETAIL` overrides, for benchmarking
-        Self(std::env::var("THPG_DETAIL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
+        Self(std::env::var("THPG_DETAIL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(100.0))
     }
 }
 /// Width of the crossfade between full detail and the LOD shell.
