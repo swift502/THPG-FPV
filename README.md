@@ -1,0 +1,13 @@
+# PG Drone
+
+Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground. In development. Pull requests are welcome!
+
+## Installation
+
+Ask your AI agent to build and run the app.
+
+## Disclaimers
+
+- this project doesn't contain any copyrighted assets
+- this project doesn't reconstruct any programming of the original game
+- the project requires you to legally obtain your own copy of Tony Hawk's Proving Ground to be able to build and run it
