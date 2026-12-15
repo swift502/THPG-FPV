@@ -1,4 +1,4 @@
-# PG Drone
+# THPG FPV
 
 Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground. In development. Pull requests are welcome!
 
