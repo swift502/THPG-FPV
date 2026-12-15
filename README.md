@@ -2,6 +2,8 @@
 
 Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground. In development. Pull requests are welcome!
 
+![](media/main.png)
+
 ## Installation
 
 Ask your AI agent to build and run the app.
