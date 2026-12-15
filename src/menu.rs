@@ -242,7 +242,7 @@ impl Setting {
             ],
             Setting::ShadowCascades => &["Low", "Medium", "High"],
             Setting::Lod => &["Auto", "Full detail", "LOD shells"],
-            Setting::GiRays => &["Low", "Medium", "High", "Ultra"],
+            Setting::GiRays => &["Off", "Low", "Medium", "High", "Ultra"],
             _ => &[],
         }
     }
@@ -282,7 +282,6 @@ impl Settings<'_> {
         match s {
             Setting::Dlss => self.dlss_supported.is_some(),
             Setting::DlssMode => self.dlss_supported.is_some() && self.display.dlss,
-            Setting::GiRays => self.gi.enabled,
             _ => true,
         }
     }
@@ -379,7 +378,11 @@ impl Settings<'_> {
                 .unwrap_or(0),
             Setting::ShadowCascades => self.display.shadow_cascades.clamp(2, 4) as usize - 2,
             Setting::Lod => LOD_MODES.iter().position(|&m| m == *self.lod).unwrap_or(0),
-            Setting::GiRays => GI_RAYS.iter().position(|&r| r == self.gi.rays).unwrap_or(0),
+            Setting::GiRays if !self.gi.enabled => 0,
+            Setting::GiRays => GI_RAYS
+                .iter()
+                .position(|&r| r == self.gi.rays)
+                .map_or(0, |i| i + 1),
             _ => 0,
         }
     }
@@ -391,7 +394,12 @@ impl Settings<'_> {
             Setting::DlssMode => put!(self.display.dlss_mode, DLSS_MODES[i]),
             Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 2),
             Setting::Lod => put!(*self.lod, LOD_MODES[i]),
-            Setting::GiRays => put!(self.gi.rays, GI_RAYS[i]),
+            Setting::GiRays => {
+                put!(self.gi.enabled, i > 0);
+                if i > 0 {
+                    put!(self.gi.rays, GI_RAYS[i - 1]);
+                }
+            }
             _ => {}
         }
     }
@@ -441,7 +449,7 @@ impl Settings<'_> {
                 "How far past each zone full detail shows before its LOD shell. Lower is faster"
             }
             Setting::GiRays => {
-                "Rays traced per light probe: smoother bounced light with fewer leaks. Bake time scales with it. Rebakes"
+                "Bounced light. Higher traces more rays per light probe: smoother, fewer leaks, longer bakes. Rebakes"
             }
             Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
             Setting::Tilt => "Camera uptilt. Up / down arrows",
