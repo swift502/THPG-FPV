@@ -11,22 +11,29 @@ use std::f32::consts::TAU;
 use bevy::{
     anti_alias::dlss::{DlssPerfQualityMode, DlssSuperResolutionSupported},
     ecs::system::SystemParam,
-    input::{InputSystems, keyboard::KeyboardInput},
+    input::{
+        InputSystems,
+        keyboard::KeyboardInput,
+        mouse::{MouseScrollUnit, MouseWheel},
+    },
     input_focus::{FocusedInput, InputFocus, InputFocusSystems, tab_navigation::TabIndex},
     picking::hover::Hovered,
     prelude::*,
     text::{EditableText, EditableTextFilter, FontSize, FontSource, FontWeight},
     ui::{Checked, InteractionDisabled},
-    ui_widgets::{Activate, Button as WButton, Checkbox, Slider, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick, ValueChange, SelectAllOnFocus, TextInput},
+    ui_widgets::{
+        Activate, Button as WButton, Checkbox, SelectAllOnFocus, Slider, SliderRange, SliderStep,
+        SliderThumb, SliderValue, TextInput, TrackClick, ValueChange,
+    },
 };
 
 use crate::{
     camera::{DisplaySettings, ExposureCompensation},
     drone::{DroneCam, FlightModel, Rates},
+    gi::GiSettings,
     hud::HudSettings,
     report::ReportMode,
     sky::SunAngles,
-    gi::GiSettings,
     world::{DetailDistance, LodMode, Unlit},
 };
 
@@ -44,7 +51,12 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(OnEnter(MenuState::Open), open)
         .add_systems(OnExit(MenuState::Open), close)
-        .add_systems(Update, (close_dropdowns, sync, hover).chain().run_if(in_state(MenuState::Open)))
+        .add_systems(
+            Update,
+            (close_dropdowns, sync, hover, scroll)
+                .chain()
+                .run_if(in_state(MenuState::Open)),
+        )
         .add_systems(Update, number_fields)
         .add_observer(on_toggle)
         .add_observer(on_slider)
@@ -108,7 +120,12 @@ enum MenuTab {
 }
 
 impl MenuTab {
-    const ALL: [MenuTab; 4] = [MenuTab::Display, MenuTab::Drone, MenuTab::Physics, MenuTab::Debug];
+    const ALL: [MenuTab; 4] = [
+        MenuTab::Display,
+        MenuTab::Drone,
+        MenuTab::Physics,
+        MenuTab::Debug,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -143,6 +160,8 @@ enum Setting {
     GiSky,
     GiSpacing,
     GiBackfaces,
+    GiRays,
+    GiBounces,
     Fov,
     Tilt,
     RcRate,
@@ -177,6 +196,7 @@ const DLSS_MODES: [DlssPerfQualityMode; 6] = [
     DlssPerfQualityMode::Performance,
     DlssPerfQualityMode::UltraPerformance,
 ];
+const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const LOD_MODES: [LodMode; 3] = [LodMode::Auto, LodMode::FullDetail, LodMode::Lod];
 
 impl Setting {
@@ -185,8 +205,10 @@ impl Setting {
         match self {
             Setting::DetailDistance => (0.0, 300.0, 10.0),
             Setting::GiStrength | Setting::GiSky => (0.0, 3.0, 0.05),
-            Setting::GiSpacing => (3.0, 12.0, 0.5),
+            // below about 4.9 m the map no longer fits the GPU's 3D texture limits (see `gi::schedule`)
+            Setting::GiSpacing => (5.0, 12.0, 0.5),
             Setting::GiBackfaces => (0.0, 1.0, 0.05),
+            Setting::GiBounces => (0.0, 4.0, 1.0),
             Setting::Fov => (60.0, 170.0, 1.0),
             Setting::Tilt => (-30.0, 90.0, 1.0),
             Setting::RcRate => (0.01, 2.55, 0.01),
@@ -208,9 +230,17 @@ impl Setting {
     fn options(self) -> &'static [&'static str] {
         match self {
             Setting::FpsCap => &["Off", "60", "120", "144", "165", "240"],
-            Setting::DlssMode => &["Auto", "DLAA", "Quality", "Balanced", "Performance", "Ultra performance"],
+            Setting::DlssMode => &[
+                "Auto",
+                "DLAA",
+                "Quality",
+                "Balanced",
+                "Performance",
+                "Ultra performance",
+            ],
             Setting::ShadowCascades => &["1", "2", "3", "4"],
             Setting::Lod => &["Auto", "Full detail", "LOD shells"],
+            Setting::GiRays => &["32", "64", "128", "256"],
             _ => &[],
         }
     }
@@ -248,7 +278,12 @@ impl Settings<'_> {
         match s {
             Setting::Dlss => self.dlss_supported.is_some(),
             Setting::DlssMode => self.dlss_supported.is_some() && self.display.dlss,
-            Setting::GiStrength | Setting::GiSky | Setting::GiSpacing | Setting::GiBackfaces => self.gi.enabled,
+            Setting::GiStrength
+            | Setting::GiSky
+            | Setting::GiSpacing
+            | Setting::GiBackfaces
+            | Setting::GiRays
+            | Setting::GiBounces => self.gi.enabled,
             _ => true,
         }
     }
@@ -284,14 +319,18 @@ impl Settings<'_> {
             Setting::GiSky => self.gi.sky,
             Setting::GiSpacing => self.gi.spacing,
             Setting::GiBackfaces => self.gi.backfaces,
+            Setting::GiBounces => self.gi.bounces as f32,
             Setting::Fov => self.cam.fov,
             Setting::Tilt => self.cam.tilt,
             Setting::RcRate => self.rates.rc_rate,
             Setting::SuperRate => self.rates.super_rate,
             Setting::Expo => self.rates.rc_expo,
-            Setting::MaxRate => {
-                crate::drone::betaflight_rate(1.0, self.rates.rc_rate, self.rates.super_rate, self.rates.rc_expo)
-            }
+            Setting::MaxRate => crate::drone::betaflight_rate(
+                1.0,
+                self.rates.rc_rate,
+                self.rates.super_rate,
+                self.rates.rc_expo,
+            ),
             Setting::Mass => self.flight.mass,
             Setting::ThrustWeight => self.flight.thrust_weight,
             Setting::MotorResponse => self.flight.motor_response,
@@ -316,6 +355,7 @@ impl Settings<'_> {
             Setting::GiSky => put!(self.gi.sky, v),
             Setting::GiSpacing => put!(self.gi.spacing, v),
             Setting::GiBackfaces => put!(self.gi.backfaces, v),
+            Setting::GiBounces => put!(self.gi.bounces, v as u32),
             Setting::Fov => put!(self.cam.fov, v),
             Setting::Tilt => put!(self.cam.tilt, v),
             Setting::RcRate => put!(self.rates.rc_rate, v),
@@ -337,10 +377,17 @@ impl Settings<'_> {
 
     fn get_choice(&self, s: Setting) -> usize {
         match s {
-            Setting::FpsCap => FPS_CAPS.iter().position(|&c| c == self.display.fps_cap).unwrap_or(0),
-            Setting::DlssMode => DLSS_MODES.iter().position(|&m| m == self.display.dlss_mode).unwrap_or(0),
+            Setting::FpsCap => FPS_CAPS
+                .iter()
+                .position(|&c| c == self.display.fps_cap)
+                .unwrap_or(0),
+            Setting::DlssMode => DLSS_MODES
+                .iter()
+                .position(|&m| m == self.display.dlss_mode)
+                .unwrap_or(0),
             Setting::ShadowCascades => self.display.shadow_cascades.clamp(1, 4) as usize - 1,
             Setting::Lod => LOD_MODES.iter().position(|&m| m == *self.lod).unwrap_or(0),
+            Setting::GiRays => GI_RAYS.iter().position(|&r| r == self.gi.rays).unwrap_or(0),
             _ => 0,
         }
     }
@@ -351,6 +398,7 @@ impl Settings<'_> {
             Setting::DlssMode => put!(self.display.dlss_mode, DLSS_MODES[i]),
             Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 1),
             Setting::Lod => put!(*self.lod, LOD_MODES[i]),
+            Setting::GiRays => put!(self.gi.rays, GI_RAYS[i]),
             _ => {}
         }
     }
@@ -359,7 +407,9 @@ impl Settings<'_> {
     fn format(&self, s: Setting) -> String {
         let v = self.get_f32(s);
         match s {
-            Setting::Fov | Setting::Tilt | Setting::SunAzimuth | Setting::SunElevation => format!("{v:.0}°"),
+            Setting::Fov | Setting::Tilt | Setting::SunAzimuth | Setting::SunElevation => {
+                format!("{v:.0}°")
+            }
             Setting::RcRate | Setting::SuperRate | Setting::Expo => format!("{v:.2}"),
             Setting::MaxRate => format!("max {v:.0}°/s"),
             Setting::Mass => format!("{v:.0} g"),
@@ -375,9 +425,12 @@ impl Settings<'_> {
             Setting::GiStrength | Setting::GiSky => format!("×{v:.2}"),
             Setting::GiSpacing => format!("{v:.1} m"),
             Setting::GiBackfaces => format!("{:.0} %", v * 100.0),
-            Setting::FpsCap | Setting::DlssMode | Setting::ShadowCascades | Setting::Lod => {
-                s.options()[self.get_choice(s)].into()
-            }
+            Setting::GiBounces => format!("{v:.0}"),
+            Setting::FpsCap
+            | Setting::DlssMode
+            | Setting::ShadowCascades
+            | Setting::Lod
+            | Setting::GiRays => s.options()[self.get_choice(s)].into(),
             _ => String::new(),
         }
     }
@@ -389,13 +442,29 @@ impl Settings<'_> {
             Setting::Dlss if self.dlss_supported.is_none() => "Needs an NVIDIA RTX GPU",
             Setting::Dlss => "NVIDIA DLSS upscaling, also anti-aliases",
             Setting::DlssMode => "Render resolution: lower is faster",
-            Setting::ShadowCascades => "Sharper shadows further out. Each one draws the scene again",
-            Setting::DetailDistance => "How far past each zone full detail shows before its LOD shell. Lower is faster",
-            Setting::Gi => "Baked bounced light: dark tunnels, sunlit colours spilling onto surroundings",
+            Setting::ShadowCascades => {
+                "Sharper shadows further out. Each one draws the scene again"
+            }
+            Setting::DetailDistance => {
+                "How far past each zone full detail shows before its LOD shell. Lower is faster"
+            }
+            Setting::Gi => {
+                "Baked bounced light: dark tunnels, sunlit colours spilling onto surroundings"
+            }
             Setting::GiStrength => "Brightness of the bounced light",
             Setting::GiSky => "Brightness of the sky's light in the bake. Rebakes",
-            Setting::GiBackfaces => "A probe seeing more backfaces than this is treated as inside a wall and takes its neighbours' light. Lower removes more leaks, too low darkens open areas. Rebakes",
-            Setting::GiSpacing => "Distance between light probes. Lower is more detailed but takes longer to bake and more memory (about 1 GB at 3.5 m). Rebakes",
+            Setting::GiBackfaces => {
+                "A probe seeing more backfaces than this is treated as inside a wall and takes its neighbours' light. Lower removes more leaks, too low darkens open areas. Rebakes"
+            }
+            Setting::GiRays => {
+                "Rays traced per probe. More is smoother and leaks less; bake time scales with it, memory doesn't. Rebakes"
+            }
+            Setting::GiBounces => {
+                "Times light bounces. Each adds a pass (about 17 s at 32 rays); more mostly brightens interiors. Rebakes"
+            }
+            Setting::GiSpacing => {
+                "Distance between light probes. Lower is more detailed but takes longer to bake and more memory (about 550 MB at 5 m). Rebakes"
+            }
             Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
             Setting::Tilt => "Camera uptilt. Up / down arrows",
             Setting::RcRate => "Betaflight RC rate: the rotation rate around centre stick",
@@ -406,12 +475,16 @@ impl Settings<'_> {
             Setting::MotorResponse => "Motor spool-up lag. 0 is instant, real quads about 20-40 ms",
             Setting::RateResponse => "How quickly rotation follows the sticks. 0 is instant",
             Setting::DragArea => "Drag coefficient × frontal area: top speed and how fast it slows",
-            Setting::VerticalDrag => "Drag through the props relative to sideways. Higher grips in turns",
+            Setting::VerticalDrag => {
+                "Drag through the props relative to sideways. Higher grips in turns"
+            }
             Setting::Gravity => "Earth: 9.81",
             Setting::Exposure => "Exposure compensation. + / - keys",
             Setting::SunAzimuth => "Sun direction. Left / right arrows in free camera",
             Setting::SunElevation => "Sun height. Up / down arrows in free camera",
-            Setting::Lod => "Which scenes show: full detail near zones, LOD shells further out. L key",
+            Setting::Lod => {
+                "Which scenes show: full detail near zones, LOD shells further out. L key"
+            }
             Setting::Unlit => "Shows textures without lighting. U key",
             Setting::ShowFps => "Frame rate, top right",
             Setting::ShowHelp => "Key bindings, bottom left",
@@ -434,14 +507,23 @@ impl UiFonts {
                 .map(|bytes| fonts.add(Font::from_bytes(bytes)))
                 .unwrap_or_default()
         };
-        Self { regular: load("segoeui.ttf"), semibold: load("seguisb.ttf"), icons: load("segmdl2.ttf") }
+        Self {
+            regular: load("segoeui.ttf"),
+            semibold: load("seguisb.ttf"),
+            icons: load("segmdl2.ttf"),
+        }
     }
 }
 
 fn text(content: impl Into<String>, font: &Handle<Font>, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(content),
-        TextFont { font: FontSource::Handle(font.clone()), font_size: FontSize::Px(size), weight: FontWeight::NORMAL, ..default() },
+        TextFont {
+            font: FontSource::Handle(font.clone()),
+            font_size: FontSize::Px(size),
+            weight: FontWeight::NORMAL,
+            ..default()
+        },
         TextColor(color),
     )
 }
@@ -461,6 +543,10 @@ struct TabButton(MenuTab);
 
 #[derive(Component)]
 struct Page(MenuTab);
+
+/// A page's scrolling settings list.
+#[derive(Component)]
+struct PageBody;
 
 /// A widget bound to a setting.
 #[derive(Component)]
@@ -534,12 +620,22 @@ fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 },
                 BackgroundColor(PANEL),
                 BorderColor::all(PANEL_BORDER),
-                BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.6), px(0.0), px(8.0), px(0.0), px(32.0)),
+                BoxShadow::new(
+                    Color::srgba(0.0, 0.0, 0.0, 0.6),
+                    px(0.0),
+                    px(8.0),
+                    px(0.0),
+                    px(32.0),
+                ),
             ))
             .with_children(|panel| {
                 sidebar(panel, &f);
                 panel
-                    .spawn(Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, ..default() })
+                    .spawn(Node {
+                        flex_grow: 1.0,
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    })
                     .with_children(|content| {
                         display_page(content, &f);
                         drone_page(content, &f);
@@ -593,13 +689,22 @@ fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
                     b.spawn(text(tab.label(), &f.regular, 14.0, TEXT));
                 });
             }
-            side.spawn(Node { flex_grow: 1.0, ..default() });
-            for (action, icon, label) in [(Action::Resume, ICON_RESUME, "Resume"), (Action::Quit, ICON_QUIT, "Quit")] {
+            side.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            for (action, icon, label) in [
+                (Action::Resume, ICON_RESUME, "Resume"),
+                (Action::Quit, ICON_QUIT, "Quit"),
+            ] {
                 side.spawn((
                     WButton,
                     action,
                     Hovered::default(),
-                    HoverBg { normal: Color::NONE, hover: SELECTED },
+                    HoverBg {
+                        normal: Color::NONE,
+                        hover: SELECTED,
+                    },
                     nav_item(),
                     BackgroundColor(Color::NONE),
                 ))
@@ -622,12 +727,18 @@ fn nav_item() -> Node {
 }
 
 /// A tab's content: its title with the close button, then the rows `build` adds.
-fn page(content: &mut ChildSpawnerCommands, f: &UiFonts, tab: MenuTab, build: impl FnOnce(&mut ChildSpawnerCommands)) {
+fn page(
+    content: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    tab: MenuTab,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     content
         .spawn((
             Page(tab),
             Node {
                 flex_grow: 1.0,
+                min_height: px(0.0),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::new(px(28.0), px(20.0), px(18.0), px(18.0)),
                 ..default()
@@ -647,7 +758,10 @@ fn page(content: &mut ChildSpawnerCommands, f: &UiFonts, tab: MenuTab, build: im
                         WButton,
                         Action::Resume,
                         Hovered::default(),
-                        HoverBg { normal: Color::NONE, hover: SELECTED },
+                        HoverBg {
+                            normal: Color::NONE,
+                            hover: SELECTED,
+                        },
                         Node {
                             width: px(28.0),
                             height: px(28.0),
@@ -662,8 +776,41 @@ fn page(content: &mut ChildSpawnerCommands, f: &UiFonts, tab: MenuTab, build: im
                         b.spawn(text(ICON_CLOSE, &f.icons, 12.0, TEXT));
                     });
             });
-            build(page);
+            // the settings scroll (mouse wheel) when they don't fit
+            page.spawn((
+                PageBody,
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: px(0.0),
+                    min_height: px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+            ))
+            .with_children(build);
         });
+}
+
+/// Scrolls the open page's settings.
+fn scroll(
+    mut wheel: MessageReader<MouseWheel>,
+    mut bodies: Query<(&mut ScrollPosition, &ComputedNode), With<PageBody>>,
+) {
+    let dy: f32 = wheel
+        .read()
+        .map(|w| match w.unit {
+            MouseScrollUnit::Line => w.y * 40.0,
+            MouseScrollUnit::Pixel => w.y,
+        })
+        .sum();
+    if dy == 0.0 {
+        return;
+    }
+    for (mut position, node) in &mut bodies {
+        let max = ((node.content_size.y - node.size.y) * node.inverse_scale_factor).max(0.0);
+        position.y = (position.y - dy).clamp(0.0, max);
+    }
 }
 
 fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, value: Option<Setting>) {
@@ -682,7 +829,13 @@ fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, value: Opt
 }
 
 /// A row: label and description on the left, `control` on the right.
-fn row(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str, control: impl FnOnce(&mut ChildSpawnerCommands)) {
+fn row(
+    page: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    s: Setting,
+    label: &str,
+    control: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     page.spawn(Node {
         justify_content: JustifyContent::SpaceBetween,
         align_items: AlignItems::Center,
@@ -691,12 +844,22 @@ fn row(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str, co
         ..default()
     })
     .with_children(|r| {
-        r.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|l| {
+        r.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 1.0,
+            ..default()
+        })
+        .with_children(|l| {
             l.spawn(text(label, &f.semibold, 14.0, TEXT));
             l.spawn((Description(s), text("", &f.regular, 12.0, MUTED)));
         });
-        r.spawn(Node { align_items: AlignItems::Center, column_gap: px(12.0), flex_shrink: 0.0, ..default() })
-            .with_children(control);
+        r.spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: px(12.0),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(control);
     });
 }
 
@@ -738,17 +901,28 @@ fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
         c.spawn((
             ValueLabel(s),
             text("", &f.regular, 13.0, TEXT),
-            Node { min_width: px(110.0), justify_content: JustifyContent::FlexEnd, ..default() },
+            Node {
+                min_width: px(110.0),
+                justify_content: JustifyContent::FlexEnd,
+                ..default()
+            },
             TextLayout::justify(Justify::Right),
         ));
         c.spawn((
-            Slider { track_click: TrackClick::Snap, ..default() },
+            Slider {
+                track_click: TrackClick::Snap,
+                ..default()
+            },
             Control(s),
             SliderRange::new(min, max),
             SliderStep(step),
             SliderValue(min),
             Hovered::default(),
-            Node { width: px(SLIDER_W), height: px(20.0), ..default() },
+            Node {
+                width: px(SLIDER_W),
+                height: px(20.0),
+                ..default()
+            },
         ))
         .with_children(|sl| {
             let bar = |left, width: Val| Node {
@@ -801,13 +975,27 @@ fn number(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
                 TextInput,
                 // pointer presses only focus entities with a tab index
                 TabIndex(0),
-                NumberField { setting: s, editing: false },
+                NumberField {
+                    setting: s,
+                    editing: false,
+                },
                 SelectAllOnFocus,
-                EditableText { max_characters: Some(8), ..default() },
+                EditableText {
+                    max_characters: Some(8),
+                    ..default()
+                },
                 EditableTextFilter::new(|c| c.is_ascii_digit() || c == '.'),
-                TextFont { font: FontSource::Handle(f.regular.clone()), font_size: FontSize::Px(13.0), ..default() },
+                TextFont {
+                    font: FontSource::Handle(f.regular.clone()),
+                    font_size: FontSize::Px(13.0),
+                    ..default()
+                },
                 TextColor(TEXT),
-                Node { width: percent(100.0), padding: UiRect::horizontal(px(10.0)), ..default() },
+                Node {
+                    width: percent(100.0),
+                    padding: UiRect::horizontal(px(10.0)),
+                    ..default()
+                },
             ));
         });
     });
@@ -815,73 +1003,99 @@ fn number(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
 
 fn dropdown(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
     row(page, f, s, label, |c| {
-        c.spawn((Dropdown, Hovered::default(), Node { width: px(DROPDOWN_W), ..default() }))
-            .with_children(|d| {
-                d.spawn((
-                    WButton,
-                    Control(s),
-                    Hovered::default(),
-                    HoverBg { normal: CONTROL, hover: BUTTON_HOVER },
-                    Node {
-                        width: percent(100.0),
-                        height: px(32.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::horizontal(px(12.0)),
-                        border: UiRect::all(px(1.0)),
-                        border_radius: BorderRadius::all(px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(CONTROL),
-                    BorderColor::all(CONTROL_BORDER),
-                ))
-                .with_children(|h| {
-                    h.spawn((ValueLabel(s), text("", &f.regular, 13.0, TEXT)));
-                    h.spawn(text(ICON_CHEVRON, &f.icons, 10.0, MUTED));
-                });
-                d.spawn((
-                    DropdownList,
-                    Node {
-                        display: Display::None,
-                        position_type: PositionType::Absolute,
-                        top: px(36.0),
-                        left: px(0.0),
-                        width: percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(px(4.0)),
-                        border: UiRect::all(px(1.0)),
-                        border_radius: BorderRadius::all(px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(PANEL),
-                    BorderColor::all(PANEL_BORDER),
-                    BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.5), px(0.0), px(4.0), px(0.0), px(12.0)),
-                    GlobalZIndex(100),
-                ))
-                .with_children(|list| {
-                    for (i, option) in s.options().iter().enumerate() {
-                        list.spawn((
-                            WButton,
-                            DropdownOption(s, i),
-                            Hovered::default(),
-                            HoverBg { normal: Color::NONE, hover: SELECTED },
-                            Node {
-                                padding: UiRect::axes(px(10.0), px(6.0)),
-                                border_radius: BorderRadius::all(px(4.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::NONE),
-                        ))
-                        .with_children(|o| {
-                            o.spawn(text(*option, &f.regular, 13.0, TEXT));
-                        });
-                    }
-                });
+        c.spawn((
+            Dropdown,
+            Hovered::default(),
+            Node {
+                width: px(DROPDOWN_W),
+                ..default()
+            },
+        ))
+        .with_children(|d| {
+            d.spawn((
+                WButton,
+                Control(s),
+                Hovered::default(),
+                HoverBg {
+                    normal: CONTROL,
+                    hover: BUTTON_HOVER,
+                },
+                Node {
+                    width: percent(100.0),
+                    height: px(32.0),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::horizontal(px(12.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(CONTROL),
+                BorderColor::all(CONTROL_BORDER),
+            ))
+            .with_children(|h| {
+                h.spawn((ValueLabel(s), text("", &f.regular, 13.0, TEXT)));
+                h.spawn(text(ICON_CHEVRON, &f.icons, 10.0, MUTED));
             });
+            d.spawn((
+                DropdownList,
+                Node {
+                    display: Display::None,
+                    position_type: PositionType::Absolute,
+                    top: px(36.0),
+                    left: px(0.0),
+                    width: percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(px(4.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(PANEL_BORDER),
+                BoxShadow::new(
+                    Color::srgba(0.0, 0.0, 0.0, 0.5),
+                    px(0.0),
+                    px(4.0),
+                    px(0.0),
+                    px(12.0),
+                ),
+                GlobalZIndex(100),
+            ))
+            .with_children(|list| {
+                for (i, option) in s.options().iter().enumerate() {
+                    list.spawn((
+                        WButton,
+                        DropdownOption(s, i),
+                        Hovered::default(),
+                        HoverBg {
+                            normal: Color::NONE,
+                            hover: SELECTED,
+                        },
+                        Node {
+                            padding: UiRect::axes(px(10.0), px(6.0)),
+                            border_radius: BorderRadius::all(px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                    ))
+                    .with_children(|o| {
+                        o.spawn(text(*option, &f.regular, 13.0, TEXT));
+                    });
+                }
+            });
+        });
     });
 }
 
-fn button_row(page: &mut ChildSpawnerCommands, f: &UiFonts, action: Action, label: &str, description: &str, caption: &str) {
+fn button_row(
+    page: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    action: Action,
+    label: &str,
+    description: &str,
+    caption: &str,
+) {
     page.spawn(Node {
         justify_content: JustifyContent::SpaceBetween,
         align_items: AlignItems::Center,
@@ -889,7 +1103,11 @@ fn button_row(page: &mut ChildSpawnerCommands, f: &UiFonts, action: Action, labe
         ..default()
     })
     .with_children(|r| {
-        r.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|l| {
+        r.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        })
+        .with_children(|l| {
             l.spawn(text(label, &f.semibold, 14.0, TEXT));
             l.spawn(text(description, &f.regular, 12.0, MUTED));
         });
@@ -897,7 +1115,10 @@ fn button_row(page: &mut ChildSpawnerCommands, f: &UiFonts, action: Action, labe
             WButton,
             action,
             Hovered::default(),
-            HoverBg { normal: CONTROL, hover: BUTTON_HOVER },
+            HoverBg {
+                normal: CONTROL,
+                hover: BUTTON_HOVER,
+            },
             Node {
                 padding: UiRect::axes(px(14.0), px(6.0)),
                 border: UiRect::all(px(1.0)),
@@ -925,6 +1146,8 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         slider(p, f, Setting::GiSky, "GI sky light");
         slider(p, f, Setting::GiSpacing, "GI probe spacing");
         slider(p, f, Setting::GiBackfaces, "GI wall threshold");
+        dropdown(p, f, Setting::GiRays, "GI rays per probe");
+        slider(p, f, Setting::GiBounces, "GI bounces");
         heading(p, f, "DLSS", None);
         toggle(p, f, Setting::Dlss, "DLSS");
         dropdown(p, f, Setting::DlssMode, "DLSS mode");
@@ -940,7 +1163,14 @@ fn drone_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         number(p, f, Setting::RcRate, "RC rate");
         number(p, f, Setting::SuperRate, "Super rate");
         number(p, f, Setting::Expo, "RC expo");
-        button_row(p, f, Action::ResetDrone, "Reset drone settings", "Camera and rates", "Reset");
+        button_row(
+            p,
+            f,
+            Action::ResetDrone,
+            "Reset drone settings",
+            "Camera and rates",
+            "Reset",
+        );
     });
 }
 
@@ -956,7 +1186,14 @@ fn physics_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         heading(p, f, "Air resistance", Some(Setting::TopSpeed));
         slider(p, f, Setting::DragArea, "Drag area");
         slider(p, f, Setting::VerticalDrag, "Vertical drag");
-        button_row(p, f, Action::ResetPhysics, "Reset physics", "The flight model", "Reset");
+        button_row(
+            p,
+            f,
+            Action::ResetPhysics,
+            "Reset physics",
+            "The flight model",
+            "Reset",
+        );
     });
 }
 
@@ -975,7 +1212,11 @@ fn debug_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
     });
 }
 
-fn toggle_menu(keys: Res<ButtonInput<KeyCode>>, state: Res<State<MenuState>>, mut next: ResMut<NextState<MenuState>>) {
+fn toggle_menu(
+    keys: Res<ButtonInput<KeyCode>>,
+    state: Res<State<MenuState>>,
+    mut next: ResMut<NextState<MenuState>>,
+) {
     if keys.just_pressed(KeyCode::Escape) {
         next.set(match state.get() {
             MenuState::Closed => MenuState::Open,
@@ -1056,8 +1297,13 @@ fn on_activate(
         }
     } else if let Ok(child_of) = heads.get(entity) {
         // a dropdown head opens its list, closing any other
-        let own = dropdowns.get(child_of.parent()).ok().and_then(|c| c.iter().find(|&e| lists.contains(e)));
-        let was_open = own.and_then(|e| lists.get(e).ok()).is_some_and(|n| n.display != Display::None);
+        let own = dropdowns
+            .get(child_of.parent())
+            .ok()
+            .and_then(|c| c.iter().find(|&e| lists.contains(e)));
+        let was_open = own
+            .and_then(|e| lists.get(e).ok())
+            .is_some_and(|n| n.display != Display::None);
         for mut list in &mut lists {
             list.display = Display::None;
         }
@@ -1099,19 +1345,61 @@ fn sync(
     mut commands: Commands,
     settings: Settings,
     tab: Res<MenuTab>,
-    mut pages: Query<(&Page, &mut Node), (Without<ToggleKnob>, Without<SliderFill>, Without<SliderThumb>)>,
-    controls: Query<(Entity, &Control, Has<Checked>, Has<InteractionDisabled>, Option<&SliderValue>, Option<&Children>)>,
+    mut pages: Query<
+        (&Page, &mut Node),
+        (
+            Without<ToggleKnob>,
+            Without<SliderFill>,
+            Without<SliderThumb>,
+        ),
+    >,
+    controls: Query<(
+        Entity,
+        &Control,
+        Has<Checked>,
+        Has<InteractionDisabled>,
+        Option<&SliderValue>,
+        Option<&Children>,
+    )>,
     mut toggles: Query<&mut BackgroundColor, (With<Checkbox>, Without<HoverBg>)>,
-    mut knobs: Query<&mut Node, (With<ToggleKnob>, Without<Page>, Without<SliderFill>, Without<SliderThumb>)>,
-    mut fills: Query<&mut Node, (With<SliderFill>, Without<Page>, Without<ToggleKnob>, Without<SliderThumb>)>,
-    mut thumbs: Query<&mut Node, (With<SliderThumb>, Without<Page>, Without<ToggleKnob>, Without<SliderFill>)>,
+    mut knobs: Query<
+        &mut Node,
+        (
+            With<ToggleKnob>,
+            Without<Page>,
+            Without<SliderFill>,
+            Without<SliderThumb>,
+        ),
+    >,
+    mut fills: Query<
+        &mut Node,
+        (
+            With<SliderFill>,
+            Without<Page>,
+            Without<ToggleKnob>,
+            Without<SliderThumb>,
+        ),
+    >,
+    mut thumbs: Query<
+        &mut Node,
+        (
+            With<SliderThumb>,
+            Without<Page>,
+            Without<ToggleKnob>,
+            Without<SliderFill>,
+        ),
+    >,
     mut labels: Query<(&ValueLabel, &mut Text), Without<Description>>,
     mut descriptions: Query<(&Description, &mut Text), Without<ValueLabel>>,
     options: Query<(&DropdownOption, &Children)>,
     mut option_text: Query<&mut TextColor>,
 ) {
     for (page, mut node) in &mut pages {
-        let display = if page.0 == *tab { Display::Flex } else { Display::None };
+        let display = if page.0 == *tab {
+            Display::Flex
+        } else {
+            Display::None
+        };
         if node.display != display {
             node.display = display;
         }
@@ -1127,7 +1415,9 @@ fn sync(
                 commands.entity(entity).insert(InteractionDisabled);
             }
         }
-        let children = children.map(|c| c.iter().collect::<Vec<_>>()).unwrap_or_default();
+        let children = children
+            .map(|c| c.iter().collect::<Vec<_>>())
+            .unwrap_or_default();
         if let Ok(mut track) = toggles.get_mut(entity) {
             let on = settings.get_bool(s);
             if on != checked {
@@ -1138,7 +1428,11 @@ fn sync(
                 }
             }
             let color = if on { TOGGLE_ON } else { CONTROL_BORDER };
-            track.set_if_neq(BackgroundColor(if enabled { color } else { color.with_alpha(0.4) }));
+            track.set_if_neq(BackgroundColor(if enabled {
+                color
+            } else {
+                color.with_alpha(0.4)
+            }));
             for &child in &children {
                 if let Ok(mut knob) = knobs.get_mut(child) {
                     let inset = (TOGGLE_H - KNOB) / 2.0;
@@ -1185,7 +1479,11 @@ fn sync(
         }
     }
     for (&DropdownOption(s, i), children) in &options {
-        let color = if settings.get_choice(s) == i { ACCENT } else { TEXT };
+        let color = if settings.get_choice(s) == i {
+            ACCENT
+        } else {
+            TEXT
+        };
         for &child in children {
             if let Ok(mut c) = option_text.get_mut(child) {
                 c.set_if_neq(TextColor(color));
@@ -1198,23 +1496,42 @@ fn sync(
 fn hover(
     tab: Res<MenuTab>,
     mut tabs: Query<(&TabButton, &Hovered, &mut BackgroundColor), Without<HoverBg>>,
-    mut buttons: Query<(&HoverBg, &Hovered, Has<InteractionDisabled>, &mut BackgroundColor)>,
+    mut buttons: Query<(
+        &HoverBg,
+        &Hovered,
+        Has<InteractionDisabled>,
+        &mut BackgroundColor,
+    )>,
 ) {
     for (button, hovered, mut bg) in &mut tabs {
-        bg.set_if_neq(BackgroundColor(if button.0 == *tab || hovered.0 { SELECTED } else { Color::NONE }));
+        bg.set_if_neq(BackgroundColor(if button.0 == *tab || hovered.0 {
+            SELECTED
+        } else {
+            Color::NONE
+        }));
     }
     for (colors, hovered, disabled, mut bg) in &mut buttons {
-        bg.set_if_neq(BackgroundColor(if hovered.0 && !disabled { colors.hover } else { colors.normal }));
+        bg.set_if_neq(BackgroundColor(if hovered.0 && !disabled {
+            colors.hover
+        } else {
+            colors.normal
+        }));
     }
 }
 
 /// Escape while typing in a number field leaves the field, not the menu.
 fn not_editing(focus: Option<Res<InputFocus>>, fields: Query<(), With<NumberField>>) -> bool {
-    focus.and_then(|f| f.get()).is_none_or(|e| !fields.contains(e))
+    focus
+        .and_then(|f| f.get())
+        .is_none_or(|e| !fields.contains(e))
 }
 
 /// Enter applies a number field (by leaving it); Escape discards the edit.
-fn on_field_key(input: On<FocusedInput<KeyboardInput>>, mut fields: Query<&mut NumberField>, mut focus: ResMut<InputFocus>) {
+fn on_field_key(
+    input: On<FocusedInput<KeyboardInput>>,
+    mut fields: Query<&mut NumberField>,
+    mut focus: ResMut<InputFocus>,
+) {
     let Ok(mut field) = fields.get_mut(input.focused_entity) else {
         return;
     };
@@ -1255,7 +1572,11 @@ fn number_fields(
             }
         }
         if let Ok(mut border) = boxes.get_mut(child_of.parent()) {
-            border.set_if_neq(BorderColor::all(if is_focused { ACCENT } else { CONTROL_BORDER }));
+            border.set_if_neq(BorderColor::all(if is_focused {
+                ACCENT
+            } else {
+                CONTROL_BORDER
+            }));
         }
     }
 }

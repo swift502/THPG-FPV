@@ -15,7 +15,15 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .init_resource::<HudSettings>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (update, fps, visibility.run_if(resource_changed::<HudSettings>), crosshair_visibility.run_if(state_changed::<CamMode>)));
+        .add_systems(
+            Update,
+            (
+                update,
+                fps,
+                visibility.run_if(resource_changed::<HudSettings>),
+                crosshair_visibility.run_if(state_changed::<CamMode>),
+            ),
+        );
 }
 
 /// Which overlays show; the pause menu edits them.
@@ -27,7 +35,10 @@ pub struct HudSettings {
 
 impl Default for HudSettings {
     fn default() -> Self {
-        Self { fps: true, help: false }
+        Self {
+            fps: true,
+            help: false,
+        }
     }
 }
 
@@ -36,7 +47,13 @@ fn visibility(
     mut help: Single<&mut Visibility, (With<HelpText>, Without<FpsText>)>,
     mut fps: Single<&mut Visibility, With<FpsText>>,
 ) {
-    let show = |on| if on { Visibility::Inherited } else { Visibility::Hidden };
+    let show = |on| {
+        if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
     **help = show(settings.help);
     **fps = show(settings.fps);
 }
@@ -81,12 +98,22 @@ fn fps(
     (manifest, mode, detail): (Res<WorldManifest>, Res<LodMode>, Res<DetailDistance>),
     camera: Single<&GlobalTransform, With<Camera3d>>,
 ) {
-    let Some(fps) = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()) else { return };
-    let ms = diagnostics.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME).and_then(|d| d.smoothed()).unwrap_or(0.0);
+    let Some(fps) = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed())
+    else {
+        return;
+    };
+    let ms = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .and_then(|d| d.smoothed())
+        .unwrap_or(0.0);
     let (full, lod) = detail_counts(&manifest, *mode, *detail, camera.translation());
     text.0 = format!("{fps:.0} FPS  {ms:.1} ms\nzones: {full} full detail, {lod} LOD");
     let t = time.elapsed_secs();
-    if let Some(limit) = std::env::var("THPG_FPS_LOG").ok().and_then(|v| v.parse::<f32>().ok())
+    if let Some(limit) = std::env::var("THPG_FPS_LOG")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
         && (t - time.delta_secs()).floor() != t.floor()
     {
         info!("fps {fps:.1} frame {ms:.2} ms");
@@ -104,7 +131,12 @@ fn update(
     cam: Res<DroneCam>,
     mut help: Single<&mut Text, With<HelpText>>,
 ) {
-    if !mode.is_changed() && !ev.is_changed() && !cam_mode.is_changed() && !drone.is_changed() && !cam.is_changed() {
+    if !mode.is_changed()
+        && !ev.is_changed()
+        && !cam_mode.is_changed()
+        && !drone.is_changed()
+        && !cam.is_changed()
+    {
         return;
     }
     let common = format!(
@@ -177,7 +209,12 @@ fn spawn_crosshair(commands: &mut Commands) {
             },
         ))
         .with_children(|ui| {
-            ui.spawn(Node { width: px(0.0), height: px(0.0), ..default() }).with_children(|c| {
+            ui.spawn(Node {
+                width: px(0.0),
+                height: px(0.0),
+                ..default()
+            })
+            .with_children(|c| {
                 let h = -W / 2.0;
                 c.spawn(piece(h, h, W, W));
                 c.spawn(piece(GAP, h, LEN, W));
@@ -188,6 +225,13 @@ fn spawn_crosshair(commands: &mut Commands) {
         });
 }
 
-fn crosshair_visibility(mode: Res<State<CamMode>>, mut crosshair: Single<&mut Visibility, With<Crosshair>>) {
-    **crosshair = if *mode.get() == CamMode::Drone { Visibility::Inherited } else { Visibility::Hidden };
+fn crosshair_visibility(
+    mode: Res<State<CamMode>>,
+    mut crosshair: Single<&mut Visibility, With<Crosshair>>,
+) {
+    **crosshair = if *mode.get() == CamMode::Drone {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
 }

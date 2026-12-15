@@ -2,29 +2,28 @@
 //! settings (vsync, frame cap, DLSS).
 
 use bevy::{
-    anti_alias::dlss::{Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature, DlssSuperResolutionSupported},
+    anti_alias::dlss::{
+        Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature, DlssSuperResolutionSupported,
+    },
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     core_pipeline::{
         prepass::{DepthPrepass, MotionVectorPrepass},
         tonemapping::Tonemapping,
     },
+    input::keyboard::Key,
+    light::AtmosphereEnvironmentMapLight,
+    pbr::AtmosphereSettings,
+    post_process::{auto_exposure::AutoExposure, bloom::Bloom},
+    prelude::*,
     render::{
         camera::{MipBias, TemporalJitter},
         view::ColorGrading,
     },
-    light::AtmosphereEnvironmentMapLight,
-    input::keyboard::Key,
-    pbr::AtmosphereSettings,
-    post_process::{
-        auto_exposure::AutoExposure,
-        bloom::Bloom,
-    },
-    prelude::*,
     window::{PresentMode, PrimaryWindow},
 };
 use bevy_framepace::{FramepaceSettings, Limiter};
 
-use crate::world::{spawn_point, WorldManifest};
+use crate::world::{WorldManifest, spawn_point};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(FreeCameraPlugin)
@@ -34,7 +33,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (adjust_exposure.run_if(crate::menu::controls_active), apply_exposure.run_if(resource_changed::<ExposureCompensation>)).chain(),
+                (
+                    adjust_exposure.run_if(crate::menu::controls_active),
+                    apply_exposure.run_if(resource_changed::<ExposureCompensation>),
+                )
+                    .chain(),
                 apply_display.run_if(resource_changed::<DisplaySettings>),
             ),
         );
@@ -47,7 +50,12 @@ pub struct ExposureCompensation(pub f32);
 
 impl Default for ExposureCompensation {
     fn default() -> Self {
-        Self(std::env::var("THPG_EV").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_EV))
+        Self(
+            std::env::var("THPG_EV")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(DEFAULT_EV),
+        )
     }
 }
 
@@ -94,7 +102,11 @@ impl Default for DisplaySettings {
     fn default() -> Self {
         // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read.
         // `THPG_FPS_CAP` (0 for none), `THPG_DLSS=1` and `THPG_CASCADES` override, for benchmarking.
-        let env = |name| std::env::var(name).ok().and_then(|v| v.trim().parse::<u32>().ok());
+        let env = |name| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+        };
         Self {
             vsync: false,
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
@@ -113,7 +125,11 @@ fn apply_display(
     camera: Single<(Entity, Option<&mut Dlss>), With<Camera3d>>,
     mut commands: Commands,
 ) {
-    let present_mode = if settings.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    let present_mode = if settings.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    };
     if window.present_mode != present_mode {
         window.present_mode = present_mode;
     }
@@ -129,7 +145,10 @@ fn apply_display(
         }
         (true, None) => {
             commands.entity(entity).insert((
-                Dlss::<DlssSuperResolutionFeature> { perf_quality_mode: settings.dlss_mode, ..default() },
+                Dlss::<DlssSuperResolutionFeature> {
+                    perf_quality_mode: settings.dlss_mode,
+                    ..default()
+                },
                 Msaa::Off,
             ));
         }
@@ -137,7 +156,13 @@ fn apply_display(
         (false, Some(_)) => {
             commands
                 .entity(entity)
-                .remove::<(Dlss, TemporalJitter, MipBias, DepthPrepass, MotionVectorPrepass)>()
+                .remove::<(
+                    Dlss,
+                    TemporalJitter,
+                    MipBias,
+                    DepthPrepass,
+                    MotionVectorPrepass,
+                )>()
                 .insert(Msaa::default());
         }
         _ => {}
@@ -167,9 +192,12 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
         // and shadows more, but also turns twilight into day. The filter ignores
         // the darkest 5% and brightest 25% of pixels, so bright windows, sky and
         // sun patches don't hold dark scenes down.
+        // Adaptation speed in stops per second; Bevy's defaults (3 up, 1 down) lag badly when flying in and out of shade.
         AutoExposure {
             range: -4.0..=18.0,
             filter: 0.05..=0.75,
+            speed_brighten: 10.0,
+            speed_darken: 8.0,
             ..default()
         },
         ColorGrading::default(),

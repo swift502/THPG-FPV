@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
-    prelude::*,
     post_process::auto_exposure::AutoExposure,
-    render::view::screenshot::{save_to_disk, Screenshot},
+    prelude::*,
+    render::view::screenshot::{Screenshot, save_to_disk},
 };
 
 const DELAY_SECS: f32 = 2.0;
@@ -37,12 +37,12 @@ pub fn from_args() -> Option<ScreenshotRequest> {
         [flag, path] if flag == "--screenshot" => Some({
             watchdog();
             ScreenshotRequest {
-            path: path.into(),
-            loading: 0.0,
-            loaded: false,
-            elapsed: 0.0,
-            taken: false,
-            taken_at: 0.0,
+                path: path.into(),
+                loading: 0.0,
+                loaded: false,
+                elapsed: 0.0,
+                taken: false,
+                taken_at: 0.0,
             }
         }),
         _ => panic!("usage: thpg_drone [--screenshot out.png]"),
@@ -79,7 +79,9 @@ fn take_screenshot(
         let done = roots.iter().all(|r| {
             matches!(
                 asset_server.get_recursive_dependency_load_state(&r.0),
-                Some(RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_))
+                Some(
+                    RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_)
+                )
             )
         });
         if !done && request.loading < LOAD_TIMEOUT_SECS {
@@ -89,7 +91,10 @@ fn take_screenshot(
                     .iter()
                     .filter(|r| asset_server.is_loaded_with_dependencies(&r.0))
                     .count();
-                info!("screenshot: {loaded} of {} scenes loaded after {second} s", roots.iter().count());
+                info!(
+                    "screenshot: {loaded} of {} scenes loaded after {second} s",
+                    roots.iter().count()
+                );
             }
             return;
         }
@@ -116,7 +121,10 @@ fn take_screenshot(
             )
         })
     });
-    if !request.taken && request.elapsed >= DELAY_SECS && (textures || request.elapsed >= DELAY_SECS + LOAD_TIMEOUT_SECS) {
+    if !request.taken
+        && request.elapsed >= DELAY_SECS
+        && (textures || request.elapsed >= DELAY_SECS + LOAD_TIMEOUT_SECS)
+    {
         if !textures {
             warn!("screenshot: layered textures still loading, taking the screenshot anyway");
         }
@@ -124,7 +132,9 @@ fn take_screenshot(
         let _ = std::fs::remove_file(&request.path);
         request.taken = true;
         request.taken_at = request.elapsed;
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(request.path.clone()));
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(request.path.clone()));
     } else if request.taken
         && (request.path.exists() || request.elapsed >= request.taken_at + SAVE_TIMEOUT_SECS)
     {

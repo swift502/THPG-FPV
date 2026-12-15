@@ -10,6 +10,7 @@ mod menu;
 mod report;
 mod screenshot;
 mod sky;
+mod tunnel;
 mod world;
 
 use std::num::NonZero;
@@ -19,8 +20,8 @@ use bevy::{
     post_process::auto_exposure::AutoExposurePlugin,
     prelude::*,
     render::{
-        settings::{Backends, WgpuSettings},
         RenderPlugin,
+        settings::{Backends, WgpuSettings},
     },
     window::PresentMode,
 };
@@ -30,7 +31,9 @@ fn main() {
 
     let mut app = App::new();
     // identifies the app to NVIDIA's DLSS runtime; must exist before the renderer starts
-    app.insert_resource(DlssProjectId(bevy::asset::uuid::uuid!("dfd95e1e-ba03-4edc-bcde-995a28a8d4ab")));
+    app.insert_resource(DlssProjectId(bevy::asset::uuid::uuid!(
+        "dfd95e1e-ba03-4edc-bcde-995a28a8d4ab"
+    )));
     app.add_plugins((
         DefaultPlugins
             .set(AssetPlugin {
@@ -69,6 +72,7 @@ fn main() {
         gi::plugin,
         report::plugin,
         menu::plugin,
+        tunnel::plugin,
     ));
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((

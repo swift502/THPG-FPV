@@ -25,8 +25,18 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (toggle_lod.run_if(crate::menu::controls_active), apply_lod.run_if(resource_changed::<LodMode>.or_else(resource_changed::<DetailDistance>))).chain(),
-                (toggle_unlit.run_if(crate::menu::controls_active), apply_unlit.run_if(resource_changed::<Unlit>)).chain(),
+                (
+                    toggle_lod.run_if(crate::menu::controls_active),
+                    apply_lod.run_if(
+                        resource_changed::<LodMode>.or_else(resource_changed::<DetailDistance>),
+                    ),
+                )
+                    .chain(),
+                (
+                    toggle_unlit.run_if(crate::menu::controls_active),
+                    apply_unlit.run_if(resource_changed::<Unlit>),
+                )
+                    .chain(),
                 animate_water,
             ),
         );
@@ -61,7 +71,12 @@ pub struct DetailDistance(pub f32);
 impl Default for DetailDistance {
     fn default() -> Self {
         // `THPG_DETAIL` overrides, for benchmarking
-        Self(std::env::var("THPG_DETAIL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(100.0))
+        Self(
+            std::env::var("THPG_DETAIL")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(100.0),
+        )
     }
 }
 /// Width of the crossfade between full detail and the LOD shell.
@@ -166,22 +181,39 @@ pub const ASSETS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
 fn load_manifest() -> WorldManifest {
     let path = std::path::Path::new(ASSETS_DIR).join("world.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!("reading {}: {e}. Convert the map first: scripts\\convert.ps1 -Game <THPG folder>", path.display())
+        panic!(
+            "reading {}: {e}. Convert the map first: scripts\\convert.ps1 -Game <THPG folder>",
+            path.display()
+        )
     });
     serde_json::from_str(&text).unwrap_or_else(|e| {
-        panic!("parsing {}: {e}. Reconvert the map: scripts\\convert.ps1", path.display())
+        panic!(
+            "parsing {}: {e}. Reconvert the map: scripts\\convert.ps1",
+            path.display()
+        )
     })
 }
 
-fn spawn_zones(mut commands: Commands, asset_server: Res<AssetServer>, manifest: Res<WorldManifest>) {
+fn spawn_zones(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    manifest: Res<WorldManifest>,
+) {
     for (name, zone) in &manifest.zones {
         let has_lod = zone.lod_glb.is_some() || zone.lod_parent.is_some();
-        let scenes = std::iter::once((&zone.glb, false)).chain(zone.lod_glb.iter().map(|p| (p, true)));
+        let scenes =
+            std::iter::once((&zone.glb, false)).chain(zone.lod_glb.iter().map(|p| (p, true)));
         for (path, lod) in scenes {
             commands
                 .spawn((
-                    WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()))),
-                    ZoneMesh { lod, has_lod, radius: zone.radius },
+                    WorldAssetRoot(
+                        asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
+                    ),
+                    ZoneMesh {
+                        lod,
+                        has_lod,
+                        radius: zone.radius,
+                    },
                     ZoneName(name.clone()),
                     ZoneDir(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()),
                     Transform::default(),
@@ -214,26 +246,34 @@ fn prepare_zone_meshes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut layered: ResMut<Assets<LayeredMaterial>>,
     mut cache: ResMut<LayeredCache>,
-    mut blend: (ResMut<BlendCache>, ResMut<Assets<BlendLayered>>, ResMut<Assets<BlendStandard>>),
+    mut blend: (
+        ResMut<BlendCache>,
+        ResMut<Assets<BlendLayered>>,
+        ResMut<Assets<BlendStandard>>,
+    ),
     asset_server: Res<AssetServer>,
 ) {
-    let (blend_cache, blend_layered, blend_standard) = (&mut *blend.0, &mut *blend.1, &mut *blend.2);
-    let Ok((&zone, dir)) = zones.get(ready.entity) else { return };
+    let (blend_cache, blend_layered, blend_standard) =
+        (&mut *blend.0, &mut *blend.1, &mut *blend.2);
+    let Ok((&zone, dir)) = zones.get(ready.entity) else {
+        return;
+    };
     for entity in children.iter_descendants(ready.entity) {
         if let Ok((mesh, MeshMaterial3d(material), name, extras)) = mesh_materials.get(entity) {
-            commands.entity(entity).insert((zone, zone.range(*mode, *detail)));
+            commands
+                .entity(entity)
+                .insert((zone, zone.range(*mode, *detail)));
             if let Some(extras) = extras
-                && let Some(handle) =
-                    layers::layered(
-                        material,
-                        name.map_or("", |n| n.0.as_str()),
-                        &extras.value,
-                        &dir.0,
-                        &mut cache,
-                        &materials,
-                        &mut layered,
-                        &asset_server,
-                    )
+                && let Some(handle) = layers::layered(
+                    material,
+                    name.map_or("", |n| n.0.as_str()),
+                    &extras.value,
+                    &dir.0,
+                    &mut cache,
+                    &materials,
+                    &mut layered,
+                    &asset_server,
+                )
             {
                 let alpha = layered.get(&handle).map(|m| m.base.alpha_mode);
                 let mask = matches!(alpha, Some(AlphaMode::Mask(_)));
@@ -249,8 +289,19 @@ fn prepare_zone_meshes(
                 if matches!(alpha, Some(AlphaMode::Blend))
                     && let Some(m) = layered.get(&handle)
                 {
-                    e.insert(MeshMaterial3d(blend_cache.layered(&handle, m, blend_layered)));
-                    shadow_proxy(&mut commands, entity, mesh, MeshMaterial3d(handle), zone.range(*mode, *detail), zone);
+                    e.insert(MeshMaterial3d(blend_cache.layered(
+                        &handle,
+                        m,
+                        blend_layered,
+                    )));
+                    shadow_proxy(
+                        &mut commands,
+                        entity,
+                        mesh,
+                        MeshMaterial3d(handle),
+                        zone.range(*mode, *detail),
+                        zone,
+                    );
                 } else {
                     e.insert(MeshMaterial3d(handle));
                 }
@@ -280,7 +331,14 @@ fn prepare_zone_meshes(
                     .entity(entity)
                     .remove::<MeshMaterial3d<StandardMaterial>>()
                     .insert(MeshMaterial3d(handle));
-                shadow_proxy(&mut commands, entity, mesh, MeshMaterial3d(material.clone()), zone.range(*mode, *detail), zone);
+                shadow_proxy(
+                    &mut commands,
+                    entity,
+                    mesh,
+                    MeshMaterial3d(material.clone()),
+                    zone.range(*mode, *detail),
+                    zone,
+                );
             }
         }
     }
@@ -311,7 +369,13 @@ fn shadow_proxy(
 
 fn animate_water(
     time: Res<Time>,
-    water: Query<AnyOf<(&MeshMaterial3d<StandardMaterial>, &MeshMaterial3d<BlendStandard>)>, With<Water>>,
+    water: Query<
+        AnyOf<(
+            &MeshMaterial3d<StandardMaterial>,
+            &MeshMaterial3d<BlendStandard>,
+        )>,
+        With<Water>,
+    >,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut blended: ResMut<Assets<BlendStandard>>,
 ) {
@@ -372,7 +436,12 @@ fn apply_unlit(
 
 /// How many world segments show full detail and how many their LOD shell, from `eye`. A segment crossfading
 /// between the two counts as both.
-pub fn detail_counts(manifest: &WorldManifest, mode: LodMode, detail: DetailDistance, eye: Vec3) -> (usize, usize) {
+pub fn detail_counts(
+    manifest: &WorldManifest,
+    mode: LodMode,
+    detail: DetailDistance,
+    eye: Vec3,
+) -> (usize, usize) {
     let (mut full, mut lod) = (0, 0);
     for zone in manifest.zones.values().filter(|z| z.lod_parent.is_none()) {
         let (f, l) = match mode {
@@ -401,7 +470,11 @@ fn toggle_lod(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<LodMode>) {
     }
 }
 
-fn apply_lod(mode: Res<LodMode>, detail: Res<DetailDistance>, mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>) {
+fn apply_lod(
+    mode: Res<LodMode>,
+    detail: Res<DetailDistance>,
+    mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>,
+) {
     for (zone, mut range) in &mut meshes {
         *range = zone.range(*mode, *detail);
     }
@@ -409,5 +482,8 @@ fn apply_lod(mode: Res<LodMode>, detail: Res<DetailDistance>, mut meshes: Query<
 
 /// Where the camera starts: the start zone's restart point.
 pub fn spawn_point(manifest: &WorldManifest) -> Vec3 {
-    manifest.zones.get(&manifest.start_zone).map_or(Vec3::ZERO, |z| Vec3::from(z.spawn))
+    manifest
+        .zones
+        .get(&manifest.start_zone)
+        .map_or(Vec3::ZERO, |z| Vec3::from(z.spawn))
 }

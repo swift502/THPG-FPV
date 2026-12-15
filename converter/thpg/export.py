@@ -4,7 +4,9 @@ import os
 import re
 import shutil
 import struct
+from array import array
 
+from .havok import world_collision
 from .gltf import Gltf, FLOAT, USHORT, ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER
 from .pak import pak_files, qbkey
 from .qb import FLAGS, QB
@@ -919,6 +921,11 @@ def export_zone(data_dir, zone, out_dir, global_tex, missions, state, parent=Non
         os.path.join(out_dir, entry['glb']), include_hidden=False, center=parent and parent['center'],
         instances=node_instances(nodes, missions, state, removed), gated=gated_objects(nodes, missions, state),
         removed=removed, local=level_objects(nodes))
+    tris = world_collision(files.get(qbkey('.hkc')))
+    if tris:
+        entry['collision'] = '%s/%s.col' % (zone, zone)
+        with open(os.path.join(out_dir, entry['collision']), 'wb') as f:
+            array('f', tris).tofile(f)  # little-endian f32, 9 per triangle, world space
     if parent:
         entry.update(lod_parent=PART_OF[zone], center=center, radius=parent['radius'])
         entry['stats'] = stats

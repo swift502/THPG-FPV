@@ -8,11 +8,19 @@ use std::collections::HashMap;
 
 use bevy::{
     asset::embedded_asset,
-    image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
-    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshPipelineKey},
-    prelude::*,
-    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+    image::{
+        ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
+        ImageSamplerDescriptor,
+    },
     mesh::MeshVertexBufferLayoutRef,
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MeshPipelineKey,
+    },
+    prelude::*,
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    },
     shader::ShaderRef,
 };
 use serde::Deserialize;
@@ -41,17 +49,37 @@ pub struct BlendCache {
 }
 
 impl BlendCache {
-    pub fn layered(&mut self, handle: &Handle<LayeredMaterial>, material: &LayeredMaterial, assets: &mut Assets<BlendLayered>) -> Handle<BlendLayered> {
+    pub fn layered(
+        &mut self,
+        handle: &Handle<LayeredMaterial>,
+        material: &LayeredMaterial,
+        assets: &mut Assets<BlendLayered>,
+    ) -> Handle<BlendLayered> {
         self.layered
             .entry(handle.id())
-            .or_insert_with(|| assets.add(ExtendedMaterial { base: material.clone(), extension: Unbindless {} }))
+            .or_insert_with(|| {
+                assets.add(ExtendedMaterial {
+                    base: material.clone(),
+                    extension: Unbindless {},
+                })
+            })
             .clone()
     }
 
-    pub fn standard(&mut self, handle: &Handle<StandardMaterial>, material: &StandardMaterial, assets: &mut Assets<BlendStandard>) -> Handle<BlendStandard> {
+    pub fn standard(
+        &mut self,
+        handle: &Handle<StandardMaterial>,
+        material: &StandardMaterial,
+        assets: &mut Assets<BlendStandard>,
+    ) -> Handle<BlendStandard> {
         self.standard
             .entry(handle.id())
-            .or_insert_with(|| assets.add(ExtendedMaterial { base: material.clone(), extension: Unbindless {} }))
+            .or_insert_with(|| {
+                assets.add(ExtendedMaterial {
+                    base: material.clone(),
+                    extension: Unbindless {},
+                })
+            })
             .clone()
     }
 }
@@ -128,9 +156,19 @@ impl Layers {
 
     /// The textures it samples (for waiting until they've loaded).
     pub fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
-        [&self.base, &self.layer0, &self.mask0, &self.layer1, &self.mask1, &self.layer2, &self.mask2, &self.alpha_mask, &self.normal]
-            .into_iter()
-            .flatten()
+        [
+            &self.base,
+            &self.layer0,
+            &self.mask0,
+            &self.layer1,
+            &self.mask1,
+            &self.layer2,
+            &self.mask2,
+            &self.alpha_mask,
+            &self.normal,
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -256,23 +294,33 @@ pub fn layered(
     built
 }
 
-fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &AssetServer) -> LayeredMaterial {
+fn build(
+    mut base: StandardMaterial,
+    r: Recipe,
+    zone_dir: &str,
+    asset_server: &AssetServer,
+) -> LayeredMaterial {
     let load = |tex: &str| -> Handle<Image> {
-        asset_server.load_builder().with_settings(|s: &mut ImageLoaderSettings| {
-            s.is_srgb = false;
-            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                mag_filter: ImageFilterMode::Linear,
-                min_filter: ImageFilterMode::Linear,
-                mipmap_filter: ImageFilterMode::Linear,
-                ..default()
-            });
-        })
-        .load(format!("{zone_dir}/{tex}"))
+        asset_server
+            .load_builder()
+            .with_settings(|s: &mut ImageLoaderSettings| {
+                s.is_srgb = false;
+                s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    address_mode_u: ImageAddressMode::Repeat,
+                    address_mode_v: ImageAddressMode::Repeat,
+                    mag_filter: ImageFilterMode::Linear,
+                    min_filter: ImageFilterMode::Linear,
+                    mipmap_filter: ImageFilterMode::Linear,
+                    ..default()
+                });
+            })
+            .load(format!("{zone_dir}/{tex}"))
     };
     let alpha_vec = |a: &Alpha| {
-        let (uv, scale) = a.mask.as_ref().map_or((-1.0, 1.0), |m| (m.uv as f32, m.scale));
+        let (uv, scale) = a
+            .mask
+            .as_ref()
+            .map_or((-1.0, 1.0), |m| (m.uv as f32, m.scale));
         Vec4::new(a.tex as u32 as f32, a.vc as u32 as f32, uv, scale)
     };
     let mut params = LayerParams {
@@ -284,7 +332,12 @@ fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &A
         ),
         base_tint: Vec3::from(r.base.tint).extend(r.alpha.value),
         alpha: alpha_vec(&r.alpha),
-        channels: Vec4::new(r.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32, 0.0, 0.0, 0.0),
+        channels: Vec4::new(
+            r.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32,
+            0.0,
+            0.0,
+            0.0,
+        ),
         ..default()
     };
     let mut ext = Layers {
@@ -298,7 +351,12 @@ fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &A
     }
     for (i, l) in r.layers.iter().take(3).enumerate() {
         let mask_clamp = l.alpha.mask.as_ref().map_or(0, |m| m.clamp);
-        params.layer[i] = Vec4::new(l.source.uv as f32, l.source.scale, 1.0, (l.source.clamp + 4 * mask_clamp) as f32);
+        params.layer[i] = Vec4::new(
+            l.source.uv as f32,
+            l.source.scale,
+            1.0,
+            (l.source.clamp + 4 * mask_clamp) as f32,
+        );
         params.tint[i] = Vec3::from(l.source.tint).extend(l.alpha.value);
         params.layer_alpha[i] = alpha_vec(&l.alpha);
         params.channels[i + 1] = l.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32;
@@ -316,5 +374,8 @@ fn build(mut base: StandardMaterial, r: Recipe, zone_dir: &str, asset_server: &A
     base.base_color_texture = None;
     base.normal_map_texture = None;
     base.occlusion_texture = None;
-    ExtendedMaterial { base, extension: ext }
+    ExtendedMaterial {
+        base,
+        extension: ext,
+    }
 }

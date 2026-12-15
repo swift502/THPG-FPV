@@ -5,8 +5,9 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::{
     camera::visibility::RenderLayers,
     light::{
-        atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, CascadeShadowConfigBuilder,
-        AtmosphereEnvironmentMapLight, GeneratedEnvironmentMapLight, GlobalAmbientLight, SunDisk,
+        Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder,
+        GeneratedEnvironmentMapLight, GlobalAmbientLight, SunDisk, atmosphere::ScatteringMedium,
+        light_consts::lux,
     },
     prelude::*,
 };
@@ -18,12 +19,17 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                move_sun.run_if(crate::menu::controls_active).run_if(in_state(crate::drone::CamMode::Free)),
+                move_sun
+                    .run_if(crate::menu::controls_active)
+                    .run_if(in_state(crate::drone::CamMode::Free)),
                 apply_sun.run_if(resource_changed::<SunAngles>),
             )
                 .chain(),
         )
-        .add_systems(Update, apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>))
+        .add_systems(
+            Update,
+            apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>),
+        )
         .add_systems(Update, freeze_env_map);
 }
 
@@ -42,7 +48,10 @@ impl SunAngles {
             .unwrap_or_default();
         match v[..] {
             [azimuth, elevation] => Self { azimuth, elevation },
-            _ => Self { azimuth: 0.6, elevation: 0.6 },
+            _ => Self {
+                azimuth: 0.6,
+                elevation: 0.6,
+            },
         }
     }
 }
@@ -50,8 +59,14 @@ impl SunAngles {
 #[derive(Component)]
 struct Sun;
 
-fn setup(mut commands: Commands, mut media: ResMut<Assets<ScatteringMedium>>, angles: Res<SunAngles>) {
-    commands.spawn(Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256))));
+fn setup(
+    mut commands: Commands,
+    mut media: ResMut<Assets<ScatteringMedium>>,
+    angles: Res<SunAngles>,
+) {
+    commands.spawn(Atmosphere::earth(
+        media.add(ScatteringMedium::earth(256, 256)),
+    ));
     commands.spawn((
         Sun,
         DirectionalLight {
@@ -66,7 +81,11 @@ fn setup(mut commands: Commands, mut media: ResMut<Assets<ScatteringMedium>>, an
 }
 
 /// More cascades keep shadows sharp further out, but each one draws the scene again.
-fn apply_cascades(settings: Res<crate::camera::DisplaySettings>, sun: Single<Entity, With<Sun>>, mut commands: Commands) {
+fn apply_cascades(
+    settings: Res<crate::camera::DisplaySettings>,
+    sun: Single<Entity, With<Sun>>,
+    mut commands: Commands,
+) {
     commands.entity(*sun).insert(
         CascadeShadowConfigBuilder {
             num_cascades: settings.shadow_cascades.clamp(1, 4) as usize,
@@ -95,7 +114,8 @@ fn move_sun(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut angles: ResMut
     if azimuth != 0.0 || elevation != 0.0 {
         let step = time.delta_secs();
         angles.azimuth += azimuth * step;
-        angles.elevation = (angles.elevation + elevation * step * 0.5).clamp(-0.2, FRAC_PI_2 - 0.01);
+        angles.elevation =
+            (angles.elevation + elevation * step * 0.5).clamp(-0.2, FRAC_PI_2 - 0.01);
     }
 }
 
@@ -112,7 +132,10 @@ fn freeze_env_map(
     time: Res<Time>,
     mut still_since: Local<f32>,
     mut frozen: Local<Option<GeneratedEnvironmentMapLight>>,
-    camera: Single<(Entity, Option<&GeneratedEnvironmentMapLight>), With<AtmosphereEnvironmentMapLight>>,
+    camera: Single<
+        (Entity, Option<&GeneratedEnvironmentMapLight>),
+        With<AtmosphereEnvironmentMapLight>,
+    >,
     mut commands: Commands,
 ) {
     const STARTUP: f32 = 10.0;
@@ -129,6 +152,8 @@ fn freeze_env_map(
         && now - *still_since > STILL
     {
         *frozen = Some(generator.clone());
-        commands.entity(entity).remove::<GeneratedEnvironmentMapLight>();
+        commands
+            .entity(entity)
+            .remove::<GeneratedEnvironmentMapLight>();
     }
 }

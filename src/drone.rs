@@ -12,11 +12,12 @@ use bevy::{
     anti_alias::dlss::Dlss,
     camera_controller::free_camera::FreeCameraState,
     input::gamepad::{AxisSettings, ButtonAxisSettings, GamepadSettings},
+    gltf::GltfMaterialName,
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
 
-use crate::world::{ShadowProxy, ZoneMesh};
+use crate::world::{ASSETS_DIR, ShadowProxy, ZoneMesh};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(PhysicsPlugins::default())
@@ -26,15 +27,17 @@ pub fn plugin(app: &mut App) {
         .init_resource::<FlightModel>()
         .init_resource::<RcMap>()
         .init_resource::<DroneStatus>()
+        .insert_resource(NoCollision::load())
         .add_systems(Startup, spawn_drone)
         .add_observer(raw_gamepad_settings)
-        .add_observer(world_colliders)
+        .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), (enter_drone, reset_dlss))
         .add_systems(OnEnter(CamMode::Free), (enter_free, reset_dlss))
         .add_systems(
             Update,
             (
                 toggle_mode.run_if(crate::menu::controls_active),
+                world_colliders,
                 (
                     adjust_cam.run_if(crate::menu::controls_active),
                     fly.run_if(in_state(crate::menu::MenuState::Closed)),
@@ -67,7 +70,11 @@ pub struct Rates {
 
 impl Default for Rates {
     fn default() -> Self {
-        Self { rc_rate: 1.1, super_rate: 0.8, rc_expo: 0.0 }
+        Self {
+            rc_rate: 1.1,
+            super_rate: 0.8,
+            rc_expo: 0.0,
+        }
     }
 }
 
@@ -129,14 +136,22 @@ impl FlightModel {
 
 /// First-order lag: how far to move towards the target this frame.
 fn response(time_constant_ms: f32, dt: f32) -> f32 {
-    if time_constant_ms <= 0.0 { 1.0 } else { 1.0 - (-dt * 1000.0 / time_constant_ms).exp() }
+    if time_constant_ms <= 0.0 {
+        1.0
+    } else {
+        1.0 - (-dt * 1000.0 / time_constant_ms).exp()
+    }
 }
 
 /// Betaflight's rate curve: stick deflection (-1..1) to rotation rate, deg/s.
 pub fn betaflight_rate(stick: f32, rc_rate: f32, super_rate: f32, expo: f32) -> f32 {
     let abs = stick.abs();
     let stick = stick * (1.0 - expo) + stick * abs.powi(3) * expo;
-    let rc_rate = if rc_rate > 2.0 { rc_rate + 14.54 * (rc_rate - 2.0) } else { rc_rate };
+    let rc_rate = if rc_rate > 2.0 {
+        rc_rate + 14.54 * (rc_rate - 2.0)
+    } else {
+        rc_rate
+    };
     let rate = 200.0 * rc_rate * stick;
     if super_rate > 0.0 {
         rate / (1.0 - abs * super_rate).clamp(0.01, 1.0)
@@ -154,7 +169,10 @@ pub struct DroneCam {
 
 impl Default for DroneCam {
     fn default() -> Self {
-        Self { tilt: 65.0, fov: 120.0 }
+        Self {
+            tilt: 65.0,
+            fov: 120.0,
+        }
     }
 }
 
@@ -170,7 +188,7 @@ pub struct DroneStatus {
 }
 
 #[derive(Component, Default)]
-struct Drone {
+pub struct Drone {
     velocity: Vec3,
     /// Body rotation rates, rad/s.
     omega: Vec3,
@@ -231,61 +249,136 @@ fn raw_gamepad_settings(add: On<Add<Gamepad>>, mut commands: Commands, names: Qu
     }
     commands.entity(add.entity).insert(GamepadSettings {
         default_axis_settings: AxisSettings::new(-1.0, 0.0, 0.0, 1.0, 0.0).unwrap(),
-        default_button_axis_settings: ButtonAxisSettings { high: 1.0, low: 0.0, threshold: 0.0 },
+        default_button_axis_settings: ButtonAxisSettings {
+            high: 1.0,
+            low: 0.0,
+            threshold: 0.0,
+        },
         ..default()
     });
 }
 
-/// Full-detail world scenes collide; LOD shells don't. Each zone becomes one
-/// static triangle mesh on its root: one collider per mesh would be thousands
-/// of entities for physics to walk every step.
-fn world_colliders(
+/// Materials the drone flies through (foliage, grass...): `assets/no_collision.json`,
+/// toggled in report mode (3).
+#[derive(Resource, Default)]
+pub struct NoCollision(pub std::collections::BTreeSet<String>);
+
+fn no_collision_path() -> std::path::PathBuf {
+    std::path::Path::new(ASSETS_DIR).join("no_collision.json")
+}
+
+impl NoCollision {
+    fn load() -> Self {
+        Self(
+            std::fs::read_to_string(no_collision_path())
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Adds or removes `material`, saves the list, and returns whether it now collides.
+    pub fn toggle(&mut self, material: &str) -> bool {
+        let collides = !self.0.insert(material.to_owned());
+        if collides {
+            self.0.remove(material);
+        }
+        let list: Vec<String> = self.0.iter().map(|m| format!("  \"{m}\"")).collect();
+        let json = if list.is_empty() {
+            "[]\n".to_owned()
+        } else {
+            format!("[\n{}\n]\n", list.join(",\n"))
+        };
+        if let Err(e) = std::fs::write(no_collision_path(), json) {
+            error!("saving no_collision.json: {e}");
+        }
+        collides
+    }
+}
+
+/// On a full-detail zone root whose scene has loaded.
+#[derive(Component)]
+struct ZoneLoaded;
+
+fn zone_loaded(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     zones: Query<&ZoneMesh, With<WorldAssetRoot>>,
+) {
+    if zones.get(ready.entity).is_ok_and(|z| !z.lod) {
+        commands.entity(ready.entity).insert(ZoneLoaded);
+    }
+}
+
+/// Full-detail world scenes collide; LOD shells and the [`NoCollision`]
+/// materials don't. Each zone becomes one static triangle mesh on its root: one
+/// collider per mesh would be thousands of entities for physics to walk every
+/// step. Rebuilt when the material list changes.
+fn world_colliders(
+    mut commands: Commands,
+    no_collision: Res<NoCollision>,
+    added: Query<Entity, Added<ZoneLoaded>>,
+    loaded: Query<Entity, With<ZoneLoaded>>,
     children: Query<&Children>,
-    nodes: Query<(&Transform, Option<&ChildOf>, Option<&Mesh3d>)>,
+    nodes: Query<(&Transform, Option<&ChildOf>, Option<&Mesh3d>, Option<&GltfMaterialName>)>,
     proxies: Query<(), With<ShadowProxy>>,
     meshes: Res<Assets<Mesh>>,
 ) {
-    if !zones.get(ready.entity).is_ok_and(|z| !z.lod) {
-        return;
-    }
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for entity in children.iter_descendants(ready.entity) {
-        let Ok((_, _, Some(Mesh3d(mesh)))) = nodes.get(entity) else { continue };
-        if proxies.contains(entity) {
+    let roots: Vec<Entity> = if no_collision.is_changed() {
+        loaded.iter().collect()
+    } else {
+        added.iter().collect()
+    };
+    for root in roots {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for entity in children.iter_descendants(root) {
+            let Ok((_, _, Some(Mesh3d(mesh)), material)) = nodes.get(entity) else {
+                continue;
+            };
+            if proxies.contains(entity)
+                || material.is_some_and(|m| no_collision.0.contains(&m.0))
+            {
+                continue;
+            }
+            let Some(mesh) = meshes.get(mesh) else {
+                continue;
+            };
+            let (Some(positions), Some(mesh_indices)) = (
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                    .and_then(|a| a.as_float3()),
+                mesh.indices(),
+            ) else {
+                continue;
+            };
+            // transform into the zone root's space (the root sits at the origin)
+            let mut affine = bevy::math::Affine3A::IDENTITY;
+            let mut node = Some(entity);
+            while let Some(e) = node
+                && let Ok((transform, parent, ..)) = nodes.get(e)
+            {
+                affine = transform.compute_affine() * affine;
+                node = parent.map(ChildOf::parent);
+            }
+            let base = vertices.len() as u32;
+            vertices.extend(positions.iter().map(|&p| affine.transform_point3(p.into())));
+            let mesh_indices: Vec<u32> = mesh_indices.iter().map(|i| base + i as u32).collect();
+            indices.extend(mesh_indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+        }
+        if indices.is_empty() {
+            commands.entity(root).remove::<(RigidBody, Collider)>();
             continue;
         }
-        let Some(mesh) = meshes.get(mesh) else { continue };
-        let (Some(positions), Some(mesh_indices)) =
-            (mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()), mesh.indices())
-        else {
-            continue;
-        };
-        // transform into the zone root's space (the root sits at the origin)
-        let mut affine = bevy::math::Affine3A::IDENTITY;
-        let mut node = Some(entity);
-        while let Some(e) = node
-            && let Ok((transform, parent, _)) = nodes.get(e)
-        {
-            affine = transform.compute_affine() * affine;
-            node = parent.map(ChildOf::parent);
+        match Collider::try_trimesh_with_config(
+            vertices,
+            indices,
+            TrimeshFlags::MERGE_DUPLICATE_VERTICES,
+        ) {
+            Ok(collider) => {
+                commands.entity(root).insert((RigidBody::Static, collider));
+            }
+            Err(e) => warn!("world collider: {e:?}"),
         }
-        let base = vertices.len() as u32;
-        vertices.extend(positions.iter().map(|&p| affine.transform_point3(p.into())));
-        let mesh_indices: Vec<u32> = mesh_indices.iter().map(|i| base + i as u32).collect();
-        indices.extend(mesh_indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
-    }
-    if indices.is_empty() {
-        return;
-    }
-    match Collider::try_trimesh_with_config(vertices, indices, TrimeshFlags::MERGE_DUPLICATE_VERTICES) {
-        Ok(collider) => {
-            commands.entity(ready.entity).insert((RigidBody::Static, collider));
-        }
-        Err(e) => warn!("world collider: {e:?}"),
     }
 }
 
@@ -307,7 +400,11 @@ fn spawn_drone(mut commands: Commands) {
     ));
 }
 
-fn toggle_mode(keys: Res<ButtonInput<KeyCode>>, mode: Res<State<CamMode>>, mut next: ResMut<NextState<CamMode>>) {
+fn toggle_mode(
+    keys: Res<ButtonInput<KeyCode>>,
+    mode: Res<State<CamMode>>,
+    mut next: ResMut<NextState<CamMode>>,
+) {
     if keys.just_pressed(KeyCode::Space) {
         next.set(match mode.get() {
             CamMode::Free => CamMode::Drone,
@@ -324,12 +421,15 @@ fn enter_drone(
     let (cam, mut free) = camera.into_inner();
     free.enabled = false;
     let (yaw, _, _) = cam.rotation.to_euler(EulerRot::YXZ);
-    *drone.0 = Transform::from_translation(cam.translation).with_rotation(Quat::from_rotation_y(yaw));
+    *drone.0 =
+        Transform::from_translation(cam.translation).with_rotation(Quat::from_rotation_y(yaw));
     *drone.1 = Drone::default();
 }
 
 /// The free camera continues from the drone's view, levelled, at its default field of view.
-fn enter_free(camera: Single<(&mut Transform, &mut FreeCameraState, &mut Projection), With<Camera3d>>) {
+fn enter_free(
+    camera: Single<(&mut Transform, &mut FreeCameraState, &mut Projection), With<Camera3d>>,
+) {
     let (mut transform, mut free, mut projection) = camera.into_inner();
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
@@ -368,16 +468,21 @@ fn fly(
     let dt = time.delta_secs();
 
     let gamepad = gamepads.iter().next();
-    let [roll, pitch, throttle, yaw] =
-        map.0.map(|(index, sign)| gamepad.map_or(0.0, |g| sign * channel(g, index)).clamp(-1.0, 1.0));
+    let [roll, pitch, throttle, yaw] = map.0.map(|(index, sign)| {
+        gamepad
+            .map_or(0.0, |g| sign * channel(g, index))
+            .clamp(-1.0, 1.0)
+    });
     // no transmitter: throttle off, so the drone drops instead of climbing at half throttle
     let throttle = if gamepad.is_some() { throttle } else { -1.0 };
 
     // ACRO: the sticks command body rates (roll right, pitch forward = nose down, yaw right)
-    let rate = |stick| betaflight_rate(stick, rates.rc_rate, rates.super_rate, rates.rc_expo).to_radians();
+    let rate =
+        |stick| betaflight_rate(stick, rates.rc_rate, rates.super_rate, rates.rc_expo).to_radians();
     let target = -Vec3::new(rate(pitch), rate(yaw), rate(roll));
     drone.omega = drone.omega.lerp(target, response(flight.rate_response, dt));
-    transform.rotation = (transform.rotation * Quat::from_scaled_axis(drone.omega * dt)).normalize();
+    transform.rotation =
+        (transform.rotation * Quat::from_scaled_axis(drone.omega * dt)).normalize();
 
     drone.motor += ((throttle + 1.0) * 0.5 - drone.motor) * response(flight.motor_response, dt);
     let up = transform.up().as_vec3();
@@ -400,7 +505,14 @@ fn fly(
     transform.translation = out.position.f32();
     drone.velocity = out.projected_velocity;
 
-    *status = DroneStatus { connected: gamepad.is_some(), roll, pitch, throttle, yaw, speed: drone.velocity.length() };
+    *status = DroneStatus {
+        connected: gamepad.is_some(),
+        roll,
+        pitch,
+        throttle,
+        yaw,
+        speed: drone.velocity.length(),
+    };
 }
 
 /// The FPV camera rides on the drone, tilted up. The field of view is

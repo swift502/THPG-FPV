@@ -18,15 +18,24 @@ use bevy::{
     camera_controller::free_camera::FreeCameraState,
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     gltf::GltfMaterialName,
-    input::{keyboard::{Key, KeyboardInput}, ButtonState},
-    shape::Aabb3d,
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    },
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
     prelude::*,
+    render::view::screenshot::{Screenshot, save_to_disk},
+    shape::Aabb3d,
     text::FontSize,
-    render::view::screenshot::{save_to_disk, Screenshot},
 };
 
-use crate::{camera::ExposureCompensation, sky::SunAngles, world::{ShadowProxy, ZoneMesh, ZoneName, ASSETS_DIR}, world::Unlit};
+use crate::{
+    camera::ExposureCompensation,
+    layers::{BlendLayered, BlendStandard, LayeredMaterial},
+    sky::SunAngles,
+    world::Unlit,
+    world::{ASSETS_DIR, ShadowProxy, ZoneMesh, ZoneName},
+};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ReportMode>()
@@ -36,14 +45,115 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 toggle.run_if(crate::menu::controls_active),
-                (pick.run_if(crate::menu::controls_active), probe.run_if(crate::menu::controls_active), text_entry, report, highlight)
+                (
+                    pick.run_if(crate::menu::controls_active),
+                    probe.run_if(crate::menu::controls_active),
+                    text_entry,
+                    report,
+                    highlight,
+                )
                     .chain()
                     .run_if(|m: Res<ReportMode>| m.active),
-                pause_camera.run_if(|m: Res<ReportMode>, menu: Res<State<crate::menu::MenuState>>| {
-                    m.is_changed() || menu.is_changed()
-                }),
+                show_no_collision,
+                pause_camera.run_if(
+                    |m: Res<ReportMode>, menu: Res<State<crate::menu::MenuState>>| {
+                        m.is_changed() || menu.is_changed()
+                    },
+                ),
             ),
         );
+}
+
+/// A mesh's own material while [show_no_collision] draws it red.
+#[derive(Component)]
+enum Untinted {
+    Standard(Handle<StandardMaterial>),
+    Layered(Handle<LayeredMaterial>),
+    BlendStandard(Handle<BlendStandard>),
+    BlendLayered(Handle<BlendLayered>),
+}
+
+/// In report mode, materials the drone flies through are drawn solid unlit red.
+#[allow(clippy::too_many_arguments)]
+fn show_no_collision(
+    mut commands: Commands,
+    mode: Res<ReportMode>,
+    no_collision: Res<crate::drone::NoCollision>,
+    mut shown: Local<bool>,
+    mut red: Local<Option<Handle<StandardMaterial>>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    meshes: Query<(
+        Entity,
+        &GltfMaterialName,
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&MeshMaterial3d<LayeredMaterial>>,
+        Option<&MeshMaterial3d<BlendStandard>>,
+        Option<&MeshMaterial3d<BlendLayered>>,
+        Option<&Untinted>,
+    )>,
+) {
+    if mode.active == *shown && !no_collision.is_changed() {
+        return;
+    }
+    *shown = mode.active;
+    let red = red
+        .get_or_insert_with(|| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(1.0, 0.0, 0.0),
+                unlit: true,
+                ..default()
+            })
+        })
+        .clone();
+    for (entity, name, standard, layered, blend_standard, blend_layered, untinted) in &meshes {
+        let wanted = mode.active && no_collision.0.contains(&name.0);
+        let mut e = commands.entity(entity);
+        match (wanted, untinted) {
+            (true, None) => {
+                let original = if let Some(m) = blend_standard {
+                    e.remove::<MeshMaterial3d<BlendStandard>>();
+                    Untinted::BlendStandard(m.0.clone())
+                } else if let Some(m) = blend_layered {
+                    e.remove::<MeshMaterial3d<BlendLayered>>();
+                    Untinted::BlendLayered(m.0.clone())
+                } else if let Some(m) = layered {
+                    e.remove::<MeshMaterial3d<LayeredMaterial>>();
+                    Untinted::Layered(m.0.clone())
+                } else if let Some(m) = standard {
+                    Untinted::Standard(m.0.clone())
+                } else {
+                    continue;
+                };
+                e.insert((original, MeshMaterial3d(red.clone())));
+            }
+            (false, Some(original)) => {
+                e.remove::<Untinted>();
+                match original {
+                    Untinted::Standard(h) => {
+                        e.insert(MeshMaterial3d(h.clone()));
+                    }
+                    Untinted::Layered(h) => {
+                        e.remove::<MeshMaterial3d<StandardMaterial>>()
+                            .insert(MeshMaterial3d(h.clone()));
+                    }
+                    Untinted::BlendStandard(h) => {
+                        e.remove::<MeshMaterial3d<StandardMaterial>>()
+                            .insert(MeshMaterial3d(h.clone()));
+                    }
+                    Untinted::BlendLayered(h) => {
+                        e.remove::<MeshMaterial3d<StandardMaterial>>()
+                            .insert(MeshMaterial3d(h.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Run condition: report mode is on.
+pub fn report_active(mode: Res<ReportMode>) -> bool {
+    mode.active
 }
 
 /// Outlines of the reported surface, drawn over everything.
@@ -58,7 +168,10 @@ pub fn not_typing(mode: Res<ReportMode>) -> bool {
     mode.note.is_none()
 }
 
-const REASONS: [(KeyCode, &str); 2] = [(KeyCode::Digit1, "texture/material"), (KeyCode::Digit2, "object")];
+const REASONS: [(KeyCode, &str); 2] = [
+    (KeyCode::Digit1, "texture/material"),
+    (KeyCode::Digit2, "object"),
+];
 
 /// `THPG_REPORT=1` starts in report mode.
 #[derive(Resource)]
@@ -114,7 +227,11 @@ fn setup(mut commands: Commands, mode: Res<ReportMode>, mut gizmos: ResMut<Gizmo
     let (config, _) = gizmos.config_mut::<ReportGizmos>();
     config.depth_bias = -1.0;
     config.line.width = 1.5;
-    let visibility = if mode.active { Visibility::Inherited } else { Visibility::Hidden };
+    let visibility = if mode.active {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
     commands
         .spawn((
             ReportUi,
@@ -129,14 +246,24 @@ fn setup(mut commands: Commands, mode: Res<ReportMode>, mut gizmos: ResMut<Gizmo
             },
         ))
         .with_children(|ui| {
-            ui.spawn((Text::new("+"), TextFont { font_size: FontSize::Px(28.0), ..default() }, TextColor(Color::srgb(1.0, 0.2, 0.2))));
+            ui.spawn((
+                Text::new("+"),
+                TextFont {
+                    font_size: FontSize::Px(28.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.2, 0.2)),
+            ));
         });
     commands.spawn((
         ReportUi,
         ReportText,
         visibility,
         Text::default(),
-        TextFont { font_size: FontSize::Px(15.0), ..default() },
+        TextFont {
+            font_size: FontSize::Px(15.0),
+            ..default()
+        },
         TextColor(Color::srgb(1.0, 1.0, 0.6)),
         BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
         Node {
@@ -158,7 +285,11 @@ fn toggle(
         mode.active = !mode.active;
         mode.pick = 0;
         for mut v in &mut ui {
-            *v = if mode.active { Visibility::Inherited } else { Visibility::Hidden };
+            *v = if mode.active {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
         }
     }
 }
@@ -177,12 +308,19 @@ fn probe(
     meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<ReportText>>,
+    no_collision: Res<crate::drone::NoCollision>,
 ) {
     let (camera, transform) = *camera;
-    let Some(size) = camera.logical_viewport_size() else { return };
-    let Ok(ray) = camera.viewport_to_world(transform, size / 2.0) else { return };
+    let Some(size) = camera.logical_viewport_size() else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(transform, size / 2.0) else {
+        return;
+    };
     let filter = |e: Entity| meshes.contains(e);
-    let settings = MeshRayCastSettings::default().with_filter(&filter).never_early_exit();
+    let settings = MeshRayCastSettings::default()
+        .with_filter(&filter)
+        .never_early_exit();
     let hits = ray_cast.cast_ray(ray, &settings);
     if !hits.is_empty() && mode.pick >= hits.len() {
         mode.pick = 0;
@@ -192,7 +330,11 @@ fn probe(
         let (zone_mesh, material, child_of) = meshes.get(*entity).ok()?;
         // primitive -> glTF node (named by the object's node checksum) -> ... -> zone scene root
         let node = child_of.parent();
-        let object = parents.get(node).ok().and_then(|(n, ..)| n).map_or("?".into(), |n| n.to_string());
+        let object = parents
+            .get(node)
+            .ok()
+            .and_then(|(n, ..)| n)
+            .map_or("?".into(), |n| n.to_string());
         let mut e = node;
         let zone = loop {
             let (_, up, zone) = parents.get(e).ok()?;
@@ -219,11 +361,12 @@ fn probe(
     });
     let target = match &mode.target {
         Some(t) => format!(
-            "{} {}  object {}  material {}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
+            "{} {}  object {}  material {}{}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
             t.zone,
             if t.lod { "(LOD)" } else { "" },
             t.object,
             t.material,
+            if no_collision.0.contains(&t.material) { " (no collision)" } else { "" },
             t.index + 1,
             t.hits,
             t.point.x,
@@ -234,8 +377,12 @@ fn probe(
         None => "nothing under the crosshair".into(),
     };
     text.0 = format!(
-        "REPORT MODE [F]  1 texture/material  2 object\n{target}{}",
-        if mode.last.is_empty() { String::new() } else { format!("\n{}", mode.last) }
+        "REPORT MODE [F]  1 texture/material  2 object  3 toggle collision\n{target}{}",
+        if mode.last.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", mode.last)
+        }
     );
 }
 
@@ -283,11 +430,24 @@ fn highlight(
     }
     if lo.x <= hi.x {
         let centre = (lo + hi) / 2.0;
-        gizmos.aabb_3d(Aabb3d::new(centre, (hi - lo) / 2.0), Transform::IDENTITY, Color::srgb(0.2, 0.9, 1.0));
+        gizmos.aabb_3d(
+            Aabb3d::new(centre, (hi - lo) / 2.0),
+            Transform::IDENTITY,
+            Color::srgb(0.2, 0.9, 1.0),
+        );
     }
-    let Ok((mesh, tf, aabb)) = primitives.get(t.entity) else { return };
-    let Some(mesh) = meshes.get(&mesh.0) else { return };
-    let Some(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()) else { return };
+    let Ok((mesh, tf, aabb)) = primitives.get(t.entity) else {
+        return;
+    };
+    let Some(mesh) = meshes.get(&mesh.0) else {
+        return;
+    };
+    let Some(positions) = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|a| a.as_float3())
+    else {
+        return;
+    };
     let vertex = |i: usize| tf.transform_point(Vec3::from(positions[i]));
     let indices: Vec<usize> = match mesh.indices() {
         Some(idx) => idx.iter().collect(),
@@ -300,8 +460,16 @@ fn highlight(
             gizmos.linestrip([a, b, c, a], yellow);
         }
     } else {
-        let (lo, hi) = corners(aabb, tf).iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
-        gizmos.aabb_3d(Aabb3d::new((lo + hi) / 2.0, (hi - lo) / 2.0), Transform::IDENTITY, yellow);
+        let (lo, hi) = corners(aabb, tf)
+            .iter()
+            .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| {
+                (l.min(*p), h.max(*p))
+            });
+        gizmos.aabb_3d(
+            Aabb3d::new((lo + hi) / 2.0, (hi - lo) / 2.0),
+            Transform::IDENTITY,
+            yellow,
+        );
     }
     if let Some(tri) = t.triangle.and_then(|k| indices.get(3 * k..3 * k + 3)) {
         let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
@@ -321,15 +489,30 @@ fn text_entry(
     unlit: Res<Unlit>,
     mut text: Single<&mut Text, With<ReportText>>,
 ) {
-    let events: Vec<_> = input.read().filter(|e| e.state == ButtonState::Pressed).cloned().collect();
-    let Some((reason, mut note)) = mode.note.clone() else { return };
+    let events: Vec<_> = input
+        .read()
+        .filter(|e| e.state == ButtonState::Pressed)
+        .cloned()
+        .collect();
+    let Some((reason, mut note)) = mode.note.clone() else {
+        return;
+    };
     for e in events {
         match &e.logical_key {
             Key::Enter => {
                 let target = mode.target.clone();
                 mode.note = None;
                 mode.last = match target {
-                    Some(t) => write_report(&t, reason, note.trim(), &mut commands, camera.translation(), ev.0, *sun, unlit.0),
+                    Some(t) => write_report(
+                        &t,
+                        reason,
+                        note.trim(),
+                        &mut commands,
+                        camera.translation(),
+                        ev.0,
+                        *sun,
+                        unlit.0,
+                    ),
                     None => "nothing to report".into(),
                 };
                 return;
@@ -349,16 +532,43 @@ fn text_entry(
             }
         }
     }
-    text.0 = format!("{}: describe the problem, Enter to save, Esc to cancel\n> {note}_", reason.to_uppercase());
+    text.0 = format!(
+        "{}: describe the problem, Enter to save, Esc to cancel\n> {note}_",
+        reason.to_uppercase()
+    );
     mode.note = Some((reason, note));
 }
 
 /// 1 / 2: start typing the description of a report about the surface under the crosshair.
-fn report(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
+/// 3: toggles whether the targeted material collides with the drone.
+fn report(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mode: ResMut<ReportMode>,
+    mut no_collision: ResMut<crate::drone::NoCollision>,
+) {
     if mode.note.is_some() {
         return;
     }
-    let Some(reason) = REASONS.iter().find(|(k, _)| keys.just_pressed(*k)).map(|(_, r)| *r) else { return };
+    if keys.just_pressed(KeyCode::Digit3) {
+        mode.last = match mode.target.clone() {
+            Some(t) if t.material != "?" => {
+                if no_collision.toggle(&t.material) {
+                    format!("material {} collides again", t.material)
+                } else {
+                    format!("material {}: no collision", t.material)
+                }
+            }
+            _ => "no material under the crosshair".into(),
+        };
+        return;
+    }
+    let Some(reason) = REASONS
+        .iter()
+        .find(|(k, _)| keys.just_pressed(*k))
+        .map(|(_, r)| *r)
+    else {
+        return;
+    };
     if mode.target.is_none() {
         mode.last = "nothing to report".into();
         return;
@@ -368,8 +578,20 @@ fn report(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
 
 /// Appends the report line and saves the screenshot; returns the status message.
 #[allow(clippy::too_many_arguments)]
-fn write_report(t: &Target, reason: &str, note: &str, commands: &mut Commands, eye: Vec3, ev: f32, sun: SunAngles, unlit: bool) -> String {
-    let dir = std::path::Path::new(ASSETS_DIR).parent().unwrap().join("reports");
+fn write_report(
+    t: &Target,
+    reason: &str,
+    note: &str,
+    commands: &mut Commands,
+    eye: Vec3,
+    ev: f32,
+    sun: SunAngles,
+    unlit: bool,
+) -> String {
+    let dir = std::path::Path::new(ASSETS_DIR)
+        .parent()
+        .unwrap()
+        .join("reports");
     let _ = std::fs::create_dir_all(&dir);
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
