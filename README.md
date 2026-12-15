@@ -15,4 +15,4 @@ Human instructions in development.
 
 - this project doesn't contain any copyrighted assets
 - this project doesn't reconstruct any programming of the original game
-- this project is an independent, original game project based on the Bevy game engine
+- this project is an independent game project based on the Bevy game engine
