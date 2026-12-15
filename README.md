@@ -15,4 +15,4 @@ Human instructions in development.
 
 - this project doesn't contain any copyrighted assets
 - this project doesn't reconstruct any programming of the original game
-- the project requires you to legally obtain a copy of Tony Hawk's Proving Ground for PS3 to be able to build and run it
+- this project is an independent, original game project based on the Bevy game engine
