@@ -11,13 +11,13 @@ use avian3d::{math::*, prelude::*};
 use bevy::{
     anti_alias::dlss::Dlss,
     camera_controller::free_camera::FreeCameraState,
-    input::gamepad::{AxisSettings, ButtonAxisSettings, GamepadSettings},
     gltf::GltfMaterialName,
+    input::gamepad::{AxisSettings, ButtonAxisSettings, GamepadSettings},
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
 
-use crate::world::{ASSETS_DIR, ShadowProxy, ZoneMesh};
+use crate::world::{DATA_DIR, ShadowProxy, ZoneMesh};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(PhysicsPlugins::default())
@@ -27,8 +27,9 @@ pub fn plugin(app: &mut App) {
         .init_resource::<FlightModel>()
         .init_resource::<RcMap>()
         .init_resource::<DroneStatus>()
+        .init_resource::<Launch>()
         .insert_resource(NoCollision::load())
-        .add_systems(Startup, spawn_drone)
+        .add_systems(Startup, (spawn_drone, start_in_drone))
         .add_observer(raw_gamepad_settings)
         .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), (enter_drone, reset_dlss))
@@ -40,6 +41,7 @@ pub fn plugin(app: &mut App) {
                 world_colliders,
                 (
                     adjust_cam.run_if(crate::menu::controls_active),
+                    respawn.run_if(crate::menu::controls_active),
                     fly.run_if(in_state(crate::menu::MenuState::Closed)),
                     follow_camera,
                 )
@@ -185,6 +187,8 @@ pub struct DroneStatus {
     pub throttle: f32,
     pub yaw: f32,
     pub speed: f32,
+    /// Motor output, 0..1.
+    pub motor: f32,
 }
 
 #[derive(Component, Default)]
@@ -223,22 +227,28 @@ impl Default for RcMap {
 /// How gilrs exposes a plain USB joystick's axes (no SDL mapping): by index,
 /// with its default gamepad layout. Some become analog buttons (0..1), and on
 /// Windows the two Y axes come in negated. This undoes both, giving each
-/// channel as the transmitter sends it.
-fn channel(gamepad: &Gamepad, index: usize) -> f32 {
+/// channel as the transmitter sends it. An analog button reads 0 (a full -1)
+/// until its first event, so it's `None` until it has read anything else
+/// (`seen`); the sticks then rest centred instead of spinning the drone.
+fn channel(gamepad: &Gamepad, index: usize, seen: &mut [bool; 8]) -> Option<f32> {
     use GamepadAxis as A;
     use GamepadButton as B;
-    let axis = |a| gamepad.get(a).unwrap_or(0.0);
-    let button = |b| gamepad.get(b).map_or(0.0, |v| v * 2.0 - 1.0);
+    let axis = |a| Some(gamepad.get(a).unwrap_or(0.0));
+    let mut button = |b| {
+        let v = gamepad.get(b).unwrap_or(0.0);
+        seen[index] |= v != 0.0;
+        seen[index].then_some(v * 2.0 - 1.0)
+    };
     match index {
         0 => axis(A::LeftStickX),
-        1 => -axis(A::LeftStickY),
+        1 => axis(A::LeftStickY).map(|v| -v),
         2 => axis(A::RightStickX),
         3 => button(B::LeftTrigger2),
         4 => button(B::RightTrigger2),
-        5 => -axis(A::RightStickY),
+        5 => axis(A::RightStickY).map(|v| -v),
         6 => button(B::RightTrigger),
         7 => button(B::LeftTrigger),
-        _ => 0.0,
+        _ => Some(0.0),
     }
 }
 
@@ -258,13 +268,13 @@ fn raw_gamepad_settings(add: On<Add<Gamepad>>, mut commands: Commands, names: Qu
     });
 }
 
-/// Materials the drone flies through (foliage, grass...): `assets/no_collision.json`,
+/// Materials the drone flies through (foliage, grass...): `data/no_collision.json`,
 /// toggled in report mode (3).
 #[derive(Resource, Default)]
 pub struct NoCollision(pub std::collections::BTreeSet<String>);
 
 fn no_collision_path() -> std::path::PathBuf {
-    std::path::Path::new(ASSETS_DIR).join("no_collision.json")
+    std::path::Path::new(DATA_DIR).join("no_collision.json")
 }
 
 impl NoCollision {
@@ -320,7 +330,12 @@ fn world_colliders(
     added: Query<Entity, Added<ZoneLoaded>>,
     loaded: Query<Entity, With<ZoneLoaded>>,
     children: Query<&Children>,
-    nodes: Query<(&Transform, Option<&ChildOf>, Option<&Mesh3d>, Option<&GltfMaterialName>)>,
+    nodes: Query<(
+        &Transform,
+        Option<&ChildOf>,
+        Option<&Mesh3d>,
+        Option<&GltfMaterialName>,
+    )>,
     proxies: Query<(), With<ShadowProxy>>,
     meshes: Res<Assets<Mesh>>,
 ) {
@@ -336,9 +351,7 @@ fn world_colliders(
             let Ok((_, _, Some(Mesh3d(mesh)), material)) = nodes.get(entity) else {
                 continue;
             };
-            if proxies.contains(entity)
-                || material.is_some_and(|m| no_collision.0.contains(&m.0))
-            {
+            if proxies.contains(entity) || material.is_some_and(|m| no_collision.0.contains(&m.0)) {
                 continue;
             }
             let Some(mesh) = meshes.get(mesh) else {
@@ -400,6 +413,11 @@ fn spawn_drone(mut commands: Commands) {
     ));
 }
 
+/// Queued rather than the state's default, so entering runs once the camera and drone exist.
+fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
+    next.set(CamMode::Drone);
+}
+
 fn toggle_mode(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<CamMode>>,
@@ -413,17 +431,35 @@ fn toggle_mode(
     }
 }
 
+/// Where the drone last took off; R respawns it there.
+#[derive(Resource, Default)]
+struct Launch(Transform);
+
 /// The drone takes off from the camera, level, facing the same way.
 fn enter_drone(
     camera: Single<(&Transform, &mut FreeCameraState), With<Camera3d>>,
     mut drone: Single<(&mut Transform, &mut Drone), Without<Camera3d>>,
+    mut launch: ResMut<Launch>,
 ) {
     let (cam, mut free) = camera.into_inner();
     free.enabled = false;
     let (yaw, _, _) = cam.rotation.to_euler(EulerRot::YXZ);
-    *drone.0 =
+    launch.0 =
         Transform::from_translation(cam.translation).with_rotation(Quat::from_rotation_y(yaw));
+    *drone.0 = launch.0;
     *drone.1 = Drone::default();
+}
+
+/// R: back to the launch point, at rest.
+fn respawn(
+    keys: Res<ButtonInput<KeyCode>>,
+    launch: Res<Launch>,
+    mut drone: Single<(&mut Transform, &mut Drone)>,
+) {
+    if keys.just_pressed(KeyCode::KeyR) {
+        *drone.0 = launch.0;
+        *drone.1 = Drone::default();
+    }
 }
 
 /// The free camera continues from the drone's view, levelled, at its default field of view.
@@ -461,6 +497,7 @@ fn fly(
     flight: Res<FlightModel>,
     time: Res<Time>,
     mut status: ResMut<DroneStatus>,
+    mut seen: Local<[bool; 8]>,
     drone: Single<(Entity, &mut Transform, &mut Drone, &Collider)>,
     move_and_slide: MoveAndSlide,
 ) {
@@ -468,13 +505,15 @@ fn fly(
     let dt = time.delta_secs();
 
     let gamepad = gamepads.iter().next();
+    // until a channel reports (or with no transmitter): sticks centred, throttle off
+    let rest = [0.0, 0.0, -1.0, 0.0];
+    let mut k = 0;
     let [roll, pitch, throttle, yaw] = map.0.map(|(index, sign)| {
+        k += 1;
         gamepad
-            .map_or(0.0, |g| sign * channel(g, index))
-            .clamp(-1.0, 1.0)
+            .and_then(|g| channel(g, index, &mut seen))
+            .map_or(rest[k - 1], |v| (sign * v).clamp(-1.0, 1.0))
     });
-    // no transmitter: throttle off, so the drone drops instead of climbing at half throttle
-    let throttle = if gamepad.is_some() { throttle } else { -1.0 };
 
     // ACRO: the sticks command body rates (roll right, pitch forward = nose down, yaw right)
     let rate =
@@ -512,6 +551,7 @@ fn fly(
         throttle,
         yaw,
         speed: drone.velocity.length(),
+        motor: drone.motor,
     };
 }
 

@@ -177,6 +177,8 @@ struct ZoneDir(String);
 /// The converter's output folder, fixed at build time so the app finds it
 /// however it's started.
 pub const ASSETS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+/// Committed, hand-authored data (sounds, tunnel boxes, collision tags), loaded as `data://`.
+pub const DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
 
 fn load_manifest() -> WorldManifest {
     let path = std::path::Path::new(ASSETS_DIR).join("world.json");

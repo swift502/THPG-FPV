@@ -1,4 +1,4 @@
-"""Zone -> glTF export. See README "Conversion" for the material rules."""
+"""Zone -> glTF export. See AGENTS.md "Conversion" for the material rules."""
 import math
 import os
 import re
@@ -15,7 +15,7 @@ from . import textures as T
 from .shader_recipes import RECIPES, SAMPLERS, UV_INPUTS
 
 # Cut-out shaders whose mask layer samples its own, differently tiled UV set. A glTF material has one base colour
-# texture, so the mask can't be baked in; these (ground leaf overlays) are skipped. README "Conversion".
+# texture, so the mask can't be baked in; these (ground leaf overlays) are skipped. AGENTS.md "Conversion".
 TWO_UV_MASK_SHADERS = {0xE06B5BF4}
 
 # Cut-out shaders have a diffuse, maybe a detail layer, and the mask: at most this many real layers.
@@ -47,7 +47,7 @@ WATER_COLOUR = [0.02, 0.045, 0.05, 0.9]
 PINK_UNMATCHED = False
 
 # Shaders whose meshes are left out: puddle overlays (only normal, environment and reflection maps; drawn as opaque
-# cloud reflections, see README "Skipped meshes").
+# cloud reflections, see AGENTS.md "Skipped meshes").
 SKIPPED_SHADERS = {0x7B278EF6}
 
 # Textures whose meshes are left out wherever they're used: the soft light glow cards (45e6a153), drawn additively on
@@ -794,8 +794,20 @@ def gated_objects(nodes, missions, state):
     return out
 
 
-# Objects removed by hand that no rule catches: the museum's timed grate, river foam masks.
-REMOVED = {'Z_MUSEUM_INT': {0xE9E2F7DE}, 'Z_BW_BRIDGE': {0xB0ACA0EB}, 'Z_PB_BRIDGE': {0x6BCEA4B0}}
+# Objects removed by hand that no rule catches: the museum's timed grate, river foam masks, and level objects
+# reported in the app (report mode, "object") as unwanted. Scene object owners or node names.
+REMOVED = {
+    'Z_MUSEUM_INT': {0xE9E2F7DE},
+    'Z_BW_BRIDGE': {0xB0ACA0EB},
+    'Z_PB_BRIDGE': {0x6BCEA4B0, 0x2E449109, 0xB74DC0B3, 0x7D1E133D, 0x0A1923AB, 0x9AA63E3A},
+    'Z_MONUMENTS': {0xB659DEF7, 0x2F508F4D, 0x5857BFDB, 0xC6332A78, 0xB1341AEE, 0x283D4B54,
+                    0xAB9F12F4, 0x3296434E, 0x459173D8, 0xDBF5E67B, 0xACF2D6ED, 0x35FB8757},
+    'Z_MUSEUMS': {0x7A347625, 0x0D3346B3, 0xE33D279F, 0x943A1709, 0x7D59B23C, 0x0A5E82AA},
+    'Z_FDR': {0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949},
+}
+# Breakable objects kept anyway: large windows (glass panes and their frames) the drone should not fly through.
+UNBROKEN = {'Z_PB_BRIDGE': {0x467FCD7C, 0x0A7D0B98, 0x93745A22, 0x3178FDEA},
+            'Z_WP_BRIDGE': {0x70BBA7B8, 0x07BC972E, 0xE9B2F602}}
 # Moving trains and trams (level objects driven along the tracks by their TriggerScript); static here, so left out.
 TRAINS = {qbkey(n) for n in ('Z_bcity_train_01', 'Z_bcity_train_02', 'Z_Slums_train', 'z_slums_train2',
                               'Z_WP_Bridge_Train_01', 'Z_WP_Bridge_Train_02', 'Z_WP_Bridge_Train_03',
@@ -825,7 +837,7 @@ KILL_NAME = b'\x16' + struct.pack('<I', qbkey('Kill')) + b'\x16' + struct.pack('
 def breakables(files, zone):
     """Names of the zone's objects a script destroys (`Kill name = X`), directly or by passing the object as `name`
     to a script that kills `<name>` (node TriggerScripts calling a shared break script): breakable glass, crates,
-    boards. Left out so the drone can fly through, plus REMOVED."""
+    boards. Left out so the drone can fly through, except UNBROKEN; plus REMOVED."""
     scripts = {}
     for key in (qbkey('.qb'), qbkey('.nqb')):
         if key in files:
@@ -850,7 +862,7 @@ def breakables(files, zone):
                 out.update(struct.unpack('<I', t)[0]
                            for t in re.findall(rb'\x16' + re.escape(name_le) + rb'\x07\x16(.{4})', args, re.S))
                 out.update(struct.unpack('>I', t)[0] for t in re.findall(re.escape(name_be) + rb'(.{4})', args, re.S))
-    return out
+    return out - UNBROKEN.get(zone, set())
 
 
 def node_instances(nodes, missions, state, removed=()):

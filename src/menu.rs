@@ -42,6 +42,10 @@ pub fn plugin(app: &mut App) {
         .init_resource::<MenuTab>()
         .add_systems(Startup, setup)
         .add_systems(
+            Update,
+            gi_progress.run_if(resource_changed::<crate::gi::GiProgress>),
+        )
+        .add_systems(
             PreUpdate,
             toggle_menu
                 .after(InputSystems)
@@ -94,6 +98,7 @@ const BUTTON_HOVER: Color = Color::srgb_u8(0x2d, 0x26, 0x22);
 
 // Segoe MDL2 Assets glyphs.
 const ICON_DISPLAY: &str = "\u{E7F4}";
+const ICON_GRAPHICS: &str = "\u{E790}";
 const ICON_DRONE: &str = "\u{E709}";
 const ICON_PHYSICS: &str = "\u{E945}";
 const ICON_DEBUG: &str = "\u{EBE8}";
@@ -114,14 +119,16 @@ const NUMBER_W: f32 = 90.0;
 enum MenuTab {
     #[default]
     Display,
+    Graphics,
     Drone,
     Physics,
     Debug,
 }
 
 impl MenuTab {
-    const ALL: [MenuTab; 4] = [
+    const ALL: [MenuTab; 5] = [
         MenuTab::Display,
+        MenuTab::Graphics,
         MenuTab::Drone,
         MenuTab::Physics,
         MenuTab::Debug,
@@ -129,9 +136,10 @@ impl MenuTab {
 
     fn label(self) -> &'static str {
         match self {
-            MenuTab::Display => "Display",
-            MenuTab::Drone => "Drone",
-            MenuTab::Physics => "Physics",
+            MenuTab::Display => "General",
+            MenuTab::Graphics => "Graphics",
+            MenuTab::Drone => "Drone Setup",
+            MenuTab::Physics => "Drone Physics",
             MenuTab::Debug => "Debug",
         }
     }
@@ -139,6 +147,7 @@ impl MenuTab {
     fn icon(self) -> &'static str {
         match self {
             MenuTab::Display => ICON_DISPLAY,
+            MenuTab::Graphics => ICON_GRAPHICS,
             MenuTab::Drone => ICON_DRONE,
             MenuTab::Physics => ICON_PHYSICS,
             MenuTab::Debug => ICON_DEBUG,
@@ -149,19 +158,14 @@ impl MenuTab {
 /// Every value the menu edits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Setting {
+    WindowMode,
     Vsync,
     FpsCap,
     Dlss,
     DlssMode,
     ShadowCascades,
     DetailDistance,
-    Gi,
-    GiStrength,
-    GiSky,
-    GiSpacing,
-    GiBackfaces,
     GiRays,
-    GiBounces,
     Fov,
     Tilt,
     RcRate,
@@ -185,6 +189,8 @@ enum Setting {
     Unlit,
     ShowFps,
     ShowHelp,
+    Volume,
+    Dvr,
 }
 
 const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
@@ -204,11 +210,6 @@ impl Setting {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Setting::DetailDistance => (0.0, 300.0, 10.0),
-            Setting::GiStrength | Setting::GiSky => (0.0, 3.0, 0.05),
-            // below about 4.9 m the map no longer fits the GPU's 3D texture limits (see `gi::schedule`)
-            Setting::GiSpacing => (5.0, 12.0, 0.5),
-            Setting::GiBackfaces => (0.0, 1.0, 0.05),
-            Setting::GiBounces => (0.0, 4.0, 1.0),
             Setting::Fov => (60.0, 170.0, 1.0),
             Setting::Tilt => (-30.0, 90.0, 1.0),
             Setting::RcRate => (0.01, 2.55, 0.01),
@@ -229,6 +230,7 @@ impl Setting {
 
     fn options(self) -> &'static [&'static str] {
         match self {
+            Setting::WindowMode => &["Windowed", "Fullscreen borderless"],
             Setting::FpsCap => &["Off", "60", "120", "144", "165", "240"],
             Setting::DlssMode => &[
                 "Auto",
@@ -238,9 +240,9 @@ impl Setting {
                 "Performance",
                 "Ultra performance",
             ],
-            Setting::ShadowCascades => &["1", "2", "3", "4"],
+            Setting::ShadowCascades => &["Low", "Medium", "High"],
             Setting::Lod => &["Auto", "Full detail", "LOD shells"],
-            Setting::GiRays => &["32", "64", "128", "256"],
+            Setting::GiRays => &["Low", "Medium", "High", "Ultra"],
             _ => &[],
         }
     }
@@ -261,6 +263,8 @@ struct Settings<'w> {
     detail: ResMut<'w, DetailDistance>,
     unlit: ResMut<'w, Unlit>,
     gi: ResMut<'w, GiSettings>,
+    audio: ResMut<'w, crate::audio::AudioSettings>,
+    dvr: ResMut<'w, crate::dvr::DvrSettings>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -278,12 +282,7 @@ impl Settings<'_> {
         match s {
             Setting::Dlss => self.dlss_supported.is_some(),
             Setting::DlssMode => self.dlss_supported.is_some() && self.display.dlss,
-            Setting::GiStrength
-            | Setting::GiSky
-            | Setting::GiSpacing
-            | Setting::GiBackfaces
-            | Setting::GiRays
-            | Setting::GiBounces => self.gi.enabled,
+            Setting::GiRays => self.gi.enabled,
             _ => true,
         }
     }
@@ -293,9 +292,9 @@ impl Settings<'_> {
             Setting::Vsync => self.display.vsync,
             Setting::Dlss => self.display.dlss && self.dlss_supported.is_some(),
             Setting::Unlit => self.unlit.0,
-            Setting::Gi => self.gi.enabled,
             Setting::ShowFps => self.hud.fps,
             Setting::ShowHelp => self.hud.help,
+            Setting::Dvr => self.dvr.enabled,
             _ => false,
         }
     }
@@ -305,9 +304,9 @@ impl Settings<'_> {
             Setting::Vsync => put!(self.display.vsync, v),
             Setting::Dlss => put!(self.display.dlss, v),
             Setting::Unlit => put!(self.unlit.0, v),
-            Setting::Gi => put!(self.gi.enabled, v),
             Setting::ShowFps => put!(self.hud.fps, v),
             Setting::ShowHelp => put!(self.hud.help, v),
+            Setting::Dvr => put!(self.dvr.enabled, v),
             _ => {}
         }
     }
@@ -315,11 +314,6 @@ impl Settings<'_> {
     fn get_f32(&self, s: Setting) -> f32 {
         match s {
             Setting::DetailDistance => self.detail.0,
-            Setting::GiStrength => self.gi.strength,
-            Setting::GiSky => self.gi.sky,
-            Setting::GiSpacing => self.gi.spacing,
-            Setting::GiBackfaces => self.gi.backfaces,
-            Setting::GiBounces => self.gi.bounces as f32,
             Setting::Fov => self.cam.fov,
             Setting::Tilt => self.cam.tilt,
             Setting::RcRate => self.rates.rc_rate,
@@ -342,6 +336,7 @@ impl Settings<'_> {
             Setting::Exposure => self.ev.0,
             Setting::SunAzimuth => self.sun.azimuth.rem_euclid(TAU).to_degrees(),
             Setting::SunElevation => self.sun.elevation.to_degrees(),
+            Setting::Volume => self.audio.volume,
             _ => 0.0,
         }
     }
@@ -351,11 +346,6 @@ impl Settings<'_> {
         let v = ((v / step).round() * step).clamp(min, max);
         match s {
             Setting::DetailDistance => put!(self.detail.0, v),
-            Setting::GiStrength => put!(self.gi.strength, v),
-            Setting::GiSky => put!(self.gi.sky, v),
-            Setting::GiSpacing => put!(self.gi.spacing, v),
-            Setting::GiBackfaces => put!(self.gi.backfaces, v),
-            Setting::GiBounces => put!(self.gi.bounces, v as u32),
             Setting::Fov => put!(self.cam.fov, v),
             Setting::Tilt => put!(self.cam.tilt, v),
             Setting::RcRate => put!(self.rates.rc_rate, v),
@@ -371,12 +361,14 @@ impl Settings<'_> {
             Setting::Exposure => put!(self.ev.0, v),
             Setting::SunAzimuth => put!(self.sun.azimuth, v.to_radians()),
             Setting::SunElevation => put!(self.sun.elevation, v.to_radians()),
+            Setting::Volume => put!(self.audio.volume, v),
             _ => {}
         }
     }
 
     fn get_choice(&self, s: Setting) -> usize {
         match s {
+            Setting::WindowMode => self.display.fullscreen as usize,
             Setting::FpsCap => FPS_CAPS
                 .iter()
                 .position(|&c| c == self.display.fps_cap)
@@ -385,7 +377,7 @@ impl Settings<'_> {
                 .iter()
                 .position(|&m| m == self.display.dlss_mode)
                 .unwrap_or(0),
-            Setting::ShadowCascades => self.display.shadow_cascades.clamp(1, 4) as usize - 1,
+            Setting::ShadowCascades => self.display.shadow_cascades.clamp(2, 4) as usize - 2,
             Setting::Lod => LOD_MODES.iter().position(|&m| m == *self.lod).unwrap_or(0),
             Setting::GiRays => GI_RAYS.iter().position(|&r| r == self.gi.rays).unwrap_or(0),
             _ => 0,
@@ -394,9 +386,10 @@ impl Settings<'_> {
 
     fn set_choice(&mut self, s: Setting, i: usize) {
         match s {
+            Setting::WindowMode => put!(self.display.fullscreen, i == 1),
             Setting::FpsCap => put!(self.display.fps_cap, FPS_CAPS[i]),
             Setting::DlssMode => put!(self.display.dlss_mode, DLSS_MODES[i]),
-            Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 1),
+            Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 2),
             Setting::Lod => put!(*self.lod, LOD_MODES[i]),
             Setting::GiRays => put!(self.gi.rays, GI_RAYS[i]),
             _ => {}
@@ -422,11 +415,9 @@ impl Settings<'_> {
             Setting::Gravity => format!("{v:.2} m/s²"),
             Setting::Exposure => format!("{v:+.1} EV"),
             Setting::DetailDistance => format!("{v:.0} m"),
-            Setting::GiStrength | Setting::GiSky => format!("×{v:.2}"),
-            Setting::GiSpacing => format!("{v:.1} m"),
-            Setting::GiBackfaces => format!("{:.0} %", v * 100.0),
-            Setting::GiBounces => format!("{v:.0}"),
-            Setting::FpsCap
+            Setting::Volume => format!("{:.0} %", v * 100.0),
+            Setting::WindowMode
+            | Setting::FpsCap
             | Setting::DlssMode
             | Setting::ShadowCascades
             | Setting::Lod
@@ -437,33 +428,20 @@ impl Settings<'_> {
 
     fn description(&self, s: Setting) -> &'static str {
         match s {
+            Setting::WindowMode => "Alt+Enter toggles",
             Setting::Vsync => "Syncs frames to the display. Off for the lowest input lag",
             Setting::FpsCap => "Limits the frame rate, waiting before input is read",
             Setting::Dlss if self.dlss_supported.is_none() => "Needs an NVIDIA RTX GPU",
             Setting::Dlss => "NVIDIA DLSS upscaling, also anti-aliases",
             Setting::DlssMode => "Render resolution: lower is faster",
             Setting::ShadowCascades => {
-                "Sharper shadows further out. Each one draws the scene again"
+                "Sharp sun shadows further out. Each step draws the scene once more"
             }
             Setting::DetailDistance => {
                 "How far past each zone full detail shows before its LOD shell. Lower is faster"
             }
-            Setting::Gi => {
-                "Baked bounced light: dark tunnels, sunlit colours spilling onto surroundings"
-            }
-            Setting::GiStrength => "Brightness of the bounced light",
-            Setting::GiSky => "Brightness of the sky's light in the bake. Rebakes",
-            Setting::GiBackfaces => {
-                "A probe seeing more backfaces than this is treated as inside a wall and takes its neighbours' light. Lower removes more leaks, too low darkens open areas. Rebakes"
-            }
             Setting::GiRays => {
-                "Rays traced per probe. More is smoother and leaks less; bake time scales with it, memory doesn't. Rebakes"
-            }
-            Setting::GiBounces => {
-                "Times light bounces. Each adds a pass (about 17 s at 32 rays); more mostly brightens interiors. Rebakes"
-            }
-            Setting::GiSpacing => {
-                "Distance between light probes. Lower is more detailed but takes longer to bake and more memory (about 550 MB at 5 m). Rebakes"
+                "Rays traced per light probe: smoother bounced light with fewer leaks. Bake time scales with it. Rebakes"
             }
             Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
             Setting::Tilt => "Camera uptilt. Up / down arrows",
@@ -488,6 +466,10 @@ impl Settings<'_> {
             Setting::Unlit => "Shows textures without lighting. U key",
             Setting::ShowFps => "Frame rate, top right",
             Setting::ShowHelp => "Key bindings, bottom left",
+            Setting::Volume => "Drone motor sound",
+            Setting::Dvr => {
+                "Digital FPV goggle look in drone mode: sharpening, colour fringes, grain"
+            }
             Setting::MaxRate | Setting::TopSpeed => "",
         }
     }
@@ -638,13 +620,96 @@ fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                     })
                     .with_children(|content| {
                         display_page(content, &f);
+                        graphics_page(content, &f);
                         drone_page(content, &f);
                         physics_page(content, &f);
                         debug_page(content, &f);
                     });
             });
         });
+    spawn_gi_progress(&mut commands, &f);
     commands.insert_resource(f);
+}
+
+#[derive(Component)]
+struct GiBar;
+
+#[derive(Component)]
+struct GiBarFill;
+
+#[derive(Component)]
+struct GiBarText;
+
+/// Bottom centre while the lighting bakes: a small menu-styled panel with a label and a bar.
+fn spawn_gi_progress(commands: &mut Commands, f: &UiFonts) {
+    commands.spawn((
+        GiBar,
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(24.0),
+            width: percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![(
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8.0),
+                padding: UiRect::axes(px(16.0), px(10.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(8.0)),
+                ..default()
+            },
+            BackgroundColor(PANEL),
+            BorderColor::all(PANEL_BORDER),
+            BoxShadow::new(
+                Color::srgba(0.0, 0.0, 0.0, 0.6),
+                px(0.0),
+                px(4.0),
+                px(0.0),
+                px(16.0),
+            ),
+            children![
+                (GiBarText, text("", &f.regular, 13.0, TEXT)),
+                (
+                    Node {
+                        width: px(SLIDER_W),
+                        height: px(4.0),
+                        border_radius: BorderRadius::all(px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(TRACK),
+                    children![(
+                        GiBarFill,
+                        Node {
+                            width: percent(0.0),
+                            height: percent(100.0),
+                            border_radius: BorderRadius::all(px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(ACCENT),
+                    )],
+                ),
+            ],
+        )],
+    ));
+}
+
+fn gi_progress(
+    progress: Res<crate::gi::GiProgress>,
+    mut bar: Single<&mut Visibility, With<GiBar>>,
+    mut fill: Single<&mut Node, With<GiBarFill>>,
+    mut label: Single<&mut Text, With<GiBarText>>,
+) {
+    let Some(p) = progress.0 else {
+        **bar = Visibility::Hidden;
+        return;
+    };
+    **bar = Visibility::Inherited;
+    fill.width = percent(p * 100.0);
+    label.0 = format!("Baking lighting  {:.0}%", p * 100.0);
 }
 
 fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
@@ -1136,21 +1201,24 @@ fn button_row(
 
 fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
     page(content, f, MenuTab::Display, |p| {
+        dropdown(p, f, Setting::WindowMode, "Window mode");
         toggle(p, f, Setting::Vsync, "V-sync");
         dropdown(p, f, Setting::FpsCap, "Frame rate cap");
-        dropdown(p, f, Setting::ShadowCascades, "Shadow cascades");
-        slider(p, f, Setting::DetailDistance, "Detail distance");
-        heading(p, f, "Global illumination", None);
-        toggle(p, f, Setting::Gi, "Global illumination");
-        slider(p, f, Setting::GiStrength, "GI strength");
-        slider(p, f, Setting::GiSky, "GI sky light");
-        slider(p, f, Setting::GiSpacing, "GI probe spacing");
-        slider(p, f, Setting::GiBackfaces, "GI wall threshold");
-        dropdown(p, f, Setting::GiRays, "GI rays per probe");
-        slider(p, f, Setting::GiBounces, "GI bounces");
         heading(p, f, "DLSS", None);
         toggle(p, f, Setting::Dlss, "DLSS");
         dropdown(p, f, Setting::DlssMode, "DLSS mode");
+        heading(p, f, "Video feed", None);
+        toggle(p, f, Setting::Dvr, "Digital video effect");
+        heading(p, f, "Audio", None);
+        slider(p, f, Setting::Volume, "Volume");
+    });
+}
+
+fn graphics_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
+    page(content, f, MenuTab::Graphics, |p| {
+        dropdown(p, f, Setting::ShadowCascades, "Shadows");
+        dropdown(p, f, Setting::GiRays, "Global illumination");
+        slider(p, f, Setting::DetailDistance, "Detail distance");
     });
 }
 

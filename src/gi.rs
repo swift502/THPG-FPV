@@ -54,9 +54,10 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<GiSettings>()
         .init_resource::<Geometry>()
         .init_resource::<Baker>()
+        .init_resource::<GiProgress>()
         .insert_resource(shared.clone())
         .add_observer(gather_geometry)
-        .add_systems(Update, schedule);
+        .add_systems(Update, (schedule, progress).chain());
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app
             .insert_resource(shared)
@@ -91,10 +92,30 @@ impl Default for GiSettings {
             sky: 1.0,
             spacing: 5.5,
             backfaces: 0.3,
-            rays: 32,
+            rays: 128,
             bounces: 2,
         }
     }
+}
+
+/// How far the full bake is, 0..1, across all its passes; `None` when not baking.
+#[derive(Resource, Default, PartialEq)]
+pub struct GiProgress(pub Option<f32>);
+
+fn progress(baker: Res<Baker>, settings: Res<GiSettings>, mut progress: ResMut<GiProgress>) {
+    let value = (settings.enabled && baker.started.is_some()).then(|| {
+        if !baker.quick_done || baker.baked.is_empty() {
+            return 0.0;
+        }
+        let done = baker
+            .baked
+            .iter()
+            .filter(|&&g| g == baker.generation)
+            .count();
+        let pass = (baker.pass.max(1) - 1) as f32 + done as f32 / baker.baked.len() as f32;
+        (pass / (settings.bounces + 1) as f32).min(1.0)
+    });
+    progress.set_if_neq(GiProgress(value));
 }
 
 /// Probes per brick side: the unit of baking and uploading.

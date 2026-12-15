@@ -1,0 +1,209 @@
+# THPG Drone: agent guide
+
+FPV drone simulator over the open world of Tony Hawk's Proving Ground (PS3), built with Bevy 0.20.1 and avian3d.
+The map is converted from the user's own copy of the game by a Python converter. No game data is committed.
+`README.md` is the user's own, human-facing file: don't edit it unless asked.
+
+## Ground rules
+
+- **Don't commit or push** unless the user asks. Don't leave processes running when you're done.
+- **Line endings are LF** everywhere (`.gitattributes`). Write files as UTF-8 without BOM and `\n` only. Windows PowerShell's `Set-Content -Encoding utf8` adds a BOM; editing through Python (`open(p, 'w', encoding='utf-8', newline='\n')`) is the safe route.
+- **The user tests visuals and feel** by running the app (Run button / `scripts\run.ps1`). Validate your changes with `cargo check`, and with a `--screenshot` run where an image proves something; then hand over for testing.
+- **Never set `CARGO_TARGET_DIR`** to a fresh folder: that rebuilds all of Bevy (6+ minutes). If `target\release\thpg_drone.exe` is locked because the app is running, ask the user to close it.
+- **The drone rates are the user's own** (RC rate 1.1, super rate 0.8, expo 0). Tune the flight model, not the rates.
+- **Keep the flight model simple.** It is deliberately minimal (see Drone); add physics only when the user asks.
+- Comments and docs are terse and factual. Module docs (`//!`) explain each file; keep them current when behaviour changes.
+
+## Commands
+
+All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo and the DLSS SDK variables; dot-source it first.
+
+```powershell
+. .\scripts\cargo.ps1; cargo fmt; cargo check --release           # validate Rust changes (release: shares the build cache)
+.\scripts\build.ps1                                                # cargo build --release
+.\scripts\run.ps1                                                  # build if needed and run
+.\scripts\run.ps1 --screenshot shot.png                            # save a screenshot once the map has settled, then exit
+python converter\convert.py                                        # full map conversion into assets\ (~3 minutes)
+```
+
+- Use `--release` for check, build and run alike; dev builds don't share the release cache.
+- **Convert all zones, always.** `--zones` (or `convert.ps1 -Zones`) rewrites `assets\world.json` with only the given zones, which drops the rest of the map from the app. The game path is remembered in `.game-path` (set once with `--game`).
+- A screenshot run takes about 4 s and is killed after 10 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
+- **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
+- **DLSS** builds need `VULKAN_SDK`, `LIBCLANG_PATH` (LLVM `bin`) and `DLSS_SDK` (NVIDIA DLSS SDK v310.9.1); the build copies the DLSS DLLs next to the executable. Without an RTX GPU the app renders at full resolution.
+
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target) |
+| `THPG_EV=1.5` | start exposure compensation (default -1) |
+| `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
+| `THPG_UNLIT=1` | start in the unlit view |
+| `THPG_REPORT=1` | start in report mode |
+| `THPG_RC="0,1,2,3"` | joystick channels for roll, pitch, throttle, yaw (from 0; a leading `-` inverts). Default AETR |
+| `THPG_FPS_LOG=<seconds>` | log the frame rate every second, quit after that long |
+| `THPG_PROFILE=1` | log Bevy's render pass timings |
+| `THPG_NO_GI=1`, `THPG_DLSS=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>`, `THPG_DETAIL=<m>` | benchmarking overrides |
+
+## Layout
+
+```
+src/                  Bevy app
+  main.rs             app setup, plugin list
+  world.rs            loads assets/world.json, spawns zones, LOD switching, unlit view (U), LOD mode (L)
+  layers.rs/.wesl     the game's layered materials (extension of StandardMaterial, bindless)
+  sky.rs              atmosphere, sun (arrow keys in free camera), cascaded shadows
+  camera.rs           free camera, auto exposure, tonemapping, bloom, display settings (v-sync, frame cap, DLSS, Alt+Enter)
+  gi.rs               baked GI: CPU ray-traced irradiance volume, progress in GiProgress
+  drone.rs            drone mode: input, flight model, world colliders, respawn
+  dvr.rs/.wesl        digital FPV video post effect, with the OSD crosshair baked into the shader
+  audio.rs            motor sound (throttle-crossfaded loops, pitched per sample)
+  hud.rs              controls help, FPS, UI crosshair (drone mode with the video effect off)
+  menu.rs             Esc pause menu (tabs General, Graphics, Drone Setup, Drone Physics, Debug) and the GI progress bar
+  report.rs           report mode (F): surface inspection and bug reports
+  tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
+  screenshot.rs       --screenshot
+data/                 committed, hand-authored data, loaded as data://: audio/, crosshair.png, no_collision.json, tunnel.json
+converter/            Python converter (standard library only)
+  convert.py          entry point
+  thpg/pak.py         PAK archives, QB checksums
+  thpg/qb.py          QB reader (node arrays)
+  thpg/textures.py    .tex / .tvx, DXT decoding, PNG writing
+  thpg/scene.py       .scn materials and scene objects, .scv meshes
+  thpg/havok.py       static Havok collision (.hkc) -> <zone>.col (written, not used by the app yet)
+  thpg/gltf.py        .glb writer
+  thpg/export.py      zone -> glTF export, material rules, which objects exist
+  thpg/shader_recipes.py  generated by tools/shader_recipes.py: layered material recipes per shader
+tools/                shader recipe extraction from the game's material library and RPCS3 shader logs
+patches/              vendored crates, see Patched crates
+scripts/              convert / build / run (also the Copilot app's Run, Build and Convert map buttons, .github/github-app.yml)
+assets/               converter output (generated, ignored)
+reports/              report mode output (ignored)
+```
+
+Settings live in resources and are not persisted between runs; defaults are in each resource's `Default`.
+
+## Runtime
+
+### Controls
+
+| Key | Action |
+| --- | --- |
+| Space | switch drone / free camera (the app starts in drone mode) |
+| R | respawn the drone at its launch point |
+| Arrow keys | free camera: move the sun. Drone: left / right camera FOV, up / down camera uptilt |
+| W A S D, Q / E, Shift | free camera: fly, down / up, faster |
+| Right mouse (hold) or M | free camera: look around |
+| + / - (or numpad) | exposure compensation, 0.5 EV steps |
+| L | LOD mode: auto / full detail / LOD shells |
+| U | unlit view, for checking textures |
+| F | report mode (see Reports) |
+| Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
+| Alt+Enter | borderless fullscreen |
+
+### Drone
+
+ACRO mode, flown with an RC transmitter in USB joystick mode (Mode 2). The flight model (`drone.rs` module doc) is an ideal rate controller: sticks command body rates through Betaflight's rate curve, throttle pushes along the body up axis, gravity and quadratic drag do the rest, with first-order motor and rate response lag. Its parameters are in the Drone Physics tab (`FlightModel`).
+
+- The drone is a small kinematic sphere (radius 5 cm) moved with swept shape casts (`MoveAndSlide`), so it can't tunnel through walls.
+- World colliders are trimeshes built per zone from the render meshes, minus materials listed in `data/no_collision.json` (foliage, grass). Toggle a material with 3 in report mode; colliders rebuild on change.
+- Analog button channels read 0 until their first event, which would mean full stick; `channel()` treats them as missing until they move, and `fly` uses rest values (centred sticks, zero throttle) for missing channels.
+- Camera defaults: FOV 120?, uptilt 60? (`DroneCam`).
+
+### Rendering
+
+- **GI** (`gi.rs`): probes in world-space bricks, ray traced on the CPU (rayon) against the world's triangles, fed to one `IrradianceVolume`. A quick low-detail pass, then full-detail bricks nearest the camera first, `bounces + 1` passes. A sun change marks bricks stale; they keep their old light until rebaked. The menu shows a progress bar while it runs.
+- **Video effect** (`dvr.wesl`): a fullscreen post process after tonemapping and before the UI, so anything that must look like part of the video feed (the OSD crosshair) is drawn inside the shader. Toggled in the General tab. In WGSL, index arrays dynamically only as `var<private>`, not `const`.
+- **Layered materials:** see Conversion. Their textures (`*_l.png`, `*_ln.png`) are loaded linear by `layers.rs`. They must never be glTF textures: Bevy's glTF loader loads every glTF texture as sRGB (normal maps aside), and a path loaded twice keeps whichever settings came first.
+
+### Patched crates
+
+`Cargo.toml` `[patch.crates-io]` vendors two crates; changes are marked "THPG patch". Drop them when Bevy moves on.
+- `patches/wgpu-core` (30.0.2): dedupes bind group merge / init per pass in `src/command/pass.rs`. Worth ~20% FPS; without it the render thread is the bottleneck.
+- `patches/bevy_pbr` (0.20.1): irradiance volumes also occlude environment-map reflections (`src/render/pbr_functions.wesl`).
+
+## Reports
+
+The user flags problems in the app: F, then 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png`. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
+
+When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
+
+**Finding objects:** zones overlap spatially, so the object at a reported spot may belong to a neighbouring zone (the Monuments subway entrance also holds Washington Park bridge objects). Search scene objects and node arrays across the zones around the point. To inspect a zone in Python: `SceneExport(files, vram, global_textures(data_dir), tmp_dir)` from `converter/thpg/export.py` gives the materials (`.materials`: slots, roles, constants) and textures; `S.objects(e.scn)` and `S.decode_mesh` give the meshes. A contact sheet of a material's slot textures is the quickest way to see what a shader does.
+
+## Conversion
+
+Per zone the converter writes `assets\<zone>\<zone>.glb` (objects that exist at level start), `<zone>_LOD.glb` (the distant LOD shell), `<zone>.col` (Havok collision) and `textures\*.png`, and lists them in `assets\world.json` with the zone's spawn point, centre and radius. Every world segment (zone with a `_LOD` pack, 13) is converted, plus `Z_MUSEUM_INT`; the app starts in Lansdowne.
+
+### Which objects exist
+
+Scene objects without the created flag (`+8 & 0x40000`) are either props placed by nodes (`mastername`, see Placed props) or objects created later. Nearly all of the latter have a `CreatedFromVariable` (a script / progress variable): unlockable boats, trees, banners, event sets.
+- They're exported when on in the default world: global script `4c763c30` (`PAK/QB.PAB.PS3`, LZSS-compressed like all script bodies) sets every such variable to its initial 0 or 1, which picks the default state of modifiable props (straight banner, upright billboard).
+- Areas count as unlocked: the `area_unlock_*` structs list each area's unlocked-state variables (on) and locked-state ones (off).
+- Variables referenced by a mission's scripts or nodes (`MISSIONS/*.PAK.PS3`) are mission sets (competition stages) and are left out unless on at start.
+- `resolve_alternates` keeps, per group of alternate states (same bounds, different variable), the variable with the most nodes, and drops gated objects that duplicate one created at start.
+- Bare trigger volumes (invisible walls closing locked areas, zone loaders) are left out.
+
+Removed so the drone can fly freely (all in `export.py`; filtered before export, not hidden in the app):
+- **Breakables** (`breakables()`): objects a zone script destroys with `Kill name = X`, directly or via a shared break script that kills `<name>`. About 280 objects: boarded-up holes, hatches, glass. `UNBROKEN` keeps specific ones per zone (large windows the user wants solid).
+- `REMOVED`: objects per zone no rule catches, mostly from the user's object reports. Add report object checksums here.
+- `AMBIENT_NAMES` (cash pickups, seagull flocks), `TRAINS` (moving trains and trams), `CHALK_TEXTURES` (chalk goal markers).
+
+### Geometry and materials
+
+- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app gives each mesh a Bevy `VisibilityRange`: full detail within `radius` (horizontal half-diagonal) + 150 m of the centre, then a 40 m dithered crossfade to the LOD shell.
+- **Occluders:** the converter also lists each zone's `Occluder` nodes in `world.json` (`occluders`: quads the level designers placed inside buildings, 4 corners each, bottom two first). The app doesn't use them.
+- **Zones that are part of a segment** (`PART_OF` in `export.py`) have no LOD of their own. They are written around their segment's centre and listed with `lod_parent`, so they fade out with the segment's full detail. `Z_MUSEUM_INT` holds the Air and Space Museum's glazed wings and interior. `Z_MUSEUMS` only has the stone blocks between them, so without it the building has open holes.
+
+- **Geometry** is world-space metres with Y up, the same as glTF (offset by the zone root). There is one node per scene object (named by its node checksum) and one primitive per mesh, with vertex colours in `COLOR_0` (byte / 255). The game's shaders multiply the diffuse by them; most are 0xFF, the rest paint shading and colour into surfaces.
+- **Culling:** materials are one-sided unless flagged two-sided (`+0xCC & 0x8`: foliage, cables, light cards). The layered material culls back faces in the main pass only; its shadow pass draws both faces, so one-sided shells (roofless buildings) still cast shadows. Plain materials stay two-sided, since `StandardMaterial` culls both passes alike.
+- **Textures** come from the zone `.tex` / `.tvx` and the shared packs `DATA\PAK\GLOBAL_ENV_TEX(_VRAM).PAK.PS3` and `GLOBAL_AD_TEX(_VRAM).PAK.PS3` (billboard and poster ads). Many zone materials use the shared packs and render untextured without them.
+- **Material slot roles:**
+  - W: world map, the zone's baked lighting atlas, 1024 px or larger. It reads the last UV sets and is exported as the occlusion texture on `TEXCOORD_1`. The app drops it again.
+  - N: normal map (usage 1, DXT5nm, z rebuilt on export).
+  - E: environment map (usage 4, unused).
+  - L: layer. The diffuse comes first, then detail, blend and mask layers.
+- **Blend modes** (`+0xD8`):
+  - 0: opaque. Flag `+0xCC & 0x40`; vertex alpha blends between layers here, so it is not transparency.
+  - 1: additive. Exported as alpha blend with alpha = brightness.
+  - 3: alpha blend.
+  - A non-zero alpha-test reference (top byte of `+0xE8`) becomes glTF MASK.
+- **Turned normals:** some objects (billboards, ad panels, posters, lamp posts, news boxes, a few trees; about 80 map-wide) store every vertex normal turned a quarter about the vertical, so a billboard lies dark in full sun. Per object, the converter scores how well the stored normals agree with the faces, as stored and turned 90° either way, and applies the turn when only it fits (`normal_turn`).
+- **Sideways normals:** some meshes (billboards, ad panels, gates; about 160 map-wide) store vertex normals lying in their faces' plane, which darkens a panel while the wall around it is in the sun. When most of a mesh's triangles have such normals, the converter rebuilds them from the faces; normals pointing straight up (foliage-style) are kept.
+- **Texture addressing:** `+0xEA` holds one byte per texture slot (up to the slot count, zero after): bit 0 clamps U, bit 1 clamps V, bit 2 is probably W; 0 wraps. Decals (USA on the museum plane) clamp; road paint and crosswalks wrap, sometimes on one axis only. Plain materials get matching glTF samplers; the layered shader clamps half a texel inside the edge, since its samplers repeat. Neither the GCM texture header nor `MATERIALLIBRARY.BIN.PS3`'s per-shader sampler states carry this (the library's states clamp only a few units, unrelated to the decals).
+- **Cut-out masks:** many alpha-test and alpha-blend shaders take alpha from a separate greyscale layer, not from the diffuse.
+  - The mask is the last layer before the world-map and env slots. Materials without a world map keep the slot filled, usually with a 32×32 white texture, so the per-shader world-slot count comes from the zone's other materials.
+  - This was verified across all zones. Examples: `97aca7e4` LL+W → slot 1, `10ad1a74` LLL+W → slot 2, `e06b5bf4` LNLL+W → slot 3.
+  - The mask is baked into the diffuse alpha (nearest sample, same UVs).
+- **Placed props** (benches, lamp posts, trees, bushes, planters): hidden "master" objects modelled around their own origin, placed by `levelgeometry` nodes with a `mastername`, `pos`, `angles` (yaw Y, pitch X, roll Z) and `scale`. Every placement created at start (or by a variable, see Which objects exist) becomes a glTF node sharing the master's mesh (`instances` in the stats). `levelobject` nodes (such as the harbour fountain globe) work the same way: their scene object of the same name is modelled around its own origin, even when flagged created, and is placed by the node.
+- **Material constants** (`+0x100` up to the texture keys, f32×4): in most shaders `+0x110` is an RGBA tint and `+0x120` holds per-layer UV scales, the diffuse's first. The converter applies the tint as the base colour factor and scales UV0 by the diffuse scale, but only for shaders whose materials show that pattern (tints all within 0-1, some scales above 1).
+- **Diffuse slot:** the slot the material library names `Pass0Diffuse` (the shader's sampler order, `SAMPLERS` in `shader_recipes.py`), even a flat placeholder (the surface is then a flat tint, e.g. metal, cloth; with an environment map it's exported glossy, as glass or polished metal; not a terrain shader's `WetCube`, which reflects only where its `WetMask` paints wet patches). Shaders the library doesn't describe use the first layer slot, or the first real layer after normal maps. Meshes with one UV set per slot read the diffuse's own set.
+- **Layered materials** (`shader_recipes.py`): most terrain and many other shaders compose their diffuse from a base texture and up to three layers, each lerped over it by `layer alpha × tint alpha × mask × vertex alpha`, then multiplied by the vertex colour. Every layer and mask has its own UV set, scale and tint from the material constants (base tint `+0x110`, base scales `+0x120`, layer *i* tint `+0x140 + 0x20·i`, then its scales: x colour, y mask). Leaf overlays cut out by `leaf alpha × a mask on another UV set`, which is what makes leaves lie in patches. The converter writes the recipe into the glTF material extras (`thpg_layers`, textures as linear `*_l.png` and `*_ln.png` files the glTF doesn't list: Bevy's glTF loader loads every glTF texture, as sRGB unless a material uses it as a normal map, and a path loaded twice keeps whichever settings came first) and the mesh's raw UV sets 0-3 (UV sets 2 and 3 in `TANGENT`); the normal map (`Pass0Normal`) goes along on its own fetch's UV set and tiling, decoded like the layers (often `m_psPass0Tiling.y` or `m_psNormalTiling`, not the diffuse's), with a tangent frame from screen-space derivatives (`TANGENT` carries UV sets; the game's maps are +x along +u, +y along +v, which its stored vertex tangents confirm); the app draws them with `src/layers.wesl`, an extension of the standard PBR material. It is bindless, like the standard material, so the many layered materials still batch; a recipe only blends where it can fade (alpha below 1, vertex alpha, a decal's soft mask), else it is a cut-out, and blended draws can't batch.
+  - Recipes are checked per material, falling back to the plain export when they don't fit: the base must be the material's diffuse slot (not a normal map) and, for opaque materials, not far blurrier on its UV set than on UV 0; layer slots the material fills with something else are dropped, and so are colour layers on world-map-coarse UV sets (over `WORLD_UV_METRES`), which would paint one flat colour. A flat placeholder base (a tint) stays layered when detail layers or a blended decal's mask shape it (painted quarter pipes, blob shadows); otherwise, and with an environment map (glass, metal), the plain export draws it.
+  - The table is generated by `tools/shader_recipes.py` from the game's own fragment programs. The game's material library (`DATA/FXFILES/MATERIALLIBRARY.BIN.PS3`, parsed by `tools/material_library.py`) holds every shader's fragment program with named uniforms and their material addresses. RPCS3 logs the programs it runs as GLSL with "Log shader programs" (config.yml, Video) and caches the raw RSX ucode; with the constants zeroed, the library program finds its logged GLSL; texture units map to material slots by the program's sampler declaration order, and colour chains read through a specular sampler are redirected to the diffuse texture whose alpha masks them, (preferring colour-writing compiles, `_MRT_BUFFERS_COUNT` > 0, and the one whose destination registers follow the ucode). `tools/fpsym.py` evaluates the GLSL symbolically into the recipe, and each constant it reads becomes the material address the library names for it. Shaders without a recipe keep the plain export.
+  - The colour output is RPCS3's `#define col0` register (`h0` or `r0`; programs writing `r0` use `h0` as a temporary). Environment cube maps are bound to the last texture unit wherever their slot is in the material, so units from the env slot on map to the next slot. Glazing shaders sum per-layer alphas; the base's own term (texture × tint × vertex alpha) is its alpha. Lit layer chains may lerp the base with its environment reflection under the specular term; that reflection counts as a layer without mesh UVs. A base outside any lerp takes its tint from the constants it is multiplied by. The plain export reads the same base tint and UV scale as the recipe.
+- **Water:** shaders with only normal maps and an environment map. Exported as a dark glossy blend with the game's normal map, tiled every 4 m; the app scrolls it.
+- **Skipped meshes** (counted as `unsupported` in the stats):
+  - **Blended decals without a usable alpha:** alpha-blended layers whose alpha comes from neither the texture, a mask nor vertex alpha would draw as solid squares.
+  - **Puddle overlays** (`SKIPPED_SHADERS`, shader `7b278ef6`): only normal, environment and reflection maps; they drew as opaque patches of sky.
+  - **Light effects:** all additive materials (light shafts, cones, flares, glows), in every zone. glTF has no additive blending, so they showed as solid blobs. Also `SKIPPED_TEXTURES`: the soft glow cards, wherever they're used.
+  - **Shader `e06b5bf4` cut-outs** (`TWO_UV_MASK_SHADERS`) when no layer recipe covers them: the leaf overlays' mask is on its own UV set, which a plain glTF material can't express. With the recipe table they're drawn as layered materials.
+
+## Format notes
+
+- **Node arrays:** unnamed struct items are flags (`CreatedAtStart`, `TrickObject`, ...). The QB reader keeps them as a set under `qb.FLAGS`; a node can have several.
+- **Recipe alpha mismatch:** when a recipe's alpha mask slot holds an environment or normal map in a material (e.g. lamp bases, 79c365f2 on 8fdebe0d), that program variant writes something else to alpha. The base texture's alpha is used as the cut-out instead.
+- **Vertex colour** bytes are 0-255 with 0xFF = 1.0 (not 0x80). The game multiplies by them, and by tints, in gamma space; the converter exports both linear so the result matches.
+- **RSX fragment ucode** (RPCS3's `shaders_cache\raw\*.fp`): 16-byte instructions, each word halfword-swapped. Opcode `(w0 >> 24) & 0x3F`, texture unit `(w0 >> 17) & 0xF`, last instruction `w0 & 1`. Texture fetches: 0x17 TEX, 0x18 TXP, 0x19 TXD, 0x2E TXL, 0x30 TXB. An operand of type 2 (`w & 3`) reads an inline constant: the next 16 bytes, four floats in the same halfword-swapped layout. Units 12-15 are the engine's noise and shadow maps.
+- **RPCS3 GLSL logs** use `tcN` for texture coordinate registers (UV set `2N` in `.xy`, `2N+1` in `.zw`) and `tc7` / `diff_color` for the vertex colour. The logged vertex programs pass the inputs straight through: `tcN.xy` is `In.UV2N`, `.zw` is `In.UV2N+1`. Meshes store only the `In.UVk` their vertex program reads, packed (`UV_INPUTS`, from the library's vertex program parameters); the converter unpacks them, so recipes index inputs, not stored sets.
+
+## Known issues and ideas
+
+- **Shaders without recipes:** 5 of 86, drawn with the plain export (`convert.py --pink-unmatched` draws them solid pink to find them): `00000000` (not in the material library), `35a9b5d3` and `42ae8545` (program never logged), `8d27dfba` and `fa20ef2c` (several logged programs fit and decode differently).
+- **Rejected recipes:** roads (`739ee1f9`, `a45c7090`, `a699384e`) decode with a cloud-noise detail texture as the base, so the guards reject them and road markings are missing. The diffuse there is probably a product (`diffuse × detail`), which `fpsym.describe_colour` doesn't accept yet (it wants one texture per colour). Supporting multiplied detail layers in the recipe and in `layers.wesl` would fix these and likely other surfaces.
+- **Vertex programs** aren't decoded beyond their UV inputs. Overlay shaders whose base UV set is far coarser than the texture (leaves) fall back to UV 0.
+- **Mipmaps:** the converter writes only the base level, and Bevy doesn't generate mipmaps, so distant tiled surfaces shimmer and sample slowly. The `.tvx` data likely holds the game's mip levels.
+- **Glass and reflections:** only the sky reflects (atmosphere environment map, occluded by the GI volume). Screen-space reflections or a reflection probe would help glass, water and polished floors.
+- **Cut-out layered materials** cast no shadows, since the shadow pass draws the base material without the cut-out. A prepass shader for `layers.wesl` would fix it.
+- **Additive light shafts** are skipped. They need an additive material.
+- **Scrolling textures** (waterfall sheets, fountain water, the fountain globe, river foam) are exported static: the game scrolls or rotates them.

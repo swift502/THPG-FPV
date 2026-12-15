@@ -2,6 +2,7 @@
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    image::{ImageLoaderSettings, ImageSampler},
     prelude::*,
 };
 
@@ -21,7 +22,7 @@ pub fn plugin(app: &mut App) {
                 update,
                 fps,
                 visibility.run_if(resource_changed::<HudSettings>),
-                crosshair_visibility.run_if(state_changed::<CamMode>),
+                crosshair_visibility,
             ),
         );
 }
@@ -36,7 +37,7 @@ pub struct HudSettings {
 impl Default for HudSettings {
     fn default() -> Self {
         Self {
-            fps: true,
+            fps: false,
             help: false,
         }
     }
@@ -64,7 +65,7 @@ struct HelpText;
 #[derive(Component)]
 struct FpsText;
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
         HelpText,
         Text::default(),
@@ -85,7 +86,7 @@ fn setup(mut commands: Commands) {
             ..default()
         },
     ));
-    spawn_crosshair(&mut commands);
+    spawn_crosshair(&mut commands, &assets);
 }
 
 /// Smoothed FPS and frame time, and how many world segments show full detail or LOD, top right. `THPG_FPS_LOG=<seconds>` also logs it
@@ -160,7 +161,7 @@ fn update(
             };
             format!(
                 "{common}\n\
-                 DRONE (acro) [Space: free camera]   FOV {:.0}° [left/right]   Camera tilt {:.0}° [up/down]\n\
+                 DRONE (acro) [Space: free camera]   Respawn: R   FOV {:.0}° [left/right]   Camera tilt {:.0}° [up/down]\n\
                  {:.0} km/h   {sticks}",
                 cam.fov,
                 cam.tilt,
@@ -173,63 +174,44 @@ fn update(
 #[derive(Component)]
 struct Crosshair;
 
-/// Four ticks around a dot, white with a dark rim so it reads on any background.
-fn spawn_crosshair(commands: &mut Commands) {
-    const GAP: f32 = 5.0;
-    const LEN: f32 = 11.0;
-    const W: f32 = 4.0;
-    let piece = |left: f32, top: f32, width: f32, height: f32| {
-        (
+/// The goggles' OSD crosshair (`data/crosshair.png`, one pixel per OSD cell), drawn pixelated at
+/// the reference's size: a cell is about 4.1 px at 1440p, scaled with the window height.
+fn spawn_crosshair(commands: &mut Commands, assets: &AssetServer) {
+    const CELL: f32 = 4.1 / 1440.0 * 100.0;
+    let image = assets
+        .load_builder()
+        .with_settings(|s: &mut ImageLoaderSettings| s.sampler = ImageSampler::nearest())
+        .load("data://crosshair.png");
+    commands.spawn((
+        Crosshair,
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100.0),
+            height: percent(100.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        children![(
+            ImageNode::new(image),
             Node {
-                position_type: PositionType::Absolute,
-                left: px(left),
-                top: px(top),
-                width: px(width),
-                height: px(height),
-                border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(W / 2.0)),
+                width: vh(20.0 * CELL),
+                height: vh(14.0 * CELL),
                 ..default()
             },
-            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.9)),
-            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.5)),
-        )
-    };
-    commands
-        .spawn((
-            Crosshair,
-            Visibility::Hidden,
-            Pickable::IGNORE,
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100.0),
-                height: percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-        ))
-        .with_children(|ui| {
-            ui.spawn(Node {
-                width: px(0.0),
-                height: px(0.0),
-                ..default()
-            })
-            .with_children(|c| {
-                let h = -W / 2.0;
-                c.spawn(piece(h, h, W, W));
-                c.spawn(piece(GAP, h, LEN, W));
-                c.spawn(piece(-GAP - LEN, h, LEN, W));
-                c.spawn(piece(h, GAP, W, LEN));
-                c.spawn(piece(h, -GAP - LEN, W, LEN));
-            });
-        });
+        )],
+    ));
 }
 
+/// Only without the video effect, which draws the crosshair itself (`dvr.wesl`).
 fn crosshair_visibility(
     mode: Res<State<CamMode>>,
+    dvr: Res<crate::dvr::DvrSettings>,
     mut crosshair: Single<&mut Visibility, With<Crosshair>>,
 ) {
-    **crosshair = if *mode.get() == CamMode::Drone {
+    **crosshair = if *mode.get() == CamMode::Drone && !dvr.enabled {
         Visibility::Inherited
     } else {
         Visibility::Hidden

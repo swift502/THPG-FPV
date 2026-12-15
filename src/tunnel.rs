@@ -1,6 +1,6 @@
 //! The game streams zones by script; we keep them all loaded, so Harbor and the
 //! neighbouring bridges poke into the Washington Park bridge tunnel. Inside the
-//! tunnel (the boxes in `assets/tunnel.json`) they're hidden.
+//! tunnel (the boxes in `data/tunnel.json`) they're hidden.
 //!
 //! In report mode, B starts a box at the camera, which then grows to wherever the camera flies;
 //! B again saves it. Backspace cancels the box being drawn, or removes the last
@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 
-use crate::world::{ASSETS_DIR, ZoneMesh, ZoneName};
+use crate::world::{DATA_DIR, ZoneMesh, ZoneName};
 
 const HIDDEN_ZONES: [&str; 3] = ["Z_HARBOR", "Z_PB_BRIDGE", "Z_BW_BRIDGE"];
 
@@ -36,7 +36,7 @@ struct Boxes(Vec<[Vec3; 2]>);
 struct Start(Option<[Vec3; 2]>);
 
 fn path() -> std::path::PathBuf {
-    std::path::Path::new(ASSETS_DIR).join("tunnel.json")
+    std::path::Path::new(DATA_DIR).join("tunnel.json")
 }
 
 fn load() -> Boxes {
@@ -44,7 +44,12 @@ fn load() -> Boxes {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    Boxes(boxes.into_iter().map(|[a, b]| [a.into(), b.into()]).collect())
+    Boxes(
+        boxes
+            .into_iter()
+            .map(|[a, b]| [a.into(), b.into()])
+            .collect(),
+    )
 }
 
 fn save(boxes: &Boxes) {
@@ -96,11 +101,7 @@ fn edit(
     }
 }
 
-fn draw(
-    mut gizmos: Gizmos,
-    start: Res<Start>,
-    boxes: Res<Boxes>,
-) {
+fn draw(mut gizmos: Gizmos, start: Res<Start>, boxes: Res<Boxes>) {
     let cuboid = |a: Vec3, b: Vec3| {
         Transform::from_translation((a + b) / 2.0).with_scale((b - a).max(Vec3::splat(0.01)))
     };
@@ -132,9 +133,13 @@ fn hide_zones(
         if HIDDEN_ZONES.contains(&name.0.as_str()) && vis.set_if_neq(visibility) {
             // hidden zones don't collide either
             if inside {
-                commands.entity(entity).insert(avian3d::prelude::ColliderDisabled);
+                commands
+                    .entity(entity)
+                    .insert(avian3d::prelude::ColliderDisabled);
             } else {
-                commands.entity(entity).remove::<avian3d::prelude::ColliderDisabled>();
+                commands
+                    .entity(entity)
+                    .remove::<avian3d::prelude::ColliderDisabled>();
             }
         }
     }

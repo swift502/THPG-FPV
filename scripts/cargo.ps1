@@ -1,6 +1,6 @@
 # Shared by build.ps1 / run.ps1: cargo from PATH, else the default rustup location.
 
-# SDK paths for the DLSS build (see README). Read from the registry when this
+# SDK paths for the DLSS build (see AGENTS.md). Read from the registry when this
 # shell started before they were set.
 foreach ($name in 'VULKAN_SDK', 'DLSS_SDK', 'LIBCLANG_PATH') {
     if (-not [Environment]::GetEnvironmentVariable($name)) {

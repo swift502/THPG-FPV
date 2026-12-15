@@ -19,7 +19,7 @@ use bevy::{
         camera::{MipBias, TemporalJitter},
         view::ColorGrading,
     },
-    window::{PresentMode, PrimaryWindow},
+    window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
 use bevy_framepace::{FramepaceSettings, Limiter};
 
@@ -38,6 +38,7 @@ pub fn plugin(app: &mut App) {
                     apply_exposure.run_if(resource_changed::<ExposureCompensation>),
                 )
                     .chain(),
+                toggle_fullscreen,
                 apply_display.run_if(resource_changed::<DisplaySettings>),
             ),
         );
@@ -61,7 +62,7 @@ impl Default for ExposureCompensation {
 
 const EV_STEP: f32 = 0.5;
 /// Start exposure compensation; the PBR lighting runs a little bright without GI.
-const DEFAULT_EV: f32 = -1.0;
+const DEFAULT_EV: f32 = -1.5;
 
 fn adjust_exposure(keys: Res<ButtonInput<Key>>, mut compensation: ResMut<ExposureCompensation>) {
     let mut delta = 0.0;
@@ -88,6 +89,8 @@ fn apply_exposure(compensation: Res<ExposureCompensation>, mut grading: Single<&
 /// Presentation and upscaling; the pause menu edits them.
 #[derive(Resource, Clone, Copy)]
 pub struct DisplaySettings {
+    /// Borderless fullscreen on the window's monitor (Alt+Enter), else windowed.
+    pub fullscreen: bool,
     pub vsync: bool,
     /// Frame rate limit, 0 for none.
     pub fps_cap: u32,
@@ -108,12 +111,21 @@ impl Default for DisplaySettings {
                 .and_then(|v| v.trim().parse::<u32>().ok())
         };
         Self {
+            fullscreen: false,
             vsync: false,
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             dlss: env("THPG_DLSS").is_some_and(|v| v != 0),
             dlss_mode: DlssPerfQualityMode::Performance,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
         }
+    }
+}
+
+/// Alt+Enter, also while the menu is open.
+fn toggle_fullscreen(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<DisplaySettings>) {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if alt && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+        settings.fullscreen = !settings.fullscreen;
     }
 }
 
@@ -132,6 +144,14 @@ fn apply_display(
     };
     if window.present_mode != present_mode {
         window.present_mode = present_mode;
+    }
+    let mode = if settings.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if window.mode != mode {
+        window.mode = mode;
     }
     framepace.limiter = match settings.fps_cap {
         0 => Limiter::Off,

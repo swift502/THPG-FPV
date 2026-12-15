@@ -1,8 +1,10 @@
 //! Drone demo over Tony Hawk's Proving Ground's open world, rendered with stock
 //! Bevy PBR. The map comes from `assets/`, written by `converter/convert.py`.
 
+mod audio;
 mod camera;
 mod drone;
+mod dvr;
 mod gi;
 mod hud;
 mod layers;
@@ -34,6 +36,10 @@ fn main() {
     app.insert_resource(DlssProjectId(bevy::asset::uuid::uuid!(
         "dfd95e1e-ba03-4edc-bcde-995a28a8d4ab"
     )));
+    app.register_asset_source(
+        "data",
+        bevy::asset::io::AssetSourceBuilder::platform_default(world::DATA_DIR, None),
+    );
     app.add_plugins((
         DefaultPlugins
             .set(AssetPlugin {
@@ -73,6 +79,8 @@ fn main() {
         report::plugin,
         menu::plugin,
         tunnel::plugin,
+        audio::plugin,
+        dvr::plugin,
     ));
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((

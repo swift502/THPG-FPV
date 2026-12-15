@@ -366,7 +366,11 @@ fn probe(
             if t.lod { "(LOD)" } else { "" },
             t.object,
             t.material,
-            if no_collision.0.contains(&t.material) { " (no collision)" } else { "" },
+            if no_collision.0.contains(&t.material) {
+                " (no collision)"
+            } else {
+                ""
+            },
             t.index + 1,
             t.hits,
             t.point.x,
