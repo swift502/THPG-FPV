@@ -76,7 +76,9 @@ pub struct GiSettings {
 
 impl Default for GiSettings {
     fn default() -> Self {
-        Self { enabled: true, strength: 1.0, sky: 1.0, spacing: 5.5, backfaces: 0.3 }
+        // `THPG_NO_GI=1` starts with it off, for benchmarking
+        let enabled = std::env::var_os("THPG_NO_GI").is_none();
+        Self { enabled, strength: 1.0, sky: 1.0, spacing: 5.5, backfaces: 0.3 }
     }
 }
 
@@ -347,6 +349,8 @@ struct Scene {
     zenith: Vec3,
     /// A probe seeing more backfaces than this is inside geometry: its neighbours fill it in.
     max_backfaces: f32,
+    /// A probe with a backface closer than this is behind a wall or under a floor.
+    near: f32,
 }
 
 struct Hit {
@@ -405,12 +409,14 @@ impl Scene {
         let rotation = random_rotation(seed);
         let mut faces = [Vec4::ZERO; 6];
         let mut backfaces = 0;
+        let mut behind = false;
         for &d in dirs {
             let d = rotation * d;
             let light = match self.trace(p, d, 300.0) {
                 None => self.sky(d).extend(1.0),
                 Some(hit) => {
                     backfaces += hit.back as u32;
+                    behind |= hit.back && hit.t < self.near;
                     let x = p + d * hit.t + hit.normal * 0.05;
                     let facing = hit.normal.dot(self.to_sun);
                     let sun = if facing > 0.0 && !self.occluded(x, self.to_sun) { self.sun * facing } else { Vec3::ZERO };
@@ -428,7 +434,7 @@ impl Scene {
         }
         let n = dirs.len() as f32;
         let faces = faces.map(|f| (f * 4.0 / n).min(Vec4::new(f32::MAX, f32::MAX, f32::MAX, 1.0)));
-        (faces, backfaces as f32 / n > self.max_backfaces)
+        (faces, behind || backfaces as f32 / n > self.max_backfaces)
     }
 
     fn probes(
@@ -845,6 +851,7 @@ fn schedule(
         horizon: sky * Vec3::new(1.0, 1.0, 1.05),
         zenith: sky * Vec3::new(0.6, 0.8, 1.2),
         max_backfaces: settings.backfaces,
+        near: spacing.max_element(),
     };
     let pool = baker
         .pool

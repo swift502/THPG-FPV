@@ -8,7 +8,7 @@ use bevy::{
 use crate::{
     camera::ExposureCompensation,
     drone::{CamMode, DroneCam, DroneStatus},
-    world::LodMode,
+    world::{DetailDistance, LodMode, WorldManifest, detail_counts},
 };
 
 pub fn plugin(app: &mut App) {
@@ -71,17 +71,20 @@ fn setup(mut commands: Commands) {
     spawn_crosshair(&mut commands);
 }
 
-/// Smoothed FPS and frame time, top right. `THPG_FPS_LOG=<seconds>` also logs it
+/// Smoothed FPS and frame time, and how many world segments show full detail or LOD, top right. `THPG_FPS_LOG=<seconds>` also logs it
 /// every second and quits after that many seconds (for measurements).
 fn fps(
     diagnostics: Res<DiagnosticsStore>,
     time: Res<Time>,
     mut text: Single<&mut Text, With<FpsText>>,
     mut exit: MessageWriter<AppExit>,
+    (manifest, mode, detail): (Res<WorldManifest>, Res<LodMode>, Res<DetailDistance>),
+    camera: Single<&GlobalTransform, With<Camera3d>>,
 ) {
     let Some(fps) = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()) else { return };
     let ms = diagnostics.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME).and_then(|d| d.smoothed()).unwrap_or(0.0);
-    text.0 = format!("{fps:.0} FPS  {ms:.1} ms");
+    let (full, lod) = detail_counts(&manifest, *mode, *detail, camera.translation());
+    text.0 = format!("{fps:.0} FPS  {ms:.1} ms\nzones: {full} full detail, {lod} LOD");
     let t = time.elapsed_secs();
     if let Some(limit) = std::env::var("THPG_FPS_LOG").ok().and_then(|v| v.parse::<f32>().ok())
         && (t - time.delta_secs()).floor() != t.floor()

@@ -84,6 +84,7 @@ pub struct ZoneEntry {
     /// places every mesh's origin at the zone centre, so `VisibilityRange`
     /// distances are measured from there.
     pub radius: f32,
+    pub center: [f32; 3],
     /// The world segment this zone is part of: it shares that segment's
     /// centre and radius, and its LOD shell stands in for this zone too.
     pub lod_parent: Option<String>,
@@ -367,6 +368,27 @@ fn apply_unlit(
     for (_, mat) in blend_layered.iter_mut() {
         mat.base.base.unlit = unlit.0;
     }
+}
+
+/// How many world segments show full detail and how many their LOD shell, from `eye`. A segment crossfading
+/// between the two counts as both.
+pub fn detail_counts(manifest: &WorldManifest, mode: LodMode, detail: DetailDistance, eye: Vec3) -> (usize, usize) {
+    let (mut full, mut lod) = (0, 0);
+    for zone in manifest.zones.values().filter(|z| z.lod_parent.is_none()) {
+        let (f, l) = match mode {
+            LodMode::FullDetail => (true, false),
+            LodMode::Lod => (zone.lod_glb.is_none(), zone.lod_glb.is_some()),
+            LodMode::Auto if zone.lod_glb.is_none() => (true, false),
+            LodMode::Auto => {
+                let switch = zone.radius + detail.0;
+                let d = eye.distance(Vec3::from(zone.center));
+                (d < switch + FADE, d > switch)
+            }
+        };
+        full += f as usize;
+        lod += l as usize;
+    }
+    (full, lod)
 }
 
 fn toggle_lod(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<LodMode>) {

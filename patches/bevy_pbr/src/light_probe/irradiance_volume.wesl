@@ -56,7 +56,14 @@ fn irradiance_volume_light(
 
         // Make sure to clamp to the edges to avoid texture bleed.
         var unit_pos = (query_result.light_from_world * vec4(world_position, 1.0f)).xyz;
-        let stp = clamp((unit_pos + 0.5) * resolution, vec3(0.5f), resolution - vec3(0.5f));
+        // THPG patch: look up half a probe out along N, so surfaces read the probes in front of them
+        // rather than those behind (inside walls, under floors)
+        let probe_n = (query_result.light_from_world * vec4(N, 0.0f)).xyz * resolution;
+        let stp = clamp(
+            (unit_pos + 0.5) * resolution + 0.5 * probe_n / max(length(probe_n), 1e-4),
+            vec3(0.5f),
+            resolution - vec3(0.5f),
+        );
         let uvw = stp / atlas_resolution;
 
         // The bottom half of each cube slice is the negative part, so choose it if applicable on each

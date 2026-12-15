@@ -884,6 +884,13 @@ def node_array(nqb, zone):
     return QB(nqb).globals.get(qbkey(zone + '_nodearray'), []) if nqb else []
 
 
+def occluders(nodes):
+    """The zone's occluder quads, placed by the level designers to hide what is behind buildings: 4 world-space
+    corners each, the two bottom ones, then the two above them."""
+    return [[[round(c, 3) for c in p] for p in n[qbkey('quad')]] for n in nodes
+            if isinstance(n, dict) and n.get(qbkey('class')) == qbkey('Occluder') and len(n.get(qbkey('quad'), ())) == 4]
+
+
 def spawn_point(nodes):
     """Position of the zone's first restart node."""
     for node in nodes:
@@ -906,7 +913,7 @@ def export_zone(data_dir, zone, out_dir, global_tex, missions, state, parent=Non
         raise SystemExit('%s: no scene in %s' % (zone, os.path.join(zones, zone + '.PAK.PS3')))
     vram = pak_files(os.path.join(zones, zone + '_VRAM.PAK.PS3'))
     nodes = node_array(files.get(qbkey('.nqb')), zone)
-    entry = {'spawn': spawn_point(nodes), 'glb': '%s/%s.glb' % (zone, zone)}
+    entry = {'spawn': spawn_point(nodes), 'glb': '%s/%s.glb' % (zone, zone), 'occluders': occluders(nodes)}
     removed = breakables(files, zone) | ambient_objects(zone) | chalk_objects(files[qbkey('.scn')]) | TRAINS
     stats, center, lo, hi = SceneExport(files, vram, global_tex, tex_dir).export(
         os.path.join(out_dir, entry['glb']), include_hidden=False, center=parent and parent['center'],
