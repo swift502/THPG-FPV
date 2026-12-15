@@ -6,7 +6,8 @@ Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground. In developmen
 
 ## Installation
 
-Ask your AI agent to build and run the app.
+1. Legally obtain your own copy of Tony Hawk's Proving Ground for PS3
+2. Ask your AI agent to build and run the app.
 
 Human instructions in development.
 
