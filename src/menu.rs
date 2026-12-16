@@ -41,10 +41,7 @@ pub fn plugin(app: &mut App) {
     app.init_state::<MenuState>()
         .init_resource::<MenuTab>()
         .add_systems(Startup, setup)
-        .add_systems(
-            Update,
-            gi_progress.run_if(resource_changed::<crate::gi::GiProgress>),
-        )
+        .add_systems(Update, gi_progress)
         .add_systems(
             PreUpdate,
             toggle_menu
@@ -189,6 +186,7 @@ enum Setting {
     Unlit,
     ShowFps,
     ShowHelp,
+    ShowBake,
     Volume,
     Dvr,
 }
@@ -293,6 +291,7 @@ impl Settings<'_> {
             Setting::Unlit => self.unlit.0,
             Setting::ShowFps => self.hud.fps,
             Setting::ShowHelp => self.hud.help,
+            Setting::ShowBake => self.hud.bake,
             Setting::Dvr => self.dvr.enabled,
             _ => false,
         }
@@ -305,6 +304,7 @@ impl Settings<'_> {
             Setting::Unlit => put!(self.unlit.0, v),
             Setting::ShowFps => put!(self.hud.fps, v),
             Setting::ShowHelp => put!(self.hud.help, v),
+            Setting::ShowBake => put!(self.hud.bake, v),
             Setting::Dvr => put!(self.dvr.enabled, v),
             _ => {}
         }
@@ -474,6 +474,7 @@ impl Settings<'_> {
             Setting::Unlit => "Shows textures without lighting. U key",
             Setting::ShowFps => "Frame rate, top right",
             Setting::ShowHelp => "Key bindings, bottom left",
+            Setting::ShowBake => "Lighting bake progress, bottom centre",
             Setting::Volume => "Drone motor sound",
             Setting::Dvr => {
                 "Digital FPV goggle look in drone mode: sharpening, colour fringes, grain"
@@ -707,11 +708,15 @@ fn spawn_gi_progress(commands: &mut Commands, f: &UiFonts) {
 
 fn gi_progress(
     progress: Res<crate::gi::GiProgress>,
+    hud: Res<HudSettings>,
     mut bar: Single<&mut Visibility, With<GiBar>>,
     mut fill: Single<&mut Node, With<GiBarFill>>,
     mut label: Single<&mut Text, With<GiBarText>>,
 ) {
-    let Some(p) = progress.0 else {
+    if !progress.is_changed() && !hud.is_changed() {
+        return;
+    }
+    let Some(p) = progress.0.filter(|_| hud.bake) else {
         **bar = Visibility::Hidden;
         return;
     };
@@ -1285,6 +1290,7 @@ fn debug_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         heading(p, f, "Overlay", None);
         toggle(p, f, Setting::ShowFps, "Show FPS");
         toggle(p, f, Setting::ShowHelp, "Show controls help");
+        toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
     });
 }
 

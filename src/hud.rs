@@ -32,6 +32,8 @@ pub fn plugin(app: &mut App) {
 pub struct HudSettings {
     pub fps: bool,
     pub help: bool,
+    /// The lighting bake progress bar (drawn by the menu module).
+    pub bake: bool,
 }
 
 impl Default for HudSettings {
@@ -39,6 +41,7 @@ impl Default for HudSettings {
         Self {
             fps: false,
             help: false,
+            bake: true,
         }
     }
 }
