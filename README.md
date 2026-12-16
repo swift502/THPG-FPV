@@ -21,3 +21,4 @@ Human instructions in development.
 
 - use https://github.com/hammerill/libfpv
 - fix graphics
+- implement teleport triggers
