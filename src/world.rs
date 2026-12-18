@@ -15,6 +15,7 @@ use bevy::{
 };
 
 use crate::layers::{self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial};
+use crate::water::{self, WaterMaterial};
 use serde::Deserialize;
 
 pub fn plugin(app: &mut App) {
@@ -36,6 +37,15 @@ pub fn plugin(app: &mut App) {
 /// their normal map scrolls slowly so the reflections move.
 #[derive(Component)]
 struct Water;
+
+/// Light panels (the converter names their materials `glow_*`): the game draws
+/// them additive, unlit.
+#[derive(Component)]
+struct Glow;
+
+/// Foliage (the converter marks it, extras `foliage`): its normals are its plant's (see `convert::foliage`), so it
+/// draws without specular, both faces with the same normal, and lets this much light through from behind.
+const FOLIAGE_TRANSMISSION: f32 = 0.35;
 
 /// Normal map tiling and drift of water surfaces, in UV units (per second). The
 /// converter already scales water UVs to a fixed world size.
@@ -212,6 +222,7 @@ fn prepare_zone_meshes(
         ResMut<Assets<BlendStandard>>,
     ),
     asset_server: Res<AssetServer>,
+    (meshes, mut water_materials): (Res<Assets<Mesh>>, ResMut<Assets<WaterMaterial>>),
 ) {
     let (blend_cache, blend_layered, blend_standard) =
         (&mut *blend.0, &mut *blend.1, &mut *blend.2);
@@ -221,6 +232,15 @@ fn prepare_zone_meshes(
     for entity in children.iter_descendants(ready.entity) {
         if let Ok((mesh, MeshMaterial3d(material), name, extras)) = mesh_materials.get(entity) {
             commands.entity(entity).insert((zone, zone.range(*detail)));
+            if layers::flag(extras.map(|e| e.value.as_str()), "foliage")
+                && let Some(mut mat) = materials.get_mut(material)
+            {
+                mat.reflectance = 0.0;
+                mat.perceptual_roughness = 1.0;
+                mat.diffuse_transmission = FOLIAGE_TRANSMISSION;
+                mat.double_sided = false;
+                mat.cull_mode = None;
+            }
             if let Some(extras) = extras
                 && let Some(handle) = layers::layered(
                     material,
@@ -234,22 +254,18 @@ fn prepare_zone_meshes(
                 )
             {
                 let alpha = layered.get(&handle).map(|m| m.base.alpha_mode);
-                let mask = matches!(alpha, Some(AlphaMode::Mask(_)));
                 if let Some(mut m) = layered.get_mut(&handle) {
                     m.base.unlit = unlit.0;
                 }
                 let mut e = commands.entity(entity);
                 e.remove::<MeshMaterial3d<StandardMaterial>>();
-                if mask {
-                    // shadow passes draw the base material, which has no cut-out
-                    e.insert(NotShadowCaster);
-                }
                 if matches!(alpha, Some(AlphaMode::Blend))
                     && let Some(m) = layered.get(&handle)
                 {
                     e.insert(MeshMaterial3d(blend_cache.layered(
                         &handle,
                         m,
+                        layers::depth_write(Some(&extras.value)),
                         blend_layered,
                     )));
                     shadow_proxy(
@@ -266,25 +282,39 @@ fn prepare_zone_meshes(
                 continue;
             }
             let water = name.is_some_and(|n| n.0.starts_with("water_"));
+            if water && let Some(m) = meshes.get(&mesh.0).filter(|m| water::is_level(m)) {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<StandardMaterial>>()
+                    .insert((
+                        MeshMaterial3d(water_materials.add(water::material(m))),
+                        NotShadowCaster,
+                    ));
+                continue;
+            }
             if water {
                 commands.entity(entity).insert(Water);
             }
+            let glow = name.is_some_and(|n| n.0.starts_with("glow_"));
+            if glow {
+                commands.entity(entity).insert((Glow, NotShadowCaster));
+            }
             if let Some(mut mat) = materials.get_mut(material) {
                 mat.occlusion_texture = None;
-                mat.unlit = unlit.0;
-                // StandardMaterial has no per-pass culling, and its shadows need both faces: plain materials stay
-                // two-sided (the layered material culls back faces in the main pass only)
-                mat.cull_mode = None;
-                mat.double_sided = true;
+                mat.unlit = unlit.0 || glow;
                 if water {
                     mat.reflectance = 0.5;
                     mat.uv_transform = Affine2::from_scale(Vec2::splat(WATER_TILING));
+                }
+                if glow {
+                    mat.alpha_mode = AlphaMode::Add;
                 }
             }
             if let Some(mat) = materials.get(material)
                 && matches!(mat.alpha_mode, AlphaMode::Blend)
             {
-                let handle = blend_cache.standard(material, mat, blend_standard);
+                let depth_write = layers::depth_write(extras.map(|e| e.value.as_str()));
+                let handle = blend_cache.standard(material, mat, depth_write, blend_standard);
                 commands
                     .entity(entity)
                     .remove::<MeshMaterial3d<StandardMaterial>>()
@@ -362,7 +392,7 @@ fn animate_water(
 
 fn apply_unlit(
     unlit: Res<Unlit>,
-    meshes: Query<&MeshMaterial3d<StandardMaterial>, With<ZoneMesh>>,
+    meshes: Query<&MeshMaterial3d<StandardMaterial>, (With<ZoneMesh>, Without<Glow>)>,
     layered_meshes: Query<&MeshMaterial3d<LayeredMaterial>, With<ZoneMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut layered: ResMut<Assets<LayeredMaterial>>,

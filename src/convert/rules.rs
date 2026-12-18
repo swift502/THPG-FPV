@@ -18,7 +18,8 @@ use super::{
 pub type Var = u32;
 
 /// A node-array placement of a master object: (master, position, quaternion, scale, creation variable).
-pub type Instance = (u32, [f64; 3], [f64; 4], [f64; 3], Option<Var>);
+/// A placement: master, position, rotation, scale, created-from variable, the placing node's name.
+pub type Instance = (u32, [f64; 3], [f64; 4], [f64; 3], Option<Var>, Option<u32>);
 
 fn cfv() -> u32 {
     qbkey("CreatedFromVariable")
@@ -270,6 +271,8 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
             0x7A347625, 0x0D3346B3, 0xE33D279F, 0x943A1709, 0x7D59B23C, 0x0A5E82AA,
         ],
         "Z_FDR" => &[0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949],
+        "Z_LANSDOWNE" => &[0xE63F3A87, 0x5A23E2EE, 0x6233F889],
+        "Z_HARBOR" => &[0x70539BF7],
         _ => &[],
     }
 }
@@ -279,6 +282,7 @@ fn unbroken(zone: &str) -> &'static [u32] {
     match zone {
         "Z_PB_BRIDGE" => &[0x467FCD7C, 0x0A7D0B98, 0x93745A22, 0x3178FDEA],
         "Z_WP_BRIDGE" => &[0x70BBA7B8, 0x07BC972E, 0xE9B2F602],
+        "Z_MONUMENTS" => &[0x771AC94B, 0x72EDA86F],
         _ => &[],
     }
 }
@@ -484,6 +488,7 @@ pub fn node_instances(
             quaternion(&angles),
             scale,
             n.key(cfv),
+            n.key(name),
         ));
     }
     out

@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::{
+    foliage,
     gltf::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, Gltf, USHORT, f32_bytes},
     pak::{first_of, qbkey},
     recipes::{self, Alpha, Fetch, Recipe, Recipes},
@@ -32,7 +33,8 @@ const BLURRY: f64 = 4.0;
 /// UV sets this coarse (metres per UV unit) are world-map coordinates (zone-wide atlases: 190-860 m), not a layer's.
 const WORLD_UV_METRES: f64 = 150.0;
 /// Alpha-blended materials keep blending with an alpha test up to this reference (it only drops fully clear
-/// pixels); a hard cut-out would make their soft edges (decals, stains) solid.
+/// pixels); a hard cut-out would make their soft edges (decals, stains) solid. Such materials write depth, as in the
+/// game (glTF extras `depth_write`), so self-overlapping meshes (building shells) don't draw out of order.
 const BLEND_TEST_MAX: u32 = 8;
 /// Alternate states: objects (from different creation variables) whose bounds match within this (metres) are one
 /// prop in two states, of which only one is kept.
@@ -44,9 +46,26 @@ const WATER_COLOUR: [f64; 4] = [0.02, 0.045, 0.05, 0.9];
 /// Shaders whose meshes are left out: puddle overlays (only normal, environment and reflection maps; drawn as opaque
 /// cloud reflections, see AGENTS.md "Skipped meshes").
 const SKIPPED_SHADERS: [u32; 1] = [0x7B278EF6];
-/// Textures whose meshes are left out wherever they're used: the soft light glow cards (45e6a153), drawn additively
-/// on the WP bridge's lights and alpha-blended on its floating lights.
-const SKIPPED_TEXTURES: [u32; 1] = [0x45E6A153];
+/// Textures whose cards are left out (`skipped_texture`): the soft light glow cards (45e6a153), drawn additively
+/// on the WP bridge's lights and alpha-blended on its floating lights, a flare card (662820b7) and the museum
+/// tunnels' light shaft cards (2c794494).
+const SKIPPED_TEXTURES: [u32; 3] = [0x45E6A153, 0x662820B7, 0x2C794494];
+/// Bases drawn opaque although the game blends them by their alpha, which is a reflection amount over a mirror image
+/// the app doesn't draw: the Air and Space Museum's marble floor (723eb278).
+const OPAQUE_TEXTURES: [u32; 1] = [0x723EB278];
+/// Car paint (Pass0 is the paint colour, the tint, with reflections; Pass1Diffuse lays decals, lights and tyres over
+/// it by its alpha). Exported opaque, the paint baked under the decals.
+const PAINT_SHADERS: [u32; 1] = [0xC03A5953];
+/// Additive shaders drawn as glows (`glow_*` materials, unlit and additive in the app): single-texture light panels
+/// such as ceiling lamps. Other additive shaders (light shafts, cones, flares) stay skipped.
+const GLOW_SHADERS: [u32; 1] = [0x295D9C09];
+/// Glazing shaders: alpha is base alpha ? (fresnel + 1 - the environment reflection's mask), so frames, where the
+/// mask is 0, come out opaque (the Washington Park bridge dome, the Love Park grates, the Slums glass shells).
+/// Other shaders' reflection masks are specular masks.
+const GLAZE_SHADERS: [u32; 2] = [0xF4E6DB51, 0x6C12D228];
+/// Glazing shaders whose colour layers also add their weight to alpha: the Slums glass shells, a brick wall
+/// (Pass1) over glass.
+const SOLID_LAYER_SHADERS: [u32; 1] = [0x6C12D228];
 
 /// Statistics of one scene export, in print order.
 pub type Stats = IndexMap<&'static str, usize>;
@@ -162,6 +181,8 @@ pub struct SceneExport<'a> {
     colour_shaders: HashMap<u32, bool>,
     scale_shaders: HashMap<u32, bool>,
     r: &'static Recipes,
+    /// The drone's no-collision materials: foliage where they're cut-outs (see `foliage`).
+    no_collision: HashSet<String>,
 }
 
 impl<'a> SceneExport<'a> {
@@ -208,6 +229,7 @@ impl<'a> SceneExport<'a> {
             colour_shaders: HashMap::new(),
             scale_shaders: HashMap::new(),
             r: recipes::get(),
+            no_collision: foliage::no_collision(),
         };
         let mut sizes: HashMap<u32, usize> = HashMap::new();
         for obj in &s.objects {
@@ -419,6 +441,21 @@ impl<'a> SceneExport<'a> {
             .filter(|t| t.cutout_mask().is_some())
     }
 
+    /// A card drawn with a `SKIPPED_TEXTURES` texture: its first slot holds one and every other slot one too, or a
+    /// world or environment map or a flat placeholder. Materials that only reflect one (2c794494 is also a shared
+    /// cube map) are kept.
+    fn skipped_texture(&self, m: &Material) -> bool {
+        let roles = self.roles(m);
+        m.textures
+            .first()
+            .is_some_and(|t| SKIPPED_TEXTURES.contains(t))
+            && m.textures.iter().enumerate().all(|(i, t)| {
+                SKIPPED_TEXTURES.contains(t)
+                    || matches!(roles.get(i), Some(b'W' | b'E'))
+                    || self.tex(*t).is_some_and(|t| t.placeholder())
+            })
+    }
+
     fn material(&mut self, key: u32) -> Option<MatInfo> {
         if let Some(c) = self.cache.get(&key) {
             return *c;
@@ -433,19 +470,25 @@ impl<'a> SceneExport<'a> {
             return Some(MatInfo::plain(None));
         };
         let additive = m.blend == BLEND_ADDITIVE;
-        if additive
+        if additive && !GLOW_SHADERS.contains(&m.shader)
             || SKIPPED_SHADERS.contains(&m.shader)
-            || m.textures.iter().any(|t| SKIPPED_TEXTURES.contains(t))
+            || self.skipped_texture(&m)
         {
             return None; // light effects (shafts, cones, flares, glows): glTF has no additive blending; puddles
         }
-        if let Some(recipe) = self.r.recipes.get(&m.shader)
+        if !additive
+            && let Some(recipe) = self.r.recipes.get(&m.shader)
             && let Some(layered) = self.layered_material(key, &m, recipe)
         {
             return Some(layered);
         }
         let roles = self.roles(&m);
-        let mut mat = json!({"name": format!("{key:08x}"), "doubleSided": m.flags & TWO_SIDED_FLAG != 0,
+        let name = if additive {
+            format!("glow_{key:08x}")
+        } else {
+            format!("{key:08x}")
+        };
+        let mut mat = json!({"name": name, "doubleSided": m.flags & TWO_SIDED_FLAG != 0,
             "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9}});
         let n = roles.iter().position(|&r| r == b'N');
         let normal = n.and_then(|n| self.tex(m.textures[n]));
@@ -478,11 +521,19 @@ impl<'a> SceneExport<'a> {
         let base = b.map(|b| self.textures[&m.textures[b]].clone());
         let flat = base.as_ref().is_some_and(|t| t.placeholder());
         let tint = self.tint(&m).unwrap_or([1.0; 4]);
+        let paint = PAINT_SHADERS.contains(&m.shader) && base.is_some() && !flat;
         // the game multiplies in gamma space; glTF factors are linear, 0-1
         let mean = base.as_ref().filter(|_| flat).map(|t| t.mean());
-        let colour: [f64; 3] =
-            std::array::from_fn(|c| srgb_to_linear(tint[c] * mean.map_or(1.0, |m| m[c])).min(1.0));
-        let alpha = if m.blend == BLEND_ALPHA { tint[3] } else { 1.0 };
+        let colour: [f64; 3] = if paint {
+            [1.0; 3]
+        } else {
+            std::array::from_fn(|c| srgb_to_linear(tint[c] * mean.map_or(1.0, |m| m[c])).min(1.0))
+        };
+        let alpha = if m.blend == BLEND_ALPHA && !paint {
+            tint[3]
+        } else {
+            1.0
+        };
         if colour != [1.0; 3] || alpha != 1.0 {
             mat["pbrMetallicRoughness"]["baseColorFactor"] = json!([
                 round(colour[0], 4),
@@ -493,8 +544,21 @@ impl<'a> SceneExport<'a> {
         }
         let mut alpha_test = m.alpha_test;
         let mut mask = None;
+        // the shader's recipe reads alpha from the diffuse itself: an opaque diffuse makes the surface opaque, and the
+        // last layer slot (a detail map here) isn't a cut-out
+        let opaque = paint
+            || b.is_some_and(|b| {
+                self.r.recipes.get(&m.shader).is_some_and(|r| {
+                    r.alpha.mask.as_ref().is_some_and(|am| am.slot == b)
+                        && !(r.alpha.vc && self.vertex_alpha.contains(&key))
+                })
+            }) && base.as_ref().is_some_and(|t| !flat && !t.has_alpha())
+                && alpha == 1.0;
+        if opaque {
+            alpha_test = 0;
+        }
         if let (Some(base), Some(b), false) = (&base, b, flat) {
-            if (alpha_test != 0 || m.blend == BLEND_ALPHA) && !base.has_alpha() {
+            if (alpha_test != 0 || m.blend == BLEND_ALPHA) && !base.has_alpha() && !opaque {
                 mask = self.cutout_mask(&m, &roles, b);
                 if mask.is_some() && TWO_UV_MASK_SHADERS.contains(&m.shader) {
                     return None;
@@ -503,7 +567,15 @@ impl<'a> SceneExport<'a> {
                     alpha_test = 0; // nothing in the exported material for the test to act on
                 }
             }
-            let index = if let Some(mask) = &mask {
+            let index = if paint {
+                let suffix = format!("_p{key:08x}");
+                self.png(
+                    base,
+                    &suffix,
+                    || Cow::Owned(tx::painted(base, tint)),
+                    m.address[b],
+                )
+            } else if let Some(mask) = &mask {
                 let suffix = format!("_m{:08x}", mask.key);
                 self.png(
                     base,
@@ -555,6 +627,7 @@ impl<'a> SceneExport<'a> {
             }
         }
         if m.blend == BLEND_ALPHA
+            && !opaque
             && alpha == 1.0
             && base
                 .as_ref()
@@ -566,8 +639,11 @@ impl<'a> SceneExport<'a> {
         if alpha_test != 0 && !(m.blend == BLEND_ALPHA && alpha_test <= BLEND_TEST_MAX) {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(round(alpha_test as f64 / 255.0, 3));
-        } else if m.blend == BLEND_ADDITIVE || m.blend == BLEND_ALPHA {
+        } else if !opaque && (m.blend == BLEND_ADDITIVE || m.blend == BLEND_ALPHA) {
             mat["alphaMode"] = json!("BLEND");
+            if alpha_test != 0 {
+                mat["extras"] = json!({"depth_write": true});
+            }
         }
         let base_tex = mat["pbrMetallicRoughness"].get("baseColorTexture");
         let scale = match (base_tex, b) {
@@ -617,8 +693,14 @@ impl<'a> SceneExport<'a> {
         };
         let mask = |s: &Self, a: &Alpha| -> Option<Value> {
             let mk = a.mask.as_ref()?;
-            let uri = tex(s, Some(mk.slot))?;
             let channel = "xyzw".find(mk.ch.as_deref().unwrap_or("x")).unwrap_or(0);
+            if mk.uv.is_some_and(|u| u > 3)
+                && s.tex(*m.textures.get(mk.slot)?)
+                    .is_some_and(|t| t.placeholder() && t.rgba()[channel] >= 232)
+            {
+                return None; // a white placeholder on a UV set the mesh doesn't carry: no mask
+            }
+            let uri = tex(s, Some(mk.slot))?;
             Some(
                 json!({"tex": uri, "uv": mk.uv, "scale": scale(&mk.scale), "channel": channel,
                         "clamp": m.address[mk.slot]}),
@@ -673,7 +755,8 @@ impl<'a> SceneExport<'a> {
             }
         }
         let base_tex = tex(self, Some(b.slot))?;
-        let mut alpha = json!({"tex": recipe.alpha.tex, "vc": recipe.alpha.vc,
+        let opaque = OPAQUE_TEXTURES.contains(&base_t.key);
+        let mut alpha = json!({"tex": recipe.alpha.tex && !opaque, "vc": recipe.alpha.vc,
             "value": round(rf(recipe.alpha.constant).min(1.0), 4), "mask": mask(self, &recipe.alpha)});
         if let Some(am) = &recipe.alpha.mask
             && (am.slot >= roles.len() || roles[am.slot] != b'L')
@@ -719,6 +802,23 @@ impl<'a> SceneExport<'a> {
         let mut layers = Vec::new();
         for l in &recipe.layers {
             let f = &l.fetch;
+            let a = &l.alpha;
+            // a glazing shader's environment reflection: no colour here, but its mask marks the glass: the game's
+            // alpha is base alpha × (2 - mask), so frames come out opaque
+            if GLAZE_SHADERS.contains(&m.shader)
+                && f.uv.is_none()
+                && roles.get(f.slot) == Some(&b'E')
+                && let Some(mk) = &a.mask
+                && roles.get(mk.slot) == Some(&b'L')
+                && mk.uv.is_some_and(|u| u <= 3)
+                && let Some(mv) = mask(self, a)
+            {
+                layers.push(
+                    json!({"tex": mv["tex"], "uv": mv["uv"], "scale": mv["scale"], "glaze": true,
+                                   "alpha": {"tex": false, "vc": false, "value": 1.0, "mask": mv}}),
+                );
+                continue;
+            }
             if f.slot >= roles.len() || roles[f.slot] != b'L' {
                 continue; // the material fills this layer's slot with something else (a world map): unused
             }
@@ -734,13 +834,20 @@ impl<'a> SceneExport<'a> {
                 continue;
             }
             let t = tex(self, Some(f.slot));
-            let a = &l.alpha;
             let weight = a.constant.map_or(1.0, |c| c.value(m));
             let (Some(t), Some(uv)) = (t, f.uv.filter(|&u| u <= 3)) else {
                 continue;
             };
             if weight <= 0.0 {
                 continue;
+            }
+            let layer_mask = mask(self, a);
+            if layer_mask
+                .as_ref()
+                .and_then(|v| v["uv"].as_u64())
+                .is_some_and(|u| u > 3)
+            {
+                continue; // masked on a UV set the mesh doesn't carry
             }
             let layer_tex = &self.textures[&m.textures[f.slot]];
             if layer_tex.placeholder() && a.mask.is_none() {
@@ -756,8 +863,8 @@ impl<'a> SceneExport<'a> {
                             .is_some_and(|t| !t.placeholder())
                 });
             layers.push(json!({"tex": t, "uv": uv, "scale": scale(&f.scale), "tint": tint(f.tint),
-                               "clamp": m.address[f.slot],
-                               "alpha": {"tex": a.tex, "vc": a.vc, "value": round(weight, 4), "mask": mask(self, a)}}));
+                               "clamp": m.address[f.slot], "solid": SOLID_LAYER_SHADERS.contains(&m.shader),
+                               "alpha": {"tex": a.tex, "vc": a.vc, "value": round(weight, 4), "mask": layer_mask}}));
         }
         out["layers"] = Value::Array(layers);
         let coarse = |a: &Value| {
@@ -785,12 +892,12 @@ impl<'a> SceneExport<'a> {
             mat["pbrMetallicRoughness"]["roughnessFactor"] = json!(0.1); // glass: the game reflects its environment map
         }
         // Transparent draws can't batch, so blending is kept only where the recipe can really fade: an alpha below 1
-        // or vertex alpha. Texture alpha and masks alone are cut-outs (as in most of the game's blended layers).
+        // or vertex alpha, or soft texture alpha or masks. Hard ones are cut-outs (as in most of the game's blended layers).
         let base_alpha = out["alpha"]["tex"].as_bool().unwrap() && base_t.has_alpha();
         let out_mask = &out["alpha"]["mask"];
         let cutout = base_alpha || !out_mask.is_null();
-        // decals (blob shadows, stains) fade by their mask's soft edges, not a cut-out of it
-        let soft_mask = decal
+        // blob shadows and stains fade by their mask's soft edges, not a cut-out of it
+        let soft_mask = m.blend == BLEND_ALPHA
             && !out_mask.is_null()
             && self.textures[&m.textures[recipe.alpha.mask.as_ref().unwrap().slot]]
                 .soft_alpha(out_mask["channel"].as_u64().unwrap() as usize);
@@ -803,6 +910,9 @@ impl<'a> SceneExport<'a> {
             mat["alphaCutoff"] = json!(round(m.alpha_test as f64 / 255.0, 3));
         } else if m.blend == BLEND_ALPHA && fades {
             mat["alphaMode"] = json!("BLEND");
+            if m.alpha_test != 0 {
+                mat["extras"]["depth_write"] = json!(true);
+            }
         } else if m.blend == BLEND_ALPHA && cutout {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(0.5);
@@ -940,7 +1050,7 @@ impl<'a> SceneExport<'a> {
             stats["objects"] += 1;
         }
         let mut shared: HashMap<u32, usize> = HashMap::new();
-        for (k, &&(master, pos, rot, scale, _)) in instances.iter().enumerate() {
+        for (k, &&(master, pos, rot, scale, _, node_name)) in instances.iter().enumerate() {
             let Some(meshes) = master_meshes.get(&master) else {
                 continue;
             };
@@ -952,7 +1062,9 @@ impl<'a> SceneExport<'a> {
                     m
                 }
             };
-            let mut node = json!({"name": format!("{master:08x}_{k}"), "mesh": mesh,
+            // named by the placing node, so reports name what `removed_by_hand` takes
+            let name = node_name.map_or(format!("{master:08x}_{k}"), |n| format!("{n:08x}"));
+            let mut node = json!({"name": name, "mesh": mesh,
                 "translation": [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]], "rotation": rot});
             if scale != [1.0; 3] {
                 node["scale"] = json!(scale);
@@ -1043,6 +1155,11 @@ impl<'a> SceneExport<'a> {
             if d.tris.is_empty() {
                 continue;
             }
+            let mut d = d;
+            if PAINT_SHADERS.contains(&self.materials[&mk].shader) {
+                // car paint doesn't multiply by the vertex colours (rainbow data)
+                d.col.fill(1.0);
+            }
             let mut scale = mat.scale;
             if mat.water {
                 scale = metres_per_uv(&d.pos, &d.t0, &d.tris) / WATER_TILE_METRES;
@@ -1063,7 +1180,37 @@ impl<'a> SceneExport<'a> {
                 tan: None,
             });
         }
+        let is_foliage: Vec<bool> = meshes
+            .iter()
+            .map(|m| m.index.is_some_and(|i| self.foliage(i)))
+            .collect();
+        if is_foliage.contains(&true) {
+            let mut parts: Vec<foliage::Part> = meshes
+                .iter_mut()
+                .zip(&is_foliage)
+                .filter(|(_, f)| **f)
+                .map(|(m, _)| foliage::Part {
+                    pos: &m.p,
+                    tris: &m.idx,
+                    nrm: &mut m.nrm,
+                })
+                .collect();
+            foliage::crown_normals(&mut parts);
+        }
         meshes
+    }
+
+    /// Whether glTF material `i` is foliage (a no-collision cut-out); marks it so (extras `foliage`) for the app.
+    fn foliage(&mut self, i: usize) -> bool {
+        let m = &mut self.g.j["materials"][i];
+        let yes = m["alphaMode"] == "MASK"
+            && m["name"]
+                .as_str()
+                .is_some_and(|n| self.no_collision.contains(n));
+        if yes {
+            m["extras"]["foliage"] = json!(true);
+        }
+        yes
     }
 
     /// glTF mesh of decoded meshes, positions relative to `origin`.

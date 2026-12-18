@@ -7,6 +7,7 @@
 //! and `textures/`. See AGENTS.md "Conversion".
 
 mod export;
+mod foliage;
 mod gltf;
 mod havok;
 mod pak;

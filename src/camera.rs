@@ -9,10 +9,10 @@ use bevy::{
         smaa::{Smaa, SmaaPreset},
     },
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
     input::{keyboard::NativeKeyCode, mouse::AccumulatedMouseMotion},
     light::AtmosphereEnvironmentMapLight,
-    pbr::AtmosphereSettings,
+    pbr::{AtmosphereSettings, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
     post_process::{auto_exposure::AutoExposure, bloom::Bloom},
     prelude::*,
     render::view::ColorGrading,
@@ -210,6 +210,13 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
         Bloom::NATURAL,
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
+        // the bed's depth under water, and its screen-space reflections (water.rs)
+        DepthPrepass,
+        // a copy of the scene before water draws: what it refracts and reflects (water.rs)
+        ScreenSpaceTransmission {
+            steps: 1,
+            quality: ScreenSpaceTransmissionQuality::Low,
+        },
     ));
 }
 

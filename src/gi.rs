@@ -99,7 +99,8 @@ impl Default for GiSettings {
     }
 }
 
-/// Turns GI off without touching the setting: report mode sets it, so reports are taken without GI.
+/// Turns GI off without touching the setting: report mode sets it, so reports are taken without GI. The bake is
+/// kept and resumes after; only a lighting change meanwhile rebakes it.
 #[derive(Resource, Default)]
 pub struct GiSuppressed(pub bool);
 
@@ -844,6 +845,9 @@ struct Baker {
     job: Option<Job>,
     pool: Option<Arc<rayon::ThreadPool>>,
     entity: Option<Entity>,
+    /// The volume's texture, kept while hidden so the bake survives GI off and report mode.
+    image: Option<Handle<Image>>,
+    hidden: bool,
     /// The volume's min, spacing and dims.
     layout: Option<(Vec3, Vec3, UVec3)>,
     serial: u32,
@@ -882,25 +886,31 @@ fn schedule(
 ) {
     let baker = &mut *baker;
     let now = time.elapsed_secs_f64();
+    let intensity = SCALE * settings.strength;
+    // off, or suppressed (report mode): hide the volume and pause, keeping the bake; a lighting change meanwhile
+    // is caught on return
     if !settings.enabled || suppressed.0 {
-        if baker.layout.is_some() || baker.job.is_some() {
-            if let Some(job) = baker.job.take() {
-                job.cancel.store(true, Ordering::Relaxed);
-            }
-            if let Some(e) = baker.entity.take() {
-                commands.entity(e).despawn();
-            }
-            *shared.0.volume.write().unwrap() = None;
-            *shared.0.uploads.lock().unwrap() = Uploads::default();
-            baker.layout = None;
-            baker.baked.clear();
-            baker.last = None;
-            baker.scene_albedo = None;
+        if let Some(job) = &baker.job {
+            job.cancel.store(true, Ordering::Relaxed);
         }
-        baker.due = Some(0.0);
+        if let Some(e) = baker.entity
+            && !baker.hidden
+        {
+            commands.entity(e).remove::<IrradianceVolume>();
+            baker.hidden = true;
+        }
         return;
     }
-    let intensity = SCALE * settings.strength;
+    if baker.hidden {
+        baker.hidden = false;
+        if let (Some(e), Some(image)) = (baker.entity, &baker.image) {
+            commands.entity(e).insert(IrradianceVolume {
+                voxels: image.clone(),
+                intensity,
+                affects_lightmapped_meshes: true,
+            });
+        }
+    }
     if let Some(mut volume) = baker.entity.and_then(|e| volumes.get_mut(e).ok())
         && volume.intensity != intensity
     {
@@ -1009,6 +1019,7 @@ fn schedule(
             );
             image.sampler = ImageSampler::linear();
             let image = images.add(image);
+            baker.image = Some(image.clone());
             let bundle = (
                 LightProbe {
                     falloff: Vec3::splat(0.01),

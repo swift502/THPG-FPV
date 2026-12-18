@@ -21,6 +21,7 @@ cache, so every program is both logged (GLSL) and cached (raw RSX ucode).
 """
 import argparse
 import collections
+import configparser
 import json
 import os
 import re
@@ -358,20 +359,27 @@ def write_table(path, tables):
         f.write('{\n' + ',\n'.join(parts) + '\n}\n')
 
 
+def configured_game():
+    """The game folder set in the launcher: thpg_fpv/config.ini, [launcher] game."""
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(os.path.join(ROOT, 'thpg_fpv', 'config.ini'), encoding='utf-8')
+    return cp.get('launcher', 'game')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--log', required=True, action='append',
                     help='RPCS3 shaderlog folder; repeat with --cache for several logging runs')
     ap.add_argument('--cache', required=True, action='append',
                     help="the game's shaders_cache/raw folder of the same run as the matching --log")
-    ap.add_argument('--game', help='THPG game folder (default: .game-path)')
+    ap.add_argument('--game', help="THPG game folder (default: the launcher's, thpg_fpv/config.ini)")
     ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'shader_recipes.json'))
     ap.add_argument('--keep', action='store_true',
                     help='keep the entries already in --out (including hand fixes); only add shaders it lacks')
     a = ap.parse_args()
     if len(a.log) != len(a.cache):
         ap.error('give one --cache per --log')
-    game = a.game or open(os.path.join(ROOT, '.game-path'), encoding='utf-8').read().strip()
+    game = a.game or configured_game()
     data_dir = find_data_dir(game)
     programs = {}
     for i, (log, cache) in enumerate(zip(a.log, a.cache)):
@@ -413,9 +421,10 @@ def main():
             found = {b for b in found if glsl_dests(b) == ucode_dests(ucode)}
         # the normal map's own fetch (its UV set and tiling differ from the diffuse's)
         nunit = next((u for n, u in lib.samplers(shader) if n == 'Pass0Normal'), None)
+        uvs = lib.uv_inputs(shader)
         recs = {}
         for b in found:
-            rec, prog = fpsym.recipe(b)
+            rec, prog = fpsym.recipe(b, max([2] + [k // 2 + 1 for k in uvs]))
             uv = fpsym.fetch_uv(prog, nunit) if nunit is not None else None
             if uv:
                 rec['normal'] = {'unit': nunit, 'uv': uv, 'tint': []}

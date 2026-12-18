@@ -287,6 +287,20 @@ pub fn normal_map(tex: &Texture) -> Vec<u8> {
     p
 }
 
+/// Car paint: `tint` (gamma, 0-1) under the texture, lerped by its alpha; opaque.
+pub fn painted(tex: &Texture, tint: [f64; 4]) -> Vec<u8> {
+    let mut p = tex.rgba().to_vec();
+    for px in p.chunks_exact_mut(4) {
+        let a = px[3] as f64 / 255.0;
+        for c in 0..3 {
+            let paint = tint[c].clamp(0.0, 1.0) * 255.0;
+            px[c] = (paint + (px[c] as f64 - paint) * a).round() as u8;
+        }
+        px[3] = 255;
+    }
+    p
+}
+
 /// RGBA with a cut-out mask multiplied into alpha (nearest sample, same UVs).
 pub fn masked(tex: &Texture, mask: &Mask) -> Vec<u8> {
     let mut p = tex.rgba().to_vec();

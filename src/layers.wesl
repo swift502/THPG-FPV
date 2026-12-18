@@ -13,7 +13,10 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
-    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    pbr_types::{
+        STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS,
+        STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND,
+    },
 };
 
 @if(VISIBILITY_RANGE_DITHER)
@@ -28,7 +31,7 @@ struct LayerParams {
     alpha: vec4<f32>,
     // mask channels: alpha mask, layer 0, 1, 2
     channels: vec4<f32>,
-    // per layer: uv set, scale, enabled, clamp bits (colour + 4 * mask)
+    // per layer: uv set, scale, enabled (2: glaze, alpha ? (2 - weight): opaque frames around glass; 3: weight adds to alpha), clamp bits (colour + 4 * mask)
     layer: array<vec4<f32>, 3>,
     // per layer: rgb tint, alpha value
     tint: array<vec4<f32>, 3>,
@@ -305,6 +308,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     // Unused layers and masks are skipped. The branches depend only on per-material parameters, so a
     // whole draw takes the same path; textureSampleLevel with an explicit LOD keeps sampling legal there.
+    var glaze = 0.0;
+    var solid = 0.0;
     for (var i = 0u; i < 3u; i++) {
         let layer = params.layer[i];
         if layer.z < 0.5 {
@@ -321,6 +326,12 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             let mask_uv = address(slot, 2u + 2u * i, uv_set(in, f.z) * f.w, f32(bits >> 2u));
             w *= channel(sample_level(slot, 2u + 2u * i, mask_uv), params.channels[i + 1u]);
         }
+        if layer.z > 2.5 {
+            solid += w;
+        } else if layer.z > 1.5 {
+            glaze += 1.0 - clamp(w, 0.0, 1.0);
+            continue;
+        }
         colour = mix(colour, srgb_to_linear(texel.rgb) * params.tint[i].rgb, clamp(w, 0.0, 1.0));
     }
 
@@ -331,6 +342,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let mask_uv = address(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w, params.base.w);
         alpha *= channel(sample_level(slot, 7u, mask_uv), params.channels.x);
     }
+    alpha = min(alpha * (1.0 + glaze) + solid, 1.0);
 
 @if(VERTEX_COLORS)
     colour *= in.color.rgb;
@@ -341,11 +353,18 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
 
     pbr_input.material.base_color = vec4<f32>(colour, alpha);
+    // a glazing shader's wall is matte, its glass glossy
+    pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, clamp(solid, 0.0, 1.0));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
+    // the game's alpha test on blended materials: clear pixels don't write depth (`depth_write`)
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND
+        && alpha < 0.004 {
+        discard;
+    }
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {

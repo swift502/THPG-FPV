@@ -1,8 +1,6 @@
 # THPG FPV
 
-AI-developed Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground with [libfpv](https://github.com/hammerill/libfpv) integration.
-
-In development. Pull requests are welcome!
+AI-developed [libfpv](https://github.com/hammerill/libfpv) FPV drone simulator set in the map of Tony Hawk's Proving Ground.
 
 ![](media/main.png)
 
@@ -22,6 +20,8 @@ In development. Pull requests are welcome!
 ## ToDo
 
 - fix remaining graphics issues
+- fix water appearance
+- fix foliage appearance
 - implement teleport triggers from the original game
-- cleanup debug build flags
-- cleanup unnecessary tools
+- optimize CPU rendering bottlenecks
+- mip-maps

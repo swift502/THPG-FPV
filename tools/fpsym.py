@@ -306,9 +306,10 @@ def inner_lerp(t):
     return None
 
 
-def recipe(text):
+def recipe(text, mesh_tc=2):
     """Diffuse recipe: the longest chain of lerps between tinted textures, else the texture feeding the output colour;
-    plus the output alpha factors."""
+    plus the output alpha factors. `mesh_tc`: how many tcN registers carry mesh UVs (two UV sets each), where lit
+    layers' masks may read."""
     p = Prog(text)
     m = re.match(r'// out (\w+)', text)
     out_rgb = p.regs.get(m.group(1)) if m else None
@@ -333,7 +334,7 @@ def recipe(text):
                 continue
             if not describe_colour(lp[1], lit):
                 return out, t
-            if lit and not all(f['uv'][0] and f['uv'][0]['tc'] < 2 for f in describe_alpha(lp[2]) if 'tex' in f) or \
+            if lit and not all(f['uv'][0] and f['uv'][0]['tc'] < mesh_tc for f in describe_alpha(lp[2]) if 'tex' in f) or \
                     lit and not any('tex' in f for f in describe_alpha(lp[2])):
                 return out, t  # lit chains also lerp lighting terms; real layers are masked by mesh-UV textures
             out.append(lp)

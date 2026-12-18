@@ -34,9 +34,53 @@ pub type LayeredMaterial = ExtendedMaterial<StandardMaterial, Layers>;
 /// this empty, non-bindless extension, a material gets a small bind group of
 /// its own instead, and draws the same.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-pub struct Unbindless {}
+#[bind_group_data(UnbindlessKey)]
+pub struct Unbindless {
+    /// writes depth, as the game's blended materials with an alpha test do (glTF extras `depth_write`)
+    pub depth_write: bool,
+}
 
-impl MaterialExtension for Unbindless {}
+#[repr(C)]
+#[derive(Eq, PartialEq, Hash, Copy, Clone)]
+pub struct UnbindlessKey {
+    depth_write: bool,
+}
+
+impl From<&Unbindless> for UnbindlessKey {
+    fn from(u: &Unbindless) -> Self {
+        Self {
+            depth_write: u.depth_write,
+        }
+    }
+}
+
+impl MaterialExtension for Unbindless {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.depth_write
+            && let Some(depth) = &mut descriptor.depth_stencil
+        {
+            depth.depth_write_enabled = Some(true);
+        }
+        Ok(())
+    }
+}
+
+/// Whether a glTF material's extras ask for depth writes.
+pub fn depth_write(extras: Option<&str>) -> bool {
+    flag(extras, "depth_write")
+}
+
+/// Whether a glTF material's extras set `name` to true.
+pub fn flag(extras: Option<&str>, name: &str) -> bool {
+    extras
+        .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
+        .is_some_and(|v| v[name] == true)
+}
 
 pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
 pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
@@ -53,6 +97,7 @@ impl BlendCache {
         &mut self,
         handle: &Handle<LayeredMaterial>,
         material: &LayeredMaterial,
+        depth_write: bool,
         assets: &mut Assets<BlendLayered>,
     ) -> Handle<BlendLayered> {
         self.layered
@@ -60,7 +105,7 @@ impl BlendCache {
             .or_insert_with(|| {
                 assets.add(ExtendedMaterial {
                     base: material.clone(),
-                    extension: Unbindless {},
+                    extension: Unbindless { depth_write },
                 })
             })
             .clone()
@@ -70,6 +115,7 @@ impl BlendCache {
         &mut self,
         handle: &Handle<StandardMaterial>,
         material: &StandardMaterial,
+        depth_write: bool,
         assets: &mut Assets<BlendStandard>,
     ) -> Handle<BlendStandard> {
         self.standard
@@ -77,7 +123,7 @@ impl BlendCache {
             .or_insert_with(|| {
                 assets.add(ExtendedMaterial {
                     base: material.clone(),
-                    extension: Unbindless {},
+                    extension: Unbindless { depth_write },
                 })
             })
             .clone()
@@ -85,9 +131,11 @@ impl BlendCache {
 }
 
 const SHADER: &str = "embedded://thpg_fpv/layers.wesl";
+const PREPASS_SHADER: &str = "embedded://thpg_fpv/layers_prepass.wesl";
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "layers.wesl");
+    embedded_asset!(app, "layers_prepass.wesl");
     app.add_plugins((
         MaterialPlugin::<LayeredMaterial>::default(),
         MaterialPlugin::<BlendLayered>::default(),
@@ -187,15 +235,24 @@ impl MaterialExtension for Layers {
         SHADER.into()
     }
 
-    /// One-sided materials cull their back faces in the main pass only: the shadow pass (a depth prepass) draws both
-    /// faces, so walls of roofless buildings and one-sided shells still cast shadows from the side facing away.
+    /// The cut-out, in the camera's depth prepass and the shadow pass.
+    fn prepass_fragment_shader() -> ShaderRef {
+        PREPASS_SHADER.into()
+    }
+
+    /// One-sided materials cull their back faces except in the sun's shadow pass (the only one with unclipped
+    /// orthographic depth), so walls of roofless buildings and one-sided shells still cast shadows from the side
+    /// facing away. The camera's depth prepass culls as the main pass does.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
+        if key
+            .mesh_key
+            .contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
+        {
             descriptor.primitive.cull_mode = None;
         }
         Ok(())
@@ -253,6 +310,12 @@ struct Layer {
     #[serde(flatten)]
     source: Source,
     alpha: Alpha,
+    /// a glazing shader's reflection: leaves the colour, its mask marks the glass (alpha ? (2 - mask))
+    #[serde(default)]
+    glaze: bool,
+    /// its weight also adds to alpha (a glazing shader's wall over the glass)
+    #[serde(default)]
+    solid: bool,
 }
 
 #[derive(Deserialize)]
@@ -354,7 +417,13 @@ fn build(
         params.layer[i] = Vec4::new(
             l.source.uv as f32,
             l.source.scale,
-            1.0,
+            if l.glaze {
+                2.0
+            } else if l.solid {
+                3.0
+            } else {
+                1.0
+            },
             (l.source.clamp + 4 * mask_clamp) as f32,
         );
         params.tint[i] = Vec3::from(l.source.tint).extend(l.alpha.value);

@@ -1611,6 +1611,11 @@ impl Material for StandardMaterial {
             (false, true, false) | (true, false, true) => Some(Face::Back),
             _ => None,
         };
+        // THPG patch: directional shadow passes (unclipped orthographic depth) draw both faces, so one-sided shells
+        // still cast shadows
+        if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
+            descriptor.primitive.cull_mode = None;
+        }
 
         if let Some(label) = &mut descriptor.label {
             *label = format!("pbr_{}", *label).into();

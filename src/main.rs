@@ -29,6 +29,7 @@ mod setup;
 mod sky;
 mod tunnel;
 mod video;
+mod water;
 mod world;
 
 use std::num::NonZero;
@@ -123,6 +124,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
     ));
     app.add_plugins((
         layers::plugin,
+        water::plugin,
         world::plugin,
         sky::plugin,
         camera::plugin,

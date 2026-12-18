@@ -1,7 +1,8 @@
 //! Texture bug reports. F in free camera (or `THPG_REPORT=1`, which starts there) toggles report mode; the drone
 //! turns it off. Report mode is a crosshair, and a readout of the
 //! surface under it, outlined (object bounds, mesh wireframe, hit triangle). Tab
-//! steps to the next surface along the ray, through transparent and cut-out ones.
+//! steps to the next surface along the ray, through transparent and cut-out ones. Materials the drone flies
+//! through are drawn red (C hides them).
 //! 1 (texture / material) or 2 (object) then asks for a typed
 //! description (Enter saves, Esc cancels) and logs that surface, appending a line
 //! to `reports/reports.jsonl` and saving `reports/<id>.png` (in `paths::reports`), taken with the UI
@@ -76,7 +77,7 @@ enum Untinted {
     BlendLayered(Handle<BlendLayered>),
 }
 
-/// In report mode, materials the drone flies through are drawn solid unlit red.
+/// In report mode, materials the drone flies through are drawn solid unlit red (unless hidden with C).
 #[allow(clippy::too_many_arguments)]
 fn show_no_collision(
     mut commands: Commands,
@@ -95,10 +96,11 @@ fn show_no_collision(
         Option<&Untinted>,
     )>,
 ) {
-    if mode.active == *shown && !no_collision.is_changed() {
+    let show = mode.active && !mode.hide_no_collision;
+    if show == *shown && !no_collision.is_changed() {
         return;
     }
-    *shown = mode.active;
+    *shown = show;
     let red = red
         .get_or_insert_with(|| {
             materials.add(StandardMaterial {
@@ -109,7 +111,7 @@ fn show_no_collision(
         })
         .clone();
     for (entity, name, standard, layered, blend_standard, blend_layered, untinted) in &meshes {
-        let wanted = mode.active && no_collision.0.contains(&name.0);
+        let wanted = show && no_collision.0.contains(&name.0);
         let mut e = commands.entity(entity);
         match (wanted, untinted) {
             (true, None) => {
@@ -179,6 +181,8 @@ pub struct ReportMode {
     /// A report's screenshot to take, and whether one is being taken (UI and outlines hidden).
     capture: Option<std::path::PathBuf>,
     capturing: bool,
+    /// C: hides the red no-collision highlights.
+    hide_no_collision: bool,
 }
 
 /// The surface under the crosshair.
@@ -227,6 +231,7 @@ impl Default for ReportMode {
             note: None,
             capture: None,
             capturing: false,
+            hide_no_collision: false,
         }
     }
 }
@@ -323,9 +328,13 @@ fn set_active(mode: &mut ReportMode, on: bool, mut ui: Query<&mut Visibility, Wi
 }
 
 /// Tab: target the next surface along the ray (through transparent and cut-out surfaces), wrapping to the front.
+/// C: shows or hides the red no-collision highlights.
 fn pick(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
     if keys.just_pressed(KeyCode::Tab) {
         mode.pick += 1;
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        mode.hide_no_collision = !mode.hide_no_collision;
     }
 }
 
@@ -409,7 +418,7 @@ fn probe(
         None => "nothing under the crosshair".into(),
     };
     text.0 = format!(
-        "REPORT MODE  1 texture/material  2 object  3 toggle collision\n{target}{}",
+        "REPORT MODE  1 texture/material  2 object  3 toggle collision  C red highlights\n{target}{}",
         if mode.last.is_empty() {
             String::new()
         } else {
