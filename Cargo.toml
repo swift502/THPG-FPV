@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["free_camera", "dlss", "audio"] }
+bevy = { version = "0.20.1", features = ["free_camera", "audio"] }
 bevy_framepace = "0.23.0"
 half = "2"
 libloading = "0.8"

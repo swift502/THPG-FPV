@@ -1,5 +1,6 @@
-//! Escape pause menu: a popup with General, Graphics and Debug tabs. While it is
-//! open, game time is paused and the other key bindings are off (see
+//! Escape pause menu: a popup with General and Display
+//! tabs. While it
+//! is open, game time is paused and the other key bindings are off (see
 //! [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
 //!
 //! The widgets are `bevy::ui_widgets` (headless: their state lives in the app's
@@ -9,7 +10,6 @@
 use std::f32::consts::TAU;
 
 use bevy::{
-    anti_alias::dlss::{DlssPerfQualityMode, DlssSuperResolutionSupported},
     ecs::system::SystemParam,
     input::{
         InputSystems,
@@ -28,13 +28,12 @@ use bevy::{
 };
 
 use crate::{
-    camera::{DisplaySettings, ExposureCompensation},
+    camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
     gi::GiSettings,
     hud::HudSettings,
     report::ReportMode,
     sky::SunAngles,
     video::VideoEffect,
-    world::{DetailDistance, LodMode, Unlit},
 };
 
 pub fn plugin(app: &mut App) {
@@ -51,7 +50,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::report::not_typing)
                 .run_if(not_editing),
         )
-        .add_systems(OnEnter(MenuState::Open), open)
+        .add_systems(OnEnter(MenuState::Open), (open, show_overlay_key))
         .add_systems(OnExit(MenuState::Open), close)
         .add_systems(
             Update,
@@ -98,19 +97,20 @@ const TOGGLE_ON: Color = Color::srgb_u8(0x89, 0xa0, 0xd2);
 const ACCENT: Color = Color::srgb_u8(0x86, 0xb1, 0xd0);
 const TRACK: Color = Color::srgb_u8(0x35, 0x2d, 0x28);
 const CONTROL: Color = Color::srgb_u8(0x23, 0x1c, 0x1a);
-#[allow(dead_code)] // no setting uses it at the moment
 const BUTTON_BORDER: Color = Color::srgb_u8(0x3c, 0x34, 0x2f);
 const BUTTON_HOVER: Color = Color::srgb_u8(0x2d, 0x26, 0x22);
 
 // Segoe MDL2 Assets glyphs.
+const ICON_GENERAL: &str = "\u{E713}";
 const ICON_DISPLAY: &str = "\u{E7F4}";
-const ICON_GRAPHICS: &str = "\u{E790}";
-const ICON_DEBUG: &str = "\u{EBE8}";
-const ICON_RESUME: &str = "\u{E768}";
+const ICON_SHORTCUTS: &str = "\u{E765}";
 const ICON_QUIT: &str = "\u{E7E8}";
 const ICON_CLOSE: &str = "\u{E711}";
 const ICON_CHEVRON: &str = "\u{E70D}";
 
+/// Vertical padding of a setting row, and the space above a section heading.
+const ROW_PAD: f32 = 5.0;
+const HEADING_GAP: f32 = 20.0;
 const TOGGLE_W: f32 = 40.0;
 const TOGGLE_H: f32 = 20.0;
 const KNOB: f32 = 14.0;
@@ -123,27 +123,27 @@ const NUMBER_W: f32 = 90.0;
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum MenuTab {
     #[default]
+    General,
     Display,
-    Graphics,
-    Debug,
+    Shortcuts,
 }
 
 impl MenuTab {
-    const ALL: [MenuTab; 3] = [MenuTab::Display, MenuTab::Graphics, MenuTab::Debug];
+    const ALL: [MenuTab; 3] = [MenuTab::General, MenuTab::Display, MenuTab::Shortcuts];
 
     fn label(self) -> &'static str {
         match self {
-            MenuTab::Display => "General",
-            MenuTab::Graphics => "Graphics",
-            MenuTab::Debug => "Debug",
+            MenuTab::General => "General",
+            MenuTab::Display => "Display",
+            MenuTab::Shortcuts => "Shortcuts",
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
+            MenuTab::General => ICON_GENERAL,
             MenuTab::Display => ICON_DISPLAY,
-            MenuTab::Graphics => ICON_GRAPHICS,
-            MenuTab::Debug => ICON_DEBUG,
+            MenuTab::Shortcuts => ICON_SHORTCUTS,
         }
     }
 }
@@ -154,41 +154,33 @@ enum Setting {
     WindowMode,
     Vsync,
     FpsCap,
-    Dlss,
-    DlssMode,
+    AntiAliasing,
     ShadowCascades,
-    DetailDistance,
     GiRays,
     Exposure,
     SunAzimuth,
     SunElevation,
-    Lod,
-    Unlit,
     ShowFps,
-    ShowHelp,
     ShowBake,
     Volume,
     VideoEffect,
 }
 
-const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
-const DLSS_MODES: [DlssPerfQualityMode; 6] = [
-    DlssPerfQualityMode::Auto,
-    DlssPerfQualityMode::Dlaa,
-    DlssPerfQualityMode::Quality,
-    DlssPerfQualityMode::Balanced,
-    DlssPerfQualityMode::Performance,
-    DlssPerfQualityMode::UltraPerformance,
+const WINDOW_MODES: [WindowChoice; 3] = [
+    WindowChoice::Windowed,
+    WindowChoice::Borderless,
+    WindowChoice::Fullscreen,
 ];
+const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
+const ANTI_ALIASING: [AntiAliasing; 3] =
+    [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
 const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
-const LOD_MODES: [LodMode; 3] = [LodMode::Auto, LodMode::FullDetail, LodMode::Lod];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 impl Setting {
     /// Slider minimum, maximum and step.
     fn range(self) -> (f32, f32, f32) {
         match self {
-            Setting::DetailDistance => (0.0, 300.0, 10.0),
             Setting::Exposure => (-8.0, 8.0, 0.5),
             Setting::SunAzimuth => (0.0, 359.0, 1.0),
             Setting::SunElevation => (-11.0, 89.0, 1.0),
@@ -198,18 +190,10 @@ impl Setting {
 
     fn options(self) -> &'static [&'static str] {
         match self {
-            Setting::WindowMode => &["Windowed", "Fullscreen borderless"],
+            Setting::WindowMode => &["Windowed", "Windowed borderless", "Fullscreen"],
             Setting::FpsCap => &["Off", "60", "120", "144", "165", "240"],
-            Setting::DlssMode => &[
-                "Auto",
-                "DLAA",
-                "Quality",
-                "Balanced",
-                "Performance",
-                "Ultra performance",
-            ],
+            Setting::AntiAliasing => &["Off", "FXAA", "SMAA"],
             Setting::ShadowCascades => &["Low", "Medium", "High"],
-            Setting::Lod => &["Auto", "Full detail", "LOD shells"],
             Setting::GiRays => &["Off", "Low", "Medium", "High", "Ultra"],
             Setting::VideoEffect => &["Off", "TRYP Digital", "libfpv"],
             _ => &[],
@@ -221,13 +205,9 @@ impl Setting {
 #[derive(SystemParam)]
 struct Settings<'w> {
     display: ResMut<'w, DisplaySettings>,
-    dlss_supported: Option<Res<'w, DlssSuperResolutionSupported>>,
     hud: ResMut<'w, HudSettings>,
     ev: ResMut<'w, ExposureCompensation>,
     sun: ResMut<'w, SunAngles>,
-    lod: ResMut<'w, LodMode>,
-    detail: ResMut<'w, DetailDistance>,
-    unlit: ResMut<'w, Unlit>,
     gi: ResMut<'w, GiSettings>,
     audio: ResMut<'w, crate::audio::AudioSettings>,
     video: ResMut<'w, VideoEffect>,
@@ -244,21 +224,14 @@ macro_rules! put {
 }
 
 impl Settings<'_> {
-    fn enabled(&self, s: Setting) -> bool {
-        match s {
-            Setting::Dlss => self.dlss_supported.is_some(),
-            Setting::DlssMode => self.dlss_supported.is_some() && self.display.dlss,
-            _ => true,
-        }
+    fn enabled(&self, _s: Setting) -> bool {
+        true
     }
 
     fn get_bool(&self, s: Setting) -> bool {
         match s {
             Setting::Vsync => self.display.vsync,
-            Setting::Dlss => self.display.dlss && self.dlss_supported.is_some(),
-            Setting::Unlit => self.unlit.0,
             Setting::ShowFps => self.hud.fps,
-            Setting::ShowHelp => self.hud.help,
             Setting::ShowBake => self.hud.bake,
             _ => false,
         }
@@ -267,10 +240,7 @@ impl Settings<'_> {
     fn set_bool(&mut self, s: Setting, v: bool) {
         match s {
             Setting::Vsync => put!(self.display.vsync, v),
-            Setting::Dlss => put!(self.display.dlss, v),
-            Setting::Unlit => put!(self.unlit.0, v),
             Setting::ShowFps => put!(self.hud.fps, v),
-            Setting::ShowHelp => put!(self.hud.help, v),
             Setting::ShowBake => put!(self.hud.bake, v),
             _ => {}
         }
@@ -278,7 +248,6 @@ impl Settings<'_> {
 
     fn get_f32(&self, s: Setting) -> f32 {
         match s {
-            Setting::DetailDistance => self.detail.0,
             Setting::Exposure => self.ev.0,
             Setting::SunAzimuth => self.sun.azimuth.rem_euclid(TAU).to_degrees(),
             Setting::SunElevation => self.sun.elevation.to_degrees(),
@@ -291,7 +260,6 @@ impl Settings<'_> {
         let (min, max, step) = s.range();
         let v = ((v / step).round() * step).clamp(min, max);
         match s {
-            Setting::DetailDistance => put!(self.detail.0, v),
             Setting::Exposure => put!(self.ev.0, v),
             Setting::SunAzimuth => put!(self.sun.azimuth, v.to_radians()),
             Setting::SunElevation => put!(self.sun.elevation, v.to_radians()),
@@ -302,17 +270,19 @@ impl Settings<'_> {
 
     fn get_choice(&self, s: Setting) -> usize {
         match s {
-            Setting::WindowMode => self.display.fullscreen as usize,
+            Setting::WindowMode => WINDOW_MODES
+                .iter()
+                .position(|&m| m == self.display.window_mode)
+                .unwrap_or(0),
             Setting::FpsCap => FPS_CAPS
                 .iter()
                 .position(|&c| c == self.display.fps_cap)
                 .unwrap_or(0),
-            Setting::DlssMode => DLSS_MODES
+            Setting::AntiAliasing => ANTI_ALIASING
                 .iter()
-                .position(|&m| m == self.display.dlss_mode)
+                .position(|&m| m == self.display.anti_aliasing)
                 .unwrap_or(0),
             Setting::ShadowCascades => self.display.shadow_cascades.clamp(2, 4) as usize - 2,
-            Setting::Lod => LOD_MODES.iter().position(|&m| m == *self.lod).unwrap_or(0),
             Setting::GiRays if !self.gi.enabled => 0,
             Setting::GiRays => GI_RAYS
                 .iter()
@@ -328,11 +298,10 @@ impl Settings<'_> {
 
     fn set_choice(&mut self, s: Setting, i: usize) {
         match s {
-            Setting::WindowMode => put!(self.display.fullscreen, i == 1),
+            Setting::WindowMode => put!(self.display.window_mode, WINDOW_MODES[i]),
             Setting::FpsCap => put!(self.display.fps_cap, FPS_CAPS[i]),
-            Setting::DlssMode => put!(self.display.dlss_mode, DLSS_MODES[i]),
+            Setting::AntiAliasing => put!(self.display.anti_aliasing, ANTI_ALIASING[i]),
             Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 2),
-            Setting::Lod => put!(*self.lod, LOD_MODES[i]),
             Setting::VideoEffect => put!(*self.video, VIDEO_EFFECTS[i]),
             Setting::GiRays => {
                 put!(self.gi.enabled, i > 0);
@@ -352,50 +321,14 @@ impl Settings<'_> {
                 format!("{v:.0}°")
             }
             Setting::Exposure => format!("{v:+.1} EV"),
-            Setting::DetailDistance => format!("{v:.0} m"),
             Setting::Volume => format!("{:.0} %", v * 100.0),
             Setting::WindowMode
             | Setting::FpsCap
-            | Setting::DlssMode
+            | Setting::AntiAliasing
             | Setting::ShadowCascades
-            | Setting::Lod
             | Setting::GiRays
             | Setting::VideoEffect => s.options()[self.get_choice(s)].into(),
             _ => String::new(),
-        }
-    }
-
-    fn description(&self, s: Setting) -> &'static str {
-        match s {
-            Setting::WindowMode => "Alt+Enter toggles",
-            Setting::Vsync => "Syncs frames to the display. Off for the lowest input lag",
-            Setting::FpsCap => "Limits the frame rate, waiting before input is read",
-            Setting::Dlss if self.dlss_supported.is_none() => "Needs an NVIDIA RTX GPU",
-            Setting::Dlss => "NVIDIA DLSS upscaling, also anti-aliases",
-            Setting::DlssMode => "Render resolution: lower is faster",
-            Setting::ShadowCascades => {
-                "Sharp sun shadows further out. Each step draws the scene once more"
-            }
-            Setting::DetailDistance => {
-                "How far past each zone full detail shows before its LOD shell. Lower is faster"
-            }
-            Setting::GiRays => {
-                "Bounced light. Higher traces more rays per light probe: smoother, fewer leaks, longer bakes. Rebakes"
-            }
-            Setting::Exposure => "Exposure compensation. + / - keys",
-            Setting::SunAzimuth => "Sun direction. Left / right arrows in free camera",
-            Setting::SunElevation => "Sun height. Up / down arrows in free camera",
-            Setting::Lod => {
-                "Which scenes show: full detail near zones, LOD shells further out. L key"
-            }
-            Setting::Unlit => "Shows textures without lighting. U key",
-            Setting::ShowFps => "Frame rate, top right",
-            Setting::ShowHelp => "Key bindings, bottom left",
-            Setting::ShowBake => "Lighting bake progress, bottom centre",
-            Setting::Volume => "Drone sound (libfpv)",
-            Setting::VideoEffect => {
-                "Drone camera look. TRYP Digital: digital goggles after the game TRYP. libfpv: its analog / digital link (F8 > Camera)"
-            }
         }
     }
 }
@@ -464,9 +397,6 @@ struct Control(Setting);
 struct ValueLabel(Setting);
 
 #[derive(Component)]
-struct Description(Setting);
-
-#[derive(Component)]
 struct ToggleKnob;
 
 #[derive(Component)]
@@ -486,6 +416,8 @@ struct DropdownOption(Setting, usize);
 enum Action {
     Resume,
     Quit,
+    /// Closes the menu and opens libfpv's overlay.
+    OpenOverlay,
 }
 
 /// Buttons that light up under the pointer.
@@ -542,9 +474,9 @@ fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                         ..default()
                     })
                     .with_children(|content| {
+                        general_page(content, &f);
                         display_page(content, &f);
-                        graphics_page(content, &f);
-                        debug_page(content, &f);
+                        shortcuts_page(content, &f);
                     });
             });
         });
@@ -683,26 +615,21 @@ fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
                 flex_grow: 1.0,
                 ..default()
             });
-            for (action, icon, label) in [
-                (Action::Resume, ICON_RESUME, "Resume"),
-                (Action::Quit, ICON_QUIT, "Quit"),
-            ] {
-                side.spawn((
-                    WButton,
-                    action,
-                    Hovered::default(),
-                    HoverBg {
-                        normal: Color::NONE,
-                        hover: SELECTED,
-                    },
-                    nav_item(),
-                    BackgroundColor(Color::NONE),
-                ))
-                .with_children(|b| {
-                    b.spawn(text(icon, &f.icons, 14.0, TEXT));
-                    b.spawn(text(label, &f.regular, 14.0, TEXT));
-                });
-            }
+            side.spawn((
+                WButton,
+                Action::Quit,
+                Hovered::default(),
+                HoverBg {
+                    normal: Color::NONE,
+                    hover: SELECTED,
+                },
+                nav_item(),
+                BackgroundColor(Color::NONE),
+            ))
+            .with_children(|b| {
+                b.spawn(text(ICON_QUIT, &f.icons, 14.0, TEXT));
+                b.spawn(text("Quit", &f.regular, 14.0, TEXT));
+            });
         });
 }
 
@@ -738,7 +665,7 @@ fn page(
             page.spawn(Node {
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
-                margin: UiRect::bottom(px(8.0)),
+                margin: UiRect::bottom(px(4.0)),
                 ..default()
             })
             .with_children(|title| {
@@ -807,7 +734,7 @@ fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, value: Opt
     page.spawn(Node {
         justify_content: JustifyContent::SpaceBetween,
         align_items: AlignItems::FlexEnd,
-        margin: UiRect::new(px(0.0), px(0.0), px(14.0), px(2.0)),
+        margin: UiRect::new(px(0.0), px(0.0), px(HEADING_GAP), px(4.0)),
         ..default()
     })
     .with_children(|h| {
@@ -818,43 +745,41 @@ fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, value: Opt
     });
 }
 
-/// A row: label and description on the left, `control` on the right.
+/// A row: label on the left, `control` on the right.
 fn row(
     page: &mut ChildSpawnerCommands,
     f: &UiFonts,
-    s: Setting,
     label: &str,
     control: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
-    page.spawn(Node {
+    page.spawn((Node {
         justify_content: JustifyContent::SpaceBetween,
         align_items: AlignItems::Center,
         column_gap: px(16.0),
-        padding: UiRect::vertical(px(7.0)),
+        padding: UiRect::vertical(px(ROW_PAD)),
         ..default()
-    })
-    .with_children(|r| {
-        r.spawn(Node {
-            flex_direction: FlexDirection::Column,
-            flex_shrink: 1.0,
-            ..default()
-        })
-        .with_children(|l| {
-            l.spawn(text(label, &f.semibold, 14.0, TEXT));
-            l.spawn((Description(s), text("", &f.regular, 12.0, MUTED)));
+    },))
+        .with_children(|r| {
+            r.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 1.0,
+                ..default()
+            })
+            .with_children(|l| {
+                l.spawn(text(label, &f.semibold, 14.0, TEXT));
+            });
+            r.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(12.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(control);
         });
-        r.spawn(Node {
-            align_items: AlignItems::Center,
-            column_gap: px(12.0),
-            flex_shrink: 0.0,
-            ..default()
-        })
-        .with_children(control);
-    });
 }
 
 fn toggle(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
-    row(page, f, s, label, |c| {
+    row(page, f, label, |c| {
         c.spawn((
             Checkbox,
             Control(s),
@@ -887,7 +812,7 @@ fn toggle(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
 
 fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
     let (min, max, step) = s.range();
-    row(page, f, s, label, |c| {
+    row(page, f, label, |c| {
         c.spawn((
             ValueLabel(s),
             text("", &f.regular, 13.0, TEXT),
@@ -948,7 +873,7 @@ fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
 #[allow(dead_code)] // no setting uses it at the moment
 /// A text field for typed values: Enter or clicking away applies, Escape reverts.
 fn number(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
-    row(page, f, s, label, |c| {
+    row(page, f, label, |c| {
         c.spawn((
             Node {
                 width: px(NUMBER_W),
@@ -993,7 +918,7 @@ fn number(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
 }
 
 fn dropdown(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
-    row(page, f, s, label, |c| {
+    row(page, f, label, |c| {
         c.spawn((
             Dropdown,
             Hovered::default(),
@@ -1079,30 +1004,24 @@ fn dropdown(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &st
     });
 }
 
-#[allow(dead_code)] // no setting uses it at the moment
 fn button_row(
     page: &mut ChildSpawnerCommands,
     f: &UiFonts,
     action: Action,
     label: &str,
-    description: &str,
     caption: &str,
 ) {
     page.spawn(Node {
         justify_content: JustifyContent::SpaceBetween,
         align_items: AlignItems::Center,
-        padding: UiRect::vertical(px(7.0)),
+        padding: UiRect::vertical(px(ROW_PAD)),
         ..default()
     })
     .with_children(|r| {
-        r.spawn(Node {
-            flex_direction: FlexDirection::Column,
-            ..default()
-        })
-        .with_children(|l| {
-            l.spawn(text(label, &f.semibold, 14.0, TEXT));
-            l.spawn(text(description, &f.regular, 12.0, MUTED));
-        });
+        let mut l = r.spawn(text(label, &f.semibold, 14.0, TEXT));
+        if action == Action::OpenOverlay {
+            l.insert(OverlayKeyLabel(label.into()));
+        }
         r.spawn((
             WButton,
             action,
@@ -1128,41 +1047,77 @@ fn button_row(
 
 fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
     page(content, f, MenuTab::Display, |p| {
+        heading(p, f, "Window", None);
         dropdown(p, f, Setting::WindowMode, "Window mode");
         toggle(p, f, Setting::Vsync, "V-sync");
         dropdown(p, f, Setting::FpsCap, "Frame rate cap");
-        heading(p, f, "DLSS", None);
-        toggle(p, f, Setting::Dlss, "DLSS");
-        dropdown(p, f, Setting::DlssMode, "DLSS mode");
-        heading(p, f, "Video feed", None);
+        heading(p, f, "Image", None);
+        slider(p, f, Setting::Exposure, "Exposure");
         dropdown(p, f, Setting::VideoEffect, "Video effect");
-        heading(p, f, "Audio", None);
-        slider(p, f, Setting::Volume, "Volume");
-    });
-}
-
-fn graphics_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
-    page(content, f, MenuTab::Graphics, |p| {
+        heading(p, f, "Graphics", None);
         dropdown(p, f, Setting::ShadowCascades, "Shadows");
         dropdown(p, f, Setting::GiRays, "Global illumination");
-        slider(p, f, Setting::DetailDistance, "Detail distance");
+        dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     });
 }
 
-fn debug_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
-    page(content, f, MenuTab::Debug, |p| {
-        heading(p, f, "Lighting", None);
-        slider(p, f, Setting::Exposure, "Exposure");
+fn general_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
+    page(content, f, MenuTab::General, |p| {
+        heading(p, f, "Drone", None);
+        button_row(p, f, Action::OpenOverlay, "Drone settings", "Open");
+        heading(p, f, "Audio", None);
+        slider(p, f, Setting::Volume, "Volume");
+        heading(p, f, "World", None);
         slider(p, f, Setting::SunAzimuth, "Sun azimuth");
         slider(p, f, Setting::SunElevation, "Sun elevation");
-        toggle(p, f, Setting::Unlit, "Unlit");
-        heading(p, f, "World", None);
-        dropdown(p, f, Setting::Lod, "Level of detail");
-        heading(p, f, "Overlay", None);
+        heading(p, f, "Debug", None);
         toggle(p, f, Setting::ShowFps, "Show FPS");
-        toggle(p, f, Setting::ShowHelp, "Show controls help");
         toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
     });
+}
+
+/// A shortcut: its action on the left, its keys on the right.
+fn shortcut(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, keys: &str) {
+    row(page, f, label, |c| {
+        c.spawn((
+            Node {
+                padding: UiRect::axes(px(8.0), px(3.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(4.0)),
+                ..default()
+            },
+            BackgroundColor(CONTROL),
+            BorderColor::all(BUTTON_BORDER),
+        ))
+        .with_children(|k| {
+            k.spawn(text(keys, &f.regular, 13.0, TEXT));
+        });
+    });
+}
+
+fn shortcuts_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
+    page(content, f, MenuTab::Shortcuts, |p| {
+        heading(p, f, "Drone", None);
+        shortcut(p, f, "Respawn", "R");
+        shortcut(p, f, "Free camera toggle", "Space");
+        heading(p, f, "Free camera", None);
+        shortcut(p, f, "Fly", "W A S D");
+        shortcut(p, f, "Down / up", "Q / E");
+        shortcut(p, f, "Faster", "Shift");
+        shortcut(p, f, "Look around", "Mouse");
+        shortcut(p, f, "Speed up / slow down", "Mouse wheel");
+    });
+}
+
+/// Shows libfpv's overlay key (players can rebind it in the overlay) after the label.
+#[derive(Component)]
+struct OverlayKeyLabel(String);
+
+fn show_overlay_key(mut labels: Query<(&OverlayKeyLabel, &mut Text)>) {
+    let key = crate::fpv::overlay_key_name();
+    for (label, mut text) in &mut labels {
+        text.0 = format!("{} ({key})", label.0);
+    }
 }
 
 /// Not while libfpv's overlay is open: Esc closes that.
@@ -1234,6 +1189,12 @@ fn on_activate(
             Action::Resume => next.set(MenuState::Closed),
             Action::Quit => {
                 exit.write(AppExit::Success);
+            }
+            Action::OpenOverlay => {
+                next.set(MenuState::Closed);
+                if let Some(api) = crate::fpv::api() {
+                    unsafe { (api.overlay_set_open)(1) };
+                }
             }
         }
     } else if let Ok(t) = tabs.get(entity) {
@@ -1337,8 +1298,7 @@ fn sync(
             Without<SliderFill>,
         ),
     >,
-    mut labels: Query<(&ValueLabel, &mut Text), Without<Description>>,
-    mut descriptions: Query<(&Description, &mut Text), Without<ValueLabel>>,
+    mut labels: Query<(&ValueLabel, &mut Text)>,
     options: Query<(&DropdownOption, &Children)>,
     mut option_text: Query<&mut TextColor>,
 ) {
@@ -1418,12 +1378,6 @@ fn sync(
         let value = settings.format(label.0);
         if text.0 != value {
             text.0 = value;
-        }
-    }
-    for (description, mut text) in &mut descriptions {
-        let value = settings.description(description.0);
-        if text.0 != value {
-            text.0 = value.into();
         }
     }
     for (&DropdownOption(s, i), children) in &options {

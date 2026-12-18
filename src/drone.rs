@@ -17,8 +17,8 @@ use std::{
 };
 
 use bevy::{
-    anti_alias::dlss::Dlss, camera_controller::free_camera::FreeCameraState,
-    gltf::GltfMaterialName, prelude::*, world_serialization::WorldInstanceReady,
+    camera_controller::free_camera::FreeCameraState, gltf::GltfMaterialName, prelude::*,
+    world_serialization::WorldInstanceReady,
 };
 
 use crate::{
@@ -43,8 +43,8 @@ pub fn plugin(app: &mut App) {
         .insert_resource(NoCollision::load())
         .add_systems(Startup, start_in_drone)
         .add_observer(zone_loaded)
-        .add_systems(OnEnter(CamMode::Drone), (enter_drone, reset_dlss))
-        .add_systems(OnEnter(CamMode::Free), (enter_free, reset_dlss))
+        .add_systems(OnEnter(CamMode::Drone), enter_drone)
+        .add_systems(OnEnter(CamMode::Free), enter_free)
         .add_systems(
             Update,
             (
@@ -364,13 +364,6 @@ fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
         }
     }
     best.map(|y| Vec3::new(origin.x, y, origin.z))
-}
-
-/// Switching modes is a camera cut: DLSS's past frames no longer apply.
-fn reset_dlss(mut dlss: Query<&mut Dlss>) {
-    for mut dlss in &mut dlss {
-        dlss.reset = true;
-    }
 }
 
 /// Queued rather than the state's default, so entering runs once the camera exists.

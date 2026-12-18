@@ -459,6 +459,58 @@ pub struct OverlayInput {
     pub open: bool,
 }
 
+/// libfpv's data folder (settings, EEPROMs), as passed to init.
+static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// The key that opens the overlay, as players bind it in the overlay: libfpv has no getter, so it
+/// is read from `overlayToggleKey` in its settings.json. F8 when unset.
+pub fn overlay_key_name() -> String {
+    let path = DATA_DIR
+        .get()
+        .cloned()
+        .or_else(|| std::env::var_os("APPDATA").map(|d| std::path::Path::new(&d).join("libfpv")))
+        .map(|d| d.join("settings.json"));
+    let key = path
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("overlayToggleKey")?.as_i64())
+        .unwrap_or(280) as i32;
+    key_name(key)
+}
+
+/// A `fpv_key` code's label.
+fn key_name(key: i32) -> String {
+    const NAMED: [&str; 17] = [
+        "Left",
+        "Right",
+        "Up",
+        "Down",
+        "Page Up",
+        "Page Down",
+        "Home",
+        "End",
+        "Insert",
+        "Delete",
+        "Backspace",
+        "Left Shift",
+        "Right Shift",
+        "Left Ctrl",
+        "Right Ctrl",
+        "Left Alt",
+        "Right Alt",
+    ];
+    match key {
+        9 => "Tab".into(),
+        13 => "Enter".into(),
+        27 => "Esc".into(),
+        32 => "Space".into(),
+        48..=57 | 65..=90 => char::from(key as u8).to_string(),
+        256..=272 => NAMED[(key - 256) as usize].into(),
+        273..=284 => format!("F{}", key - 272),
+        _ => "F8".into(),
+    }
+}
+
 /// Run condition: the overlay doesn't take the keyboard and mouse.
 pub fn overlay_released(overlay: Res<OverlayInput>) -> bool {
     !overlay.wants_input
@@ -527,7 +579,9 @@ fn init() -> Fpv {
         (api.global_config_defaults)(&mut config);
         let mut dir = [0 as c_char; 1024];
         if (api.shared_data_dir)(dir.as_mut_ptr(), dir.len() as u32) == 0 {
-            config.data_dir = leak(&CStr::from_ptr(dir.as_ptr()).to_string_lossy());
+            let dir = CStr::from_ptr(dir.as_ptr()).to_string_lossy();
+            let _ = DATA_DIR.set(dir.as_ref().into());
+            config.data_dir = leak(&dir);
         }
         config.coords = (api.coords_preset)(COORDS_Y_UP_RIGHT_HANDED, 1.0);
         config.log = Some(log);
@@ -564,20 +618,7 @@ fn terminate(fpv: Res<Fpv>) {
 }
 
 /// Our own keys, kept from libfpv while it doesn't have the keyboard.
-const OWN_KEYS: [KeyCode; 12] = [
-    KeyCode::Escape,
-    KeyCode::Space,
-    KeyCode::KeyR,
-    KeyCode::KeyF,
-    KeyCode::KeyU,
-    KeyCode::KeyL,
-    KeyCode::KeyM,
-    KeyCode::KeyB,
-    KeyCode::Equal,
-    KeyCode::Minus,
-    KeyCode::NumpadAdd,
-    KeyCode::NumpadSubtract,
-];
+const OWN_KEYS: [KeyCode; 3] = [KeyCode::Escape, KeyCode::Space, KeyCode::KeyR];
 
 /// `fpv_key`: letters and digits by physical position, as uppercase ASCII.
 fn key_code(key: KeyCode) -> Option<i32> {

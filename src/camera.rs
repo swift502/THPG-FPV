@@ -1,25 +1,25 @@
 //! Free-fly camera with auto exposure, tonemapping and bloom, and the display
-//! settings (vsync, frame cap, DLSS).
+//! settings (vsync, frame cap, anti-aliasing). The cursor is hidden and locked
+//! while the window is focused and nothing needs it (see [`cursor_free`]); the
+//! free camera then looks around with the mouse.
 
 use bevy::{
-    anti_alias::dlss::{
-        Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature, DlssSuperResolutionSupported,
+    anti_alias::{
+        fxaa::{Fxaa, Sensitivity},
+        smaa::{Smaa, SmaaPreset},
     },
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
-    core_pipeline::{
-        prepass::{DepthPrepass, MotionVectorPrepass},
-        tonemapping::Tonemapping,
-    },
-    input::keyboard::Key,
+    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
+    core_pipeline::tonemapping::Tonemapping,
+    input::{keyboard::NativeKeyCode, mouse::AccumulatedMouseMotion},
     light::AtmosphereEnvironmentMapLight,
     pbr::AtmosphereSettings,
     post_process::{auto_exposure::AutoExposure, bloom::Bloom},
     prelude::*,
-    render::{
-        camera::{MipBias, TemporalJitter},
-        view::ColorGrading,
+    render::view::ColorGrading,
+    window::{
+        CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow,
+        VideoModeSelection, WindowMode,
     },
-    window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
 use bevy_framepace::{FramepaceSettings, Limiter};
 
@@ -33,19 +33,15 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (
-                    adjust_exposure.run_if(crate::menu::controls_active),
-                    apply_exposure.run_if(resource_changed::<ExposureCompensation>),
-                )
-                    .chain(),
-                toggle_fullscreen,
+                apply_exposure.run_if(resource_changed::<ExposureCompensation>),
                 apply_display.run_if(resource_changed::<DisplaySettings>),
+                grab_cursor,
+                free_look,
             ),
         );
 }
 
-/// Auto exposure compensation in EV: + / - (by character, so any keyboard
-/// layout, or the numpad). Positive is brighter. `THPG_EV` sets the start value.
+/// Auto exposure compensation in EV; the pause menu edits it. Positive is brighter. `THPG_EV` sets the start value.
 #[derive(Resource)]
 pub struct ExposureCompensation(pub f32);
 
@@ -60,25 +56,8 @@ impl Default for ExposureCompensation {
     }
 }
 
-const EV_STEP: f32 = 0.5;
 /// Start exposure compensation; the PBR lighting runs a little bright without GI.
 const DEFAULT_EV: f32 = -1.5;
-
-fn adjust_exposure(keys: Res<ButtonInput<Key>>, mut compensation: ResMut<ExposureCompensation>) {
-    let mut delta = 0.0;
-    for key in keys.get_just_pressed() {
-        if let Key::Character(c) = key {
-            match c.as_str() {
-                "+" | "=" => delta += 1.0,
-                "-" => delta -= 1.0,
-                _ => {}
-            }
-        }
-    }
-    if delta != 0.0 {
-        compensation.0 = (compensation.0 + delta * EV_STEP).clamp(-8.0, 8.0);
-    }
-}
 
 /// Applied as the camera's colour grading exposure, which the tonemapper adds
 /// to the auto exposure result.
@@ -86,17 +65,32 @@ fn apply_exposure(compensation: Res<ExposureCompensation>, mut grading: Single<&
     grading.global.exposure = compensation.0;
 }
 
-/// Presentation and upscaling; the pause menu edits them.
+/// Post-process anti-aliasing, at fixed quality: FXAA High, SMAA High (Bevy's defaults).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AntiAliasing {
+    Off,
+    Fxaa,
+    Smaa,
+}
+
+/// Window mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowChoice {
+    Windowed,
+    /// Borderless window covering the monitor.
+    Borderless,
+    /// Exclusive fullscreen at the monitor's current video mode.
+    Fullscreen,
+}
+
+/// Presentation and image quality; the pause menu edits them.
 #[derive(Resource, Clone, Copy)]
 pub struct DisplaySettings {
-    /// Borderless fullscreen on the window's monitor (Alt+Enter), else windowed.
-    pub fullscreen: bool,
+    pub window_mode: WindowChoice,
     pub vsync: bool,
     /// Frame rate limit, 0 for none.
     pub fps_cap: u32,
-    /// DLSS upscaling, where supported (an NVIDIA RTX GPU).
-    pub dlss: bool,
-    pub dlss_mode: DlssPerfQualityMode,
+    pub anti_aliasing: AntiAliasing,
     /// Sun shadow cascades, 1 to 4. Each draws the scene once more, the main CPU cost.
     pub shadow_cascades: u32,
 }
@@ -104,37 +98,27 @@ pub struct DisplaySettings {
 impl Default for DisplaySettings {
     fn default() -> Self {
         // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read.
-        // `THPG_FPS_CAP` (0 for none), `THPG_DLSS=1` and `THPG_CASCADES` override, for benchmarking.
+        // `THPG_FPS_CAP` (0 for none) and `THPG_CASCADES` override, for benchmarking.
         let env = |name| {
             std::env::var(name)
                 .ok()
                 .and_then(|v| v.trim().parse::<u32>().ok())
         };
         Self {
-            fullscreen: false,
+            window_mode: WindowChoice::Borderless,
             vsync: false,
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
-            dlss: env("THPG_DLSS").is_some_and(|v| v != 0),
-            dlss_mode: DlssPerfQualityMode::Performance,
+            anti_aliasing: AntiAliasing::Smaa,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
         }
     }
 }
 
-/// Alt+Enter, also while the menu is open.
-fn toggle_fullscreen(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<DisplaySettings>) {
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    if alt && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
-        settings.fullscreen = !settings.fullscreen;
-    }
-}
-
 fn apply_display(
     settings: Res<DisplaySettings>,
-    supported: Option<Res<DlssSuperResolutionSupported>>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
     mut framepace: ResMut<FramepaceSettings>,
-    camera: Single<(Entity, Option<&mut Dlss>), With<Camera3d>>,
+    camera: Single<Entity, With<Camera3d>>,
     mut commands: Commands,
 ) {
     let present_mode = if settings.vsync {
@@ -145,10 +129,12 @@ fn apply_display(
     if window.present_mode != present_mode {
         window.present_mode = present_mode;
     }
-    let mode = if settings.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
+    let mode = match settings.window_mode {
+        WindowChoice::Windowed => WindowMode::Windowed,
+        WindowChoice::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+        WindowChoice::Fullscreen => {
+            WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
+        }
     };
     if window.mode != mode {
         window.mode = mode;
@@ -157,35 +143,22 @@ fn apply_display(
         0 => Limiter::Off,
         fps => Limiter::from_framerate(fps as f64),
     };
-    // DLSS renders fewer pixels and upscales (and anti-aliases)
-    let (entity, dlss) = camera.into_inner();
-    match (settings.dlss && supported.is_some(), dlss) {
-        (true, Some(mut dlss)) if dlss.perf_quality_mode != settings.dlss_mode => {
-            dlss.perf_quality_mode = settings.dlss_mode;
-        }
-        (true, None) => {
-            commands.entity(entity).insert((
-                Dlss::<DlssSuperResolutionFeature> {
-                    perf_quality_mode: settings.dlss_mode,
-                    ..default()
-                },
-                Msaa::Off,
-            ));
-        }
-        // also drop what DLSS pulled in: left behind, the jitter would shake the image
-        (false, Some(_)) => {
-            commands
-                .entity(entity)
-                .remove::<(
-                    Dlss,
-                    TemporalJitter,
-                    MipBias,
-                    DepthPrepass,
-                    MotionVectorPrepass,
-                )>()
-                .insert(Msaa::default());
-        }
-        _ => {}
+    let mut camera = commands.entity(*camera);
+    if settings.anti_aliasing == AntiAliasing::Fxaa {
+        camera.insert(Fxaa {
+            enabled: true,
+            edge_threshold: Sensitivity::High,
+            edge_threshold_min: Sensitivity::High,
+        });
+    } else {
+        camera.remove::<Fxaa>();
+    }
+    if settings.anti_aliasing == AntiAliasing::Smaa {
+        camera.insert(Smaa {
+            preset: SmaaPreset::High,
+        });
+    } else {
+        camera.remove::<Smaa>();
     }
 }
 
@@ -197,6 +170,8 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
     });
     commands.spawn((
         Camera3d::default(),
+        // no MSAA (Bevy's default is 4x): anti-aliasing is post-process only
+        Msaa::Off,
         // the libfpv overlay's 2D camera draws later
         IsDefaultUiCamera,
         transform,
@@ -204,9 +179,16 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
             far: 5000.0,
             ..default()
         }),
+        // WASD, Q / E, Shift and the wheel only: no cursor grab keys (see free_look), view snaps or reverse
         FreeCamera {
             walk_speed: 12.0,
             run_speed: 45.0,
+            mouse_key_cursor_grab: NO_BUTTON,
+            keyboard_key_toggle_cursor_grab: NO_KEY,
+            key_snap_reverse: NO_KEY,
+            axis_top: NO_KEY,
+            axis_right: NO_KEY,
+            axis_front: NO_KEY,
             ..default()
         },
         // Metering range in log2 luminance of the (pre-exposed) HDR image. Its
@@ -228,6 +210,62 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
     ));
+}
+
+/// Unbinds a free camera key.
+const NO_KEY: KeyCode = KeyCode::Unidentified(NativeKeyCode::Unidentified);
+/// Unbinds a free camera mouse button.
+const NO_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
+
+/// Whether something needs the cursor: the pause menu, libfpv's overlay or a report note.
+fn cursor_free(
+    menu: &State<crate::menu::MenuState>,
+    overlay: &crate::fpv::OverlayInput,
+    report: Res<crate::report::ReportMode>,
+) -> bool {
+    *menu.get() != crate::menu::MenuState::Closed
+        || overlay.open
+        || overlay.wants_input
+        || !crate::report::not_typing(report)
+}
+
+/// Hides and locks the cursor while the window is focused and nothing needs it.
+fn grab_cursor(
+    window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    menu: Res<State<crate::menu::MenuState>>,
+    overlay: Res<crate::fpv::OverlayInput>,
+    report: Res<crate::report::ReportMode>,
+) {
+    let (window, mut cursor) = window.into_inner();
+    let hide = window.focused && !cursor_free(&menu, &overlay, report);
+    let grab = if hide {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.visible == hide || cursor.grab_mode != grab {
+        cursor.visible = !hide;
+        cursor.grab_mode = grab;
+    }
+}
+
+/// Mouse look for the free camera, whenever it's active and the cursor is grabbed (Bevy's controller only looks
+/// while a grab button is held).
+fn free_look(
+    motion: Res<AccumulatedMouseMotion>,
+    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    camera: Single<(&mut Transform, &mut FreeCameraState, &FreeCamera)>,
+) {
+    let (mut transform, mut state, config) = camera.into_inner();
+    if !state.enabled || cursor.visible || motion.delta == Vec2::ZERO {
+        return;
+    }
+    // Bevy's controller: 1/180 radian per dot, times the sensitivity
+    let scale = config.sensitivity / 180.0;
+    state.pitch = (state.pitch - motion.delta.y * scale)
+        .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+    state.yaw -= motion.delta.x * scale;
+    transform.rotation = Quat::from_euler(EulerRot::ZYX, 0.0, state.yaw, state.pitch);
 }
 
 /// `THPG_CAM="x,y,z,tx,ty,tz"` overrides the start view (eye, target).

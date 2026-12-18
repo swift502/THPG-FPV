@@ -1,6 +1,7 @@
 //! Loads `assets/world.json` and spawns every world segment's full-detail and
-//! LOD scenes, switching between them by distance with Bevy's
-//! [`VisibilityRange`] (dithered crossfade).
+//! LOD scenes. Each mesh gets a [`VisibilityRange`]: full detail within the
+//! zone's radius plus [`DETAIL_DISTANCE`] of its centre, then a dithered
+//! crossfade to its LOD shell.
 
 use std::collections::HashMap;
 
@@ -18,27 +19,11 @@ use serde::Deserialize;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
-        .init_resource::<LodMode>()
-        .init_resource::<DetailDistance>()
         .init_resource::<Unlit>()
         .add_systems(Startup, spawn_zones)
         .add_systems(
             Update,
-            (
-                (
-                    toggle_lod.run_if(crate::menu::controls_active),
-                    apply_lod.run_if(
-                        resource_changed::<LodMode>.or_else(resource_changed::<DetailDistance>),
-                    ),
-                )
-                    .chain(),
-                (
-                    toggle_unlit.run_if(crate::menu::controls_active),
-                    apply_unlit.run_if(resource_changed::<Unlit>),
-                )
-                    .chain(),
-                animate_water,
-            ),
+            (apply_unlit.run_if(resource_changed::<Unlit>), animate_water),
         );
 }
 
@@ -52,8 +37,7 @@ struct Water;
 const WATER_TILING: f32 = 1.0;
 const WATER_DRIFT: Vec2 = Vec2::new(0.012, 0.007);
 
-/// Shows the map unlit (U), to check textures without lighting.
-/// `THPG_UNLIT=1` starts in this mode.
+/// Shows the map unlit, to check textures without lighting: `THPG_UNLIT=1`.
 #[derive(Resource)]
 pub struct Unlit(pub bool);
 
@@ -62,27 +46,6 @@ impl Default for Unlit {
         Self(std::env::var("THPG_UNLIT").is_ok_and(|v| v == "1"))
     }
 }
-
-/// Full detail is kept within a zone's radius plus this distance from its centre, in metres; LOD shells beyond.
-/// Lower is faster: fewer meshes to draw, for the camera and every shadow cascade. The pause menu edits it.
-#[derive(Resource, Clone, Copy, PartialEq)]
-pub struct DetailDistance(pub f32);
-
-impl Default for DetailDistance {
-    fn default() -> Self {
-        // `THPG_DETAIL` overrides, for benchmarking
-        Self(
-            std::env::var("THPG_DETAIL")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(100.0),
-        )
-    }
-}
-/// Width of the crossfade between full detail and the LOD shell.
-const FADE: f32 = 40.0;
-/// Beyond the camera's far plane.
-const FAR: f32 = 1.0e6;
 
 #[derive(Deserialize, Resource)]
 pub struct WorldManifest {
@@ -95,13 +58,13 @@ pub struct ZoneEntry {
     pub spawn: [f32; 3],
     pub glb: String,
     pub lod_glb: Option<String>,
+    pub center: [f32; 3],
     /// Horizontal half-diagonal of the full-detail bounds. The converter
     /// places every mesh's origin at the zone centre, so `VisibilityRange`
-    /// distances are measured from there.
+    /// measures from there.
     pub radius: f32,
-    pub center: [f32; 3],
-    /// The world segment this zone is part of: it shares that segment's
-    /// centre and radius, and its LOD shell stands in for this zone too.
+    /// The world segment this zone is part of: it switches detail with that
+    /// segment, and its LOD shell stands in for this zone too.
     pub lod_parent: Option<String>,
 }
 
@@ -112,60 +75,45 @@ pub const SHADOW_LAYER: usize = 1;
 #[derive(Component)]
 pub struct ShadowProxy;
 
-/// Which scenes are shown (L cycles).
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LodMode {
-    /// Full detail near each zone, its LOD shell further away.
-    #[default]
-    Auto,
-    FullDetail,
-    Lod,
-}
-
-impl LodMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            LodMode::Auto => "auto",
-            LodMode::FullDetail => "full detail",
-            LodMode::Lod => "LOD",
-        }
-    }
-}
+/// Full detail is kept within a zone's radius plus this distance from its centre, in metres; LOD shells beyond.
+const DETAIL_DISTANCE: f32 = 100.0;
+/// Width of the crossfade between full detail and the LOD shell.
+const FADE: f32 = 40.0;
+/// Beyond the camera's far plane.
+const FAR: f32 = 1.0e6;
 
 /// Every mesh of a zone's full-detail scene or LOD shell.
 #[derive(Component, Clone, Copy)]
 pub struct ZoneMesh {
     pub lod: bool,
-    /// Whether the zone has a LOD shell to switch to.
+    /// Whether the zone has a LOD shell to switch to (its own or its segment's).
     has_lod: bool,
     /// Horizontal half-diagonal of the zone's full-detail bounds.
     radius: f32,
 }
 
 impl ZoneMesh {
-    fn range(self, mode: LodMode, detail: DetailDistance) -> VisibilityRange {
+    fn range(self) -> VisibilityRange {
         // distance from the zone centre at which full detail hands over to the LOD shell
-        let switch = self.radius + detail.0;
-        let always = VisibilityRange::abrupt(0.0, FAR);
-        let never = VisibilityRange::abrupt(0.0, 0.0);
-        match mode {
-            LodMode::Auto if !self.has_lod => always,
-            LodMode::Auto if self.lod => VisibilityRange {
+        let switch = self.radius + DETAIL_DISTANCE;
+        if !self.has_lod {
+            VisibilityRange::abrupt(0.0, FAR)
+        } else if self.lod {
+            VisibilityRange {
                 start_margin: switch..switch + FADE,
                 end_margin: FAR..FAR,
                 use_aabb: false,
-            },
-            LodMode::Auto => VisibilityRange {
+            }
+        } else {
+            VisibilityRange {
                 start_margin: 0.0..0.0,
                 end_margin: switch..switch + FADE,
                 use_aabb: false,
-            },
-            LodMode::FullDetail if self.lod => never,
-            LodMode::Lod if !self.lod && self.has_lod => never,
-            _ => always,
+            }
         }
     }
 }
+
 /// On a zone's scene roots: the zone's world.json key.
 #[derive(Component)]
 pub struct ZoneName(pub String);
@@ -225,8 +173,7 @@ fn spawn_zones(
     }
 }
 
-/// Runs once per loaded scene. Gives every mesh its LOD range (ranges don't
-/// propagate to children), and the game's layered material where the
+/// Runs once per loaded scene. Gives every mesh its LOD range, and gives it the game's layered material where the
 /// converter wrote a recipe. The converter also stores the game's baked
 /// lighting as the glTF occlusion texture for generic viewers; it isn't
 /// ambient occlusion, so drop it here.
@@ -234,8 +181,6 @@ fn spawn_zones(
 fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
-    mode: Res<LodMode>,
-    detail: Res<DetailDistance>,
     unlit: Res<Unlit>,
     zones: Query<(&ZoneMesh, &ZoneDir)>,
     children: Query<&Children>,
@@ -262,9 +207,7 @@ fn prepare_zone_meshes(
     };
     for entity in children.iter_descendants(ready.entity) {
         if let Ok((mesh, MeshMaterial3d(material), name, extras)) = mesh_materials.get(entity) {
-            commands
-                .entity(entity)
-                .insert((zone, zone.range(*mode, *detail)));
+            commands.entity(entity).insert((zone, zone.range()));
             if let Some(extras) = extras
                 && let Some(handle) = layers::layered(
                     material,
@@ -296,14 +239,7 @@ fn prepare_zone_meshes(
                         m,
                         blend_layered,
                     )));
-                    shadow_proxy(
-                        &mut commands,
-                        entity,
-                        mesh,
-                        MeshMaterial3d(handle),
-                        zone.range(*mode, *detail),
-                        zone,
-                    );
+                    shadow_proxy(&mut commands, entity, mesh, MeshMaterial3d(handle), zone);
                 } else {
                     e.insert(MeshMaterial3d(handle));
                 }
@@ -338,7 +274,6 @@ fn prepare_zone_meshes(
                     entity,
                     mesh,
                     MeshMaterial3d(material.clone()),
-                    zone.range(*mode, *detail),
                     zone,
                 );
             }
@@ -348,13 +283,13 @@ fn prepare_zone_meshes(
 
 /// Blend materials can't be bindless (see [BlendCache]), so each is its own bind group, and every shadow cascade
 /// would switch between them: at four cascades that cost a third of the frame rate. Instead the blended mesh casts
-/// no shadow, and a copy with the original bindless material that only the sun sees ([SHADOW_LAYER]) casts it.
+/// no shadow, and a copy with the original bindless material that only the sun sees ([SHADOW_LAYER]) casts it. It
+/// inherits the mesh's visibility and gets its LOD range.
 fn shadow_proxy(
     commands: &mut Commands,
     entity: Entity,
     mesh: &Mesh3d,
     material: impl Bundle,
-    range: VisibilityRange,
     zone: ZoneMesh,
 ) {
     commands.entity(entity).insert(NotShadowCaster);
@@ -364,7 +299,7 @@ fn shadow_proxy(
         material,
         RenderLayers::layer(SHADOW_LAYER),
         zone,
-        range,
+        zone.range(),
         ChildOf(entity),
     ));
 }
@@ -403,12 +338,6 @@ fn animate_water(
     }
 }
 
-fn toggle_unlit(keys: Res<ButtonInput<KeyCode>>, mut unlit: ResMut<Unlit>) {
-    if keys.just_pressed(KeyCode::KeyU) {
-        unlit.0 = !unlit.0;
-    }
-}
-
 fn apply_unlit(
     unlit: Res<Unlit>,
     meshes: Query<&MeshMaterial3d<StandardMaterial>, With<ZoneMesh>>,
@@ -438,48 +367,20 @@ fn apply_unlit(
 
 /// How many world segments show full detail and how many their LOD shell, from `eye`. A segment crossfading
 /// between the two counts as both.
-pub fn detail_counts(
-    manifest: &WorldManifest,
-    mode: LodMode,
-    detail: DetailDistance,
-    eye: Vec3,
-) -> (usize, usize) {
+pub fn detail_counts(manifest: &WorldManifest, eye: Vec3) -> (usize, usize) {
     let (mut full, mut lod) = (0, 0);
     for zone in manifest.zones.values().filter(|z| z.lod_parent.is_none()) {
-        let (f, l) = match mode {
-            LodMode::FullDetail => (true, false),
-            LodMode::Lod => (zone.lod_glb.is_none(), zone.lod_glb.is_some()),
-            LodMode::Auto if zone.lod_glb.is_none() => (true, false),
-            LodMode::Auto => {
-                let switch = zone.radius + detail.0;
-                let d = eye.distance(Vec3::from(zone.center));
-                (d < switch + FADE, d > switch)
-            }
+        let (f, l) = if zone.lod_glb.is_none() {
+            (true, false)
+        } else {
+            let switch = zone.radius + DETAIL_DISTANCE;
+            let d = eye.distance(Vec3::from(zone.center));
+            (d < switch + FADE, d > switch)
         };
         full += f as usize;
         lod += l as usize;
     }
     (full, lod)
-}
-
-fn toggle_lod(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<LodMode>) {
-    if keys.just_pressed(KeyCode::KeyL) {
-        *mode = match *mode {
-            LodMode::Auto => LodMode::FullDetail,
-            LodMode::FullDetail => LodMode::Lod,
-            LodMode::Lod => LodMode::Auto,
-        };
-    }
-}
-
-fn apply_lod(
-    mode: Res<LodMode>,
-    detail: Res<DetailDistance>,
-    mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>,
-) {
-    for (zone, mut range) in &mut meshes {
-        *range = zone.range(*mode, *detail);
-    }
 }
 
 /// Where the camera starts: the start zone's restart point.

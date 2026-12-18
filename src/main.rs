@@ -19,7 +19,6 @@ mod world;
 use std::num::NonZero;
 
 use bevy::{
-    anti_alias::dlss::DlssProjectId,
     post_process::auto_exposure::AutoExposurePlugin,
     prelude::*,
     render::{
@@ -33,10 +32,6 @@ fn main() {
     let screenshot = screenshot::from_args();
 
     let mut app = App::new();
-    // identifies the app to NVIDIA's DLSS runtime; must exist before the renderer starts
-    app.insert_resource(DlssProjectId(bevy::asset::uuid::uuid!(
-        "dfd95e1e-ba03-4edc-bcde-995a28a8d4ab"
-    )));
     app.register_asset_source(
         "data",
         bevy::asset::io::AssetSourceBuilder::platform_default(world::DATA_DIR, None),
@@ -47,7 +42,7 @@ fn main() {
                 file_path: world::ASSETS_DIR.into(),
                 ..default()
             })
-            // DLSS (and later Solari) run on Vulkan only
+            // Vulkan: the backend the app is tuned on (and the one Solari needs)
             .set(RenderPlugin {
                 render_creation: WgpuSettings {
                     backends: Some(Backends::VULKAN),

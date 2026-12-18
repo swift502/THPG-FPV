@@ -1,4 +1,4 @@
-//! Texture bug reports. F toggles report mode: a crosshair, and a readout of the
+//! Texture bug reports. `THPG_REPORT=1` starts in report mode: a crosshair, and a readout of the
 //! surface under it, outlined (object bounds, mesh wireframe, hit triangle). Tab
 //! steps to the next surface along the ray, through transparent and cut-out ones.
 //! 1 (texture / material) or 2 (object) then asks for a typed
@@ -44,7 +44,6 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                toggle.run_if(crate::menu::controls_active),
                 (
                     pick.run_if(crate::menu::controls_active),
                     probe.run_if(crate::menu::controls_active),
@@ -173,7 +172,7 @@ const REASONS: [(KeyCode, &str); 2] = [
     (KeyCode::Digit2, "object"),
 ];
 
-/// `THPG_REPORT=1` starts in report mode.
+/// Report mode, on with `THPG_REPORT=1`.
 #[derive(Resource)]
 pub struct ReportMode {
     active: bool,
@@ -276,24 +275,6 @@ fn setup(mut commands: Commands, mode: Res<ReportMode>, mut gizmos: ResMut<Gizmo
     ));
 }
 
-fn toggle(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut mode: ResMut<ReportMode>,
-    mut ui: Query<&mut Visibility, With<ReportUi>>,
-) {
-    if keys.just_pressed(KeyCode::KeyF) {
-        mode.active = !mode.active;
-        mode.pick = 0;
-        for mut v in &mut ui {
-            *v = if mode.active {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-        }
-    }
-}
-
 /// Tab: target the next surface along the ray (through transparent and cut-out surfaces), wrapping to the front.
 fn pick(keys: Res<ButtonInput<KeyCode>>, mut mode: ResMut<ReportMode>) {
     if keys.just_pressed(KeyCode::Tab) {
@@ -381,7 +362,7 @@ fn probe(
         None => "nothing under the crosshair".into(),
     };
     text.0 = format!(
-        "REPORT MODE [F]  1 texture/material  2 object  3 toggle collision\n{target}{}",
+        "REPORT MODE  1 texture/material  2 object  3 toggle collision\n{target}{}",
         if mode.last.is_empty() {
             String::new()
         } else {

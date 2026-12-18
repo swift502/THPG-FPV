@@ -16,7 +16,7 @@ The map is converted from the user's own copy of the game by a Python converter.
 
 ## Commands
 
-All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo and the DLSS SDK variables; dot-source it first.
+All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo; dot-source it first.
 
 ```powershell
 . .\scripts\cargo.ps1; cargo fmt; cargo check --release           # validate Rust changes (release: shares the build cache)
@@ -32,7 +32,6 @@ python converter\convert.py                                        # full map co
 - A screenshot run takes about 4 s and is killed after 10 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
 - **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
 - **libfpv** goes in `libfpv\` (ignored): `libfpv.dll`, `libfpv.h` (the API reference), `libfpv-server.exe` and its data. The script installs the latest GitHub release and skips it when `libfpv\VERSION` matches; re-run it to update. Its first start takes several seconds; its settings and Betaflight EEPROMs are in `%APPDATA%\libfpv`.
-- **DLSS** builds need `VULKAN_SDK`, `LIBCLANG_PATH` (LLVM `bin`) and `DLSS_SDK` (NVIDIA DLSS SDK v310.9.1); the build copies the DLSS DLLs next to the executable. Without an RTX GPU the app renders at full resolution.
 
 ### Environment variables
 
@@ -47,25 +46,25 @@ python converter\convert.py                                        # full map co
 | `THPG_OVERLAY=1` | start with libfpv's overlay open (for screenshots of it) |
 | `THPG_FPS_LOG=<seconds>` | log the frame rate every second, quit after that long |
 | `THPG_PROFILE=1` | log Bevy's render pass timings |
-| `THPG_NO_GI=1`, `THPG_DLSS=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>`, `THPG_DETAIL=<m>` | benchmarking overrides |
+| `THPG_NO_GI=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>` | benchmarking overrides |
 
 ## Layout
 
 ```
 src/                  Bevy app
   main.rs             app setup, plugin list
-  world.rs            loads assets/world.json, spawns zones, LOD switching, unlit view (U), LOD mode (L)
+  world.rs            loads assets/world.json, spawns zones, LOD switching, unlit view (`THPG_UNLIT`)
   layers.rs/.wesl     the game's layered materials (extension of StandardMaterial, bindless)
-  sky.rs              atmosphere, sun (arrow keys in free camera), cascaded shadows
-  camera.rs           free camera, auto exposure, tonemapping, bloom, display settings (v-sync, frame cap, DLSS, Alt+Enter)
+  sky.rs              atmosphere, sun, cascaded shadows
+  camera.rs           free camera, auto exposure, tonemapping, bloom, display settings (v-sync, frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA, layered cut-outs lack a prepass)
   gi.rs               baked GI: CPU ray-traced irradiance volume, progress in GiProgress
   fpv.rs              libfpv bindings (loaded with libloading), init, keyboard / mouse forwarding, its overlay and OSD drawn as 2D meshes
   drone.rs            drone mode: world collision for libfpv, launch, respawn, camera from libfpv's frame
   video.rs/.wesl      libfpv's video feed (lens, analog / digital link effects, OSD in the signal), a port of its fpv_video_gl3.h; the TRYP Digital look
   audio.rs            libfpv's sound as an endless Bevy audio source
-  hud.rs              controls help, FPS
-  menu.rs             Esc pause menu (tabs General, Graphics, Debug) and the GI progress bar
-  report.rs           report mode (F): surface inspection and bug reports
+  hud.rs              FPS readout
+  menu.rs             Esc pause menu (tabs General, Display, Shortcuts) and the GI progress bar
+  report.rs           report mode (`THPG_REPORT=1`): surface inspection and bug reports
   tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
   screenshot.rs       --screenshot
 data/                 committed, hand-authored data, loaded as data://: no_collision.json, tunnel.json
@@ -96,16 +95,12 @@ Settings live in resources and are not persisted between runs; defaults are in e
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
-| Arrow keys | free camera: move the sun. Drone: libfpv's keyboard flying |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
-| Right mouse (hold) or M | free camera: look around |
-| + / - (or numpad) | exposure compensation, 0.5 EV steps |
-| L | LOD mode: auto / full detail / LOD shells |
-| U | unlit view, for checking textures |
-| F | report mode (see Reports) |
+| Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
-| Alt+Enter | borderless fullscreen |
+
+These are all; the menu's Shortcuts tab lists them. Everything else (exposure, sun, window mode) is in the menu. Report mode (`THPG_REPORT=1`) has its own keys, see Reports.
 
 ### Drone
 
@@ -114,7 +109,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 - `fpv.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
 - World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Toggle a material with 3 in report mode; collision reloads on change. Tunnel-hidden zones are material 1, switched to no-collision inside the tunnel.
 - `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
-- Our key bindings (Esc, Space, R, F, U, L, M, B, +/-) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
+- Our key bindings (Esc, Space, R) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
 - The OSD and video feed are libfpv's (`video.rs`); the menu's Video effect picks Off, TRYP Digital (default) or libfpv; F8's camera effects apply only in libfpv mode, its OSD style in all.
 
 ### Rendering
@@ -131,7 +126,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ## Reports
 
-The user flags problems in the app: F, then 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png`. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
+The user flags problems in the app: in report mode (`THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png`. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 
@@ -157,7 +152,7 @@ Removed so the drone can fly freely (all in `export.py`; filtered before export,
 
 ### Geometry and materials
 
-- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app gives each mesh a Bevy `VisibilityRange`: full detail within `radius` (horizontal half-diagonal) + 150 m of the centre, then a 40 m dithered crossfade to the LOD shell.
+- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app gives each mesh a Bevy `VisibilityRange`: full detail within `radius` (horizontal half-diagonal) + 100 m of the centre (`DETAIL_DISTANCE`), then a 40 m dithered crossfade to the LOD shell.
 - **Occluders:** the converter also lists each zone's `Occluder` nodes in `world.json` (`occluders`: quads the level designers placed inside buildings, 4 corners each, bottom two first). The app doesn't use them.
 - **Zones that are part of a segment** (`PART_OF` in `export.py`) have no LOD of their own. They are written around their segment's centre and listed with `lod_parent`, so they fade out with the segment's full detail. `Z_MUSEUM_INT` holds the Air and Space Museum's glazed wings and interior. `Z_MUSEUMS` only has the stone blocks between them, so without it the building has open holes.
 

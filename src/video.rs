@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use bevy::{
+    anti_alias::{fxaa::fxaa, smaa::smaa},
     asset::embedded_asset,
     core_pipeline::{Core3d, Core3dSystems, FullscreenShader, tonemapping::tonemapping},
     platform::collections::HashMap,
@@ -66,7 +67,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(ExtractSchedule, extract)
         .add_systems(
             Core3d,
-            render.in_set(Core3dSystems::PostProcess).after(tonemapping),
+            render
+                .in_set(Core3dSystems::PostProcess)
+                .after(tonemapping)
+                .after(fxaa)
+                .after(smaa),
         );
 }
 

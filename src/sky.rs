@@ -1,7 +1,5 @@
 //! Atmosphere sky and a movable sun with cascaded shadows.
 
-use std::f32::consts::FRAC_PI_2;
-
 use bevy::{
     camera::visibility::RenderLayers,
     light::{
@@ -16,16 +14,7 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(SunAngles::from_env())
         .add_systems(Startup, setup)
-        .add_systems(
-            Update,
-            (
-                move_sun
-                    .run_if(crate::menu::controls_active)
-                    .run_if(in_state(crate::drone::CamMode::Free)),
-                apply_sun.run_if(resource_changed::<SunAngles>),
-            )
-                .chain(),
-        )
+        .add_systems(Update, apply_sun.run_if(resource_changed::<SunAngles>))
         .add_systems(
             Update,
             apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>),
@@ -104,19 +93,6 @@ fn sun_transform(a: &SunAngles) -> Transform {
         a.elevation.cos() * a.azimuth.sin(),
     );
     Transform::default().looking_to(-to_sun, Vec3::Y)
-}
-
-/// Arrow keys (free camera): left / right turn the sun, up / down raise and lower it.
-fn move_sun(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut angles: ResMut<SunAngles>) {
-    let axis = |neg, pos| keys.pressed(pos) as i8 as f32 - keys.pressed(neg) as i8 as f32;
-    let azimuth = axis(KeyCode::ArrowLeft, KeyCode::ArrowRight);
-    let elevation = axis(KeyCode::ArrowDown, KeyCode::ArrowUp);
-    if azimuth != 0.0 || elevation != 0.0 {
-        let step = time.delta_secs();
-        angles.azimuth += azimuth * step;
-        angles.elevation =
-            (angles.elevation + elevation * step * 0.5).clamp(-0.2, FRAC_PI_2 - 0.01);
-    }
 }
 
 fn apply_sun(angles: Res<SunAngles>, mut sun: Single<&mut Transform, With<Sun>>) {
