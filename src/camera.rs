@@ -197,6 +197,8 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
     });
     commands.spawn((
         Camera3d::default(),
+        // the libfpv overlay's 2D camera draws later
+        IsDefaultUiCamera,
         transform,
         Projection::Perspective(PerspectiveProjection {
             far: 5000.0,

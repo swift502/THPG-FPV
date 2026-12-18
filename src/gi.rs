@@ -18,11 +18,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use avian3d::parry::{
-    bounding_volume::Aabb,
-    query::{Ray, RayCast},
-    shape::{CompositeShapeRef, TriMesh},
-};
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
@@ -40,6 +35,11 @@ use bevy::{
         texture::GpuImage,
     },
     world_serialization::WorldInstanceReady,
+};
+use parry3d::{
+    bounding_volume::Aabb,
+    query::{Ray, RayCast},
+    shape::{CompositeShapeRef, TriMesh},
 };
 use rayon::prelude::*;
 
@@ -149,7 +149,7 @@ struct Geometry {
     version: u32,
 }
 
-/// Like `drone::world_colliders`: each full-detail zone becomes one triangle mesh.
+/// Like `drone::gather_collision`: each full-detail zone becomes one triangle mesh.
 fn gather_geometry(
     ready: On<WorldInstanceReady>,
     zones: Query<&ZoneMesh, With<WorldAssetRoot>>,

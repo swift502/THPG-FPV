@@ -1,14 +1,13 @@
-//! On-screen controls help, frame rate and the drone crosshair.
+//! On-screen controls help and frame rate.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-    image::{ImageLoaderSettings, ImageSampler},
     prelude::*,
 };
 
 use crate::{
     camera::ExposureCompensation,
-    drone::{CamMode, DroneCam, DroneStatus},
+    drone::{CamMode, DroneStatus},
     world::{DetailDistance, LodMode, WorldManifest, detail_counts},
 };
 
@@ -22,7 +21,6 @@ pub fn plugin(app: &mut App) {
                 update,
                 fps,
                 visibility.run_if(resource_changed::<HudSettings>),
-                crosshair_visibility,
             ),
         );
 }
@@ -68,7 +66,7 @@ struct HelpText;
 #[derive(Component)]
 struct FpsText;
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+fn setup(mut commands: Commands) {
     commands.spawn((
         HelpText,
         Text::default(),
@@ -89,7 +87,6 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             ..default()
         },
     ));
-    spawn_crosshair(&mut commands, &assets);
 }
 
 /// Smoothed FPS and frame time, and how many world segments show full detail or LOD, top right. `THPG_FPS_LOG=<seconds>` also logs it
@@ -132,15 +129,9 @@ fn update(
     ev: Res<ExposureCompensation>,
     cam_mode: Res<State<CamMode>>,
     drone: Res<DroneStatus>,
-    cam: Res<DroneCam>,
     mut help: Single<&mut Text, With<HelpText>>,
 ) {
-    if !mode.is_changed()
-        && !ev.is_changed()
-        && !cam_mode.is_changed()
-        && !drone.is_changed()
-        && !cam.is_changed()
-    {
+    if !mode.is_changed() && !ev.is_changed() && !cam_mode.is_changed() && !drone.is_changed() {
         return;
     }
     let common = format!(
@@ -154,69 +145,34 @@ fn update(
              Fly: WASD, Q/E down/up, Shift fast, hold right mouse (or M) to look   Drone: Space"
         ),
         CamMode::Drone => {
-            let sticks = if drone.connected {
-                format!(
-                    "roll {:+.2}  pitch {:+.2}  throttle {:+.2}  yaw {:+.2}",
-                    drone.roll, drone.pitch, drone.throttle, drone.yaw
-                )
+            let state = if let Some(waiting) = &drone.waiting {
+                waiting.clone()
             } else {
-                "no transmitter connected".into()
+                let flight = if drone.armed {
+                    "ARMED".to_owned()
+                } else if drone.arming_disabled.is_empty() {
+                    "disarmed".to_owned()
+                } else {
+                    format!("disarmed: {}", drone.arming_disabled)
+                };
+                let input = match drone.input_source {
+                    _ if drone.input_needs_setup => "radio needs setup [F8]".to_owned(),
+                    0 => "no radio [F8]".to_owned(),
+                    3 => "keyboard".to_owned(),
+                    _ => drone.input_device.clone(),
+                };
+                format!(
+                    "{:.0} km/h   {flight}{}{}   {input}",
+                    drone.speed_kmh,
+                    if drone.crashed { "   CRASHED" } else { "" },
+                    if drone.failsafe { "   FAILSAFE" } else { "" },
+                )
             };
             format!(
                 "{common}\n\
-                 DRONE (acro) [Space: free camera]   Respawn: R   FOV {:.0}° [left/right]   Camera tilt {:.0}° [up/down]\n\
-                 {:.0} km/h   {sticks}",
-                cam.fov,
-                cam.tilt,
-                drone.speed * 3.6,
+                 DRONE [Space: free camera]   Respawn: R   Setup: F8\n\
+                 {state}"
             )
         }
-    };
-}
-
-#[derive(Component)]
-struct Crosshair;
-
-/// The goggles' OSD crosshair (`data/crosshair.png`, one pixel per OSD cell), drawn pixelated at
-/// the reference's size: a cell is about 4.1 px at 1440p, scaled with the window height.
-fn spawn_crosshair(commands: &mut Commands, assets: &AssetServer) {
-    const CELL: f32 = 4.1 / 1440.0 * 100.0;
-    let image = assets
-        .load_builder()
-        .with_settings(|s: &mut ImageLoaderSettings| s.sampler = ImageSampler::nearest())
-        .load("data://crosshair.png");
-    commands.spawn((
-        Crosshair,
-        Visibility::Hidden,
-        Pickable::IGNORE,
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100.0),
-            height: percent(100.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        children![(
-            ImageNode::new(image),
-            Node {
-                width: vh(20.0 * CELL),
-                height: vh(14.0 * CELL),
-                ..default()
-            },
-        )],
-    ));
-}
-
-/// Only without the video effect, which draws the crosshair itself (`dvr.wesl`).
-fn crosshair_visibility(
-    mode: Res<State<CamMode>>,
-    dvr: Res<crate::dvr::DvrSettings>,
-    mut crosshair: Single<&mut Visibility, With<Crosshair>>,
-) {
-    **crosshair = if *mode.get() == CamMode::Drone && !dvr.enabled {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
     };
 }

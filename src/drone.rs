@@ -1,36 +1,47 @@
-//! FPV drone in ACRO mode, flown with an RC transmitter in USB joystick mode
-//! (Mode 2). Space switches between the free camera and the drone.
+//! The FPV drone, flown by libfpv (`fpv.rs`): real Betaflight on a simulated quad, with the
+//! player's radio, gamepad or keyboard, set up in libfpv's overlay (F8). Space switches between
+//! the free camera and the drone; R respawns it at its launch point.
 //!
-//! The flight model is deliberately minimal: the sticks command body rotation
-//! rates through Betaflight's rate curve (an ideal rate controller), the
-//! throttle pushes along the body's up axis, and gravity and quadratic drag do
-//! the rest. The drone is a small kinematic sphere moved with swept shape
-//! casts ([`MoveAndSlide`]), so it can't pass through the world at any speed.
+//! The world collides as static triangles: every full-detail zone's meshes, minus the
+//! [`NoCollision`] materials, handed to libfpv on a worker thread whenever they change (loading
+//! takes about a second per million triangles). The zones hidden in the bridge tunnel get their
+//! own material, switched off while they're hidden. The drone launches from the ground under the
+//! camera, and the camera rides on it with libfpv's FPV camera.
 
-use avian3d::{math::*, prelude::*};
-use bevy::{
-    anti_alias::dlss::Dlss,
-    camera_controller::free_camera::FreeCameraState,
-    gltf::GltfMaterialName,
-    input::gamepad::{AxisSettings, ButtonAxisSettings, GamepadSettings},
-    prelude::*,
-    world_serialization::WorldInstanceReady,
+use std::{
+    collections::HashMap,
+    ffi::CStr,
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+    time::Instant,
 };
 
-use crate::world::{DATA_DIR, ShadowProxy, ZoneMesh};
+use bevy::{
+    anti_alias::dlss::Dlss, camera_controller::free_camera::FreeCameraState,
+    gltf::GltfMaterialName, prelude::*, world_serialization::WorldInstanceReady,
+};
+
+use crate::{
+    fpv::{self, Fpv, FpvDrone, Frame, InputStatus},
+    menu::MenuState,
+    tunnel::HIDDEN_ZONES,
+    world::{DATA_DIR, ShadowProxy, ZoneMesh, ZoneName},
+};
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(PhysicsPlugins::default())
-        .init_state::<CamMode>()
-        .init_resource::<DroneCam>()
-        .init_resource::<Rates>()
-        .init_resource::<FlightModel>()
-        .init_resource::<RcMap>()
+    app.init_state::<CamMode>()
         .init_resource::<DroneStatus>()
+        .init_resource::<Collision>()
         .init_resource::<Launch>()
+        .insert_resource(Sim {
+            drone: None,
+            frame: Frame::new(),
+            show_from: None,
+            shown: false,
+            paused: None,
+        })
         .insert_resource(NoCollision::load())
-        .add_systems(Startup, (spawn_drone, start_in_drone))
-        .add_observer(raw_gamepad_settings)
+        .add_systems(Startup, start_in_drone)
         .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), (enter_drone, reset_dlss))
         .add_systems(OnEnter(CamMode::Free), (enter_free, reset_dlss))
@@ -38,16 +49,14 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 toggle_mode.run_if(crate::menu::controls_active),
-                world_colliders,
-                (
-                    adjust_cam.run_if(crate::menu::controls_active),
-                    respawn.run_if(crate::menu::controls_active),
-                    fly.run_if(in_state(crate::menu::MenuState::Closed)),
-                    follow_camera,
-                )
+                (gather_collision, load_collision, tunnel_material).chain(),
+                (respawn.run_if(crate::menu::controls_active), launch, tick)
                     .chain()
                     .run_if(in_state(CamMode::Drone)),
-            ),
+                pause,
+                input_status,
+            )
+                .chain(),
         );
 }
 
@@ -59,213 +68,32 @@ pub enum CamMode {
     Drone,
 }
 
-/// Radius of the collision sphere, metres.
-const RADIUS: f32 = 0.05;
+/// Collision material of the zones hidden in the bridge tunnel (`tunnel.rs`).
+const TUNNEL_MATERIAL: u8 = 1;
+/// A world change waits this long for more before collision reloads, seconds.
+const RELOAD_DELAY: f64 = 1.0;
+/// How far below the camera the drone finds ground to launch from, metres.
+const LAUNCH_DROP: f32 = 300.0;
 
-/// Betaflight rates ("Betaflight" rates type), the same on all three axes.
-#[derive(Resource, Clone, Copy, PartialEq)]
-pub struct Rates {
-    pub rc_rate: f32,
-    pub super_rate: f32,
-    pub rc_expo: f32,
-}
+/// Held around host-thread libfpv calls that touch the drone or the world, so loading collision
+/// on its worker thread never overlaps them.
+static SIM: Mutex<()> = Mutex::new(());
 
-impl Default for Rates {
-    fn default() -> Self {
-        Self {
-            rc_rate: 1.1,
-            super_rate: 0.8,
-            rc_expo: 0.0,
-        }
-    }
-}
-
-/// Sea-level air density, kg/m³.
-const AIR_DENSITY: f32 = 1.225;
-
-/// The flight model's physical parameters; the pause menu's Physics tab edits them.
-#[derive(Resource, Clone, Copy, PartialEq)]
-pub struct FlightModel {
-    /// All-up weight, grams. Thrust scales with it, so it only changes how
-    /// much air resistance slows the drone: heavier carries more momentum.
-    pub mass: f32,
-    /// Full-throttle thrust over weight (at 9.81 m/s²).
-    pub thrust_weight: f32,
-    /// Time constant of the motors reaching the throttle, ms. 0 is instant.
-    pub motor_response: f32,
-    /// Time constant of the body rates reaching the sticks' rates, ms. 0 is instant.
-    pub rate_response: f32,
-    /// Drag coefficient times frontal area, cm².
-    pub drag_area: f32,
-    /// Drag along the drone's up axis relative to sideways. Above 1 the drone
-    /// grips the air in turns, like a real quad's flat profile.
-    pub vertical_drag: f32,
-    pub gravity: f32,
-}
-
-impl Default for FlightModel {
-    fn default() -> Self {
-        Self {
-            mass: 400.0,
-            // about 40 m/s² at full throttle
-            thrust_weight: 6.0,
-            motor_response: 0.0,
-            rate_response: 0.0,
-            // 0.03 /m of quadratic drag at 650 g
-            drag_area: 318.0,
-            vertical_drag: 1.0,
-            gravity: 9.81,
-        }
-    }
-}
-
-impl FlightModel {
-    /// Acceleration at full throttle, m/s².
-    pub fn thrust(&self) -> f32 {
-        self.thrust_weight * 9.81
-    }
-
-    /// Quadratic drag, 1/m: deceleration = drag · speed².
-    pub fn drag(&self) -> f32 {
-        0.5 * AIR_DENSITY * self.drag_area * 1e-4 / (self.mass * 1e-3)
-    }
-
-    /// Full-throttle speed where thrust balances drag (ignoring gravity), km/h.
-    pub fn top_speed(&self) -> f32 {
-        (self.thrust() / self.drag()).sqrt() * 3.6
-    }
-}
-
-/// First-order lag: how far to move towards the target this frame.
-fn response(time_constant_ms: f32, dt: f32) -> f32 {
-    if time_constant_ms <= 0.0 {
-        1.0
-    } else {
-        1.0 - (-dt * 1000.0 / time_constant_ms).exp()
-    }
-}
-
-/// Betaflight's rate curve: stick deflection (-1..1) to rotation rate, deg/s.
-pub fn betaflight_rate(stick: f32, rc_rate: f32, super_rate: f32, expo: f32) -> f32 {
-    let abs = stick.abs();
-    let stick = stick * (1.0 - expo) + stick * abs.powi(3) * expo;
-    let rc_rate = if rc_rate > 2.0 {
-        rc_rate + 14.54 * (rc_rate - 2.0)
-    } else {
-        rc_rate
-    };
-    let rate = 200.0 * rc_rate * stick;
-    if super_rate > 0.0 {
-        rate / (1.0 - abs * super_rate).clamp(0.01, 1.0)
-    } else {
-        rate
-    }
-}
-
-/// FPV camera: uptilt and horizontal field of view, degrees. Arrow keys adjust.
-#[derive(Resource, Clone, Copy, PartialEq)]
-pub struct DroneCam {
-    pub tilt: f32,
-    pub fov: f32,
-}
-
-impl Default for DroneCam {
-    fn default() -> Self {
-        Self {
-            tilt: 65.0,
-            fov: 120.0,
-        }
-    }
-}
-
-/// Stick positions, -1..1 (throttle low = -1), and live flight numbers for the HUD.
+/// For the HUD.
 #[derive(Resource, Default)]
 pub struct DroneStatus {
-    pub connected: bool,
-    pub roll: f32,
-    pub pitch: f32,
-    pub throttle: f32,
-    pub yaw: f32,
-    pub speed: f32,
-    /// Motor output, 0..1.
-    pub motor: f32,
-}
-
-#[derive(Component, Default)]
-pub struct Drone {
-    velocity: Vec3,
-    /// Body rotation rates, rad/s.
-    omega: Vec3,
-    /// Motor output, 0..1.
-    motor: f32,
-}
-
-/// Which joystick channel drives roll, pitch, throttle and yaw.
-/// `THPG_RC="0,1,2,3"` sets it (channel numbers from 0; a leading `-` inverts).
-/// The default is AETR, EdgeTX's default channel order.
-#[derive(Resource)]
-struct RcMap([(usize, f32); 4]);
-
-impl Default for RcMap {
-    fn default() -> Self {
-        let parsed: Option<Vec<(usize, f32)>> = std::env::var("THPG_RC").ok().map(|s| {
-            s.split(',')
-                .filter_map(|c| {
-                    let c = c.trim();
-                    let (sign, n) = c.strip_prefix('-').map_or((1.0, c), |n| (-1.0, n));
-                    Some((n.parse().ok()?, sign))
-                })
-                .collect()
-        });
-        match parsed.as_deref() {
-            Some(&[a, b, c, d]) => Self([a, b, c, d]),
-            _ => Self([(0, 1.0), (1, 1.0), (2, 1.0), (3, 1.0)]),
-        }
-    }
-}
-
-/// How gilrs exposes a plain USB joystick's axes (no SDL mapping): by index,
-/// with its default gamepad layout. Some become analog buttons (0..1), and on
-/// Windows the two Y axes come in negated. This undoes both, giving each
-/// channel as the transmitter sends it. An analog button reads 0 (a full -1)
-/// until its first event, so it's `None` until it has read anything else
-/// (`seen`); the sticks then rest centred instead of spinning the drone.
-fn channel(gamepad: &Gamepad, index: usize, seen: &mut [bool; 8]) -> Option<f32> {
-    use GamepadAxis as A;
-    use GamepadButton as B;
-    let axis = |a| Some(gamepad.get(a).unwrap_or(0.0));
-    let mut button = |b| {
-        let v = gamepad.get(b).unwrap_or(0.0);
-        seen[index] |= v != 0.0;
-        seen[index].then_some(v * 2.0 - 1.0)
-    };
-    match index {
-        0 => axis(A::LeftStickX),
-        1 => axis(A::LeftStickY).map(|v| -v),
-        2 => axis(A::RightStickX),
-        3 => button(B::LeftTrigger2),
-        4 => button(B::RightTrigger2),
-        5 => axis(A::RightStickY).map(|v| -v),
-        6 => button(B::RightTrigger),
-        7 => button(B::LeftTrigger),
-        _ => Some(0.0),
-    }
-}
-
-/// A transmitter's sticks are precise: no deadzones, and report every change.
-fn raw_gamepad_settings(add: On<Add<Gamepad>>, mut commands: Commands, names: Query<&Name>) {
-    if let Ok(name) = names.get(add.entity) {
-        info!("gamepad connected: {name}");
-    }
-    commands.entity(add.entity).insert(GamepadSettings {
-        default_axis_settings: AxisSettings::new(-1.0, 0.0, 0.0, 1.0, 0.0).unwrap(),
-        default_button_axis_settings: ButtonAxisSettings {
-            high: 1.0,
-            low: 0.0,
-            threshold: 0.0,
-        },
-        ..default()
-    });
+    /// Why there is no drone yet: libfpv missing, or collision still loading.
+    pub waiting: Option<String>,
+    pub armed: bool,
+    pub crashed: bool,
+    pub failsafe: bool,
+    pub speed_kmh: f32,
+    /// Betaflight's arming disable flags, as text.
+    pub arming_disabled: String,
+    /// 0 none, 1 radio, 2 gamepad, 3 keyboard.
+    pub input_source: i32,
+    pub input_device: String,
+    pub input_needs_setup: bool,
 }
 
 /// Materials the drone flies through (foliage, grass...): `data/no_collision.json`,
@@ -320,15 +148,36 @@ fn zone_loaded(
     }
 }
 
-/// Full-detail world scenes collide; LOD shells and the [`NoCollision`]
-/// materials don't. Each zone becomes one static triangle mesh on its root: one
-/// collider per mesh would be thousands of entities for physics to walk every
-/// step. Rebuilt when the material list changes.
-fn world_colliders(
-    mut commands: Commands,
+/// One zone's collision triangles, world space.
+struct ZoneTriangles {
+    positions: Arc<Vec<f32>>,
+    indices: Arc<Vec<u32>>,
+    material: u8,
+}
+
+/// The world's collision triangles and their loading into libfpv.
+#[derive(Resource, Default)]
+pub struct Collision {
+    zones: HashMap<Entity, ZoneTriangles>,
+    /// When the triangles last changed without libfpv having them yet.
+    changed: Option<f64>,
+    job: Option<JoinHandle<()>>,
+    /// libfpv has had the world at least once.
+    pub loaded: bool,
+    /// Set by `tunnel.rs`: the tunnel's hidden zones don't collide.
+    pub tunnel_hidden: bool,
+}
+
+/// Full-detail zones collide; LOD shells and the [`NoCollision`] materials don't. Each zone
+/// becomes one triangle list, rebuilt when the material list changes.
+#[allow(clippy::too_many_arguments)]
+fn gather_collision(
+    time: Res<Time<Real>>,
+    mut collision: ResMut<Collision>,
     no_collision: Res<NoCollision>,
     added: Query<Entity, Added<ZoneLoaded>>,
     loaded: Query<Entity, With<ZoneLoaded>>,
+    names: Query<&ZoneName>,
     children: Query<&Children>,
     nodes: Query<(
         &Transform,
@@ -344,8 +193,11 @@ fn world_colliders(
     } else {
         added.iter().collect()
     };
+    if roots.is_empty() {
+        return;
+    }
     for root in roots {
-        let mut vertices = Vec::new();
+        let mut positions = Vec::new();
         let mut indices = Vec::new();
         for entity in children.iter_descendants(root) {
             let Ok((_, _, Some(Mesh3d(mesh)), material)) = nodes.get(entity) else {
@@ -357,7 +209,7 @@ fn world_colliders(
             let Some(mesh) = meshes.get(mesh) else {
                 continue;
             };
-            let (Some(positions), Some(mesh_indices)) = (
+            let (Some(mesh_positions), Some(mesh_indices)) = (
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION)
                     .and_then(|a| a.as_float3()),
                 mesh.indices(),
@@ -373,26 +225,145 @@ fn world_colliders(
                 affine = transform.compute_affine() * affine;
                 node = parent.map(ChildOf::parent);
             }
-            let base = vertices.len() as u32;
-            vertices.extend(positions.iter().map(|&p| affine.transform_point3(p.into())));
-            let mesh_indices: Vec<u32> = mesh_indices.iter().map(|i| base + i as u32).collect();
-            indices.extend(mesh_indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+            let base = (positions.len() / 3) as u32;
+            positions.extend(
+                mesh_positions
+                    .iter()
+                    .flat_map(|&p| affine.transform_point3(p.into()).to_array()),
+            );
+            indices.extend(mesh_indices.iter().map(|i| base + i as u32));
         }
+        indices.truncate(indices.len() / 3 * 3);
         if indices.is_empty() {
-            commands.entity(root).remove::<(RigidBody, Collider)>();
+            collision.zones.remove(&root);
             continue;
         }
-        match Collider::try_trimesh_with_config(
-            vertices,
-            indices,
-            TrimeshFlags::MERGE_DUPLICATE_VERTICES,
-        ) {
-            Ok(collider) => {
-                commands.entity(root).insert((RigidBody::Static, collider));
+        let hidden = names
+            .get(root)
+            .is_ok_and(|n| HIDDEN_ZONES.contains(&n.0.as_str()));
+        collision.zones.insert(
+            root,
+            ZoneTriangles {
+                positions: Arc::new(positions),
+                indices: Arc::new(indices),
+                material: if hidden { TUNNEL_MATERIAL } else { 0 },
+            },
+        );
+    }
+    collision.changed = Some(time.elapsed_secs_f64());
+}
+
+/// Hands the world to libfpv once it has stopped changing for [`RELOAD_DELAY`].
+fn load_collision(fpv: Res<Fpv>, time: Res<Time<Real>>, mut collision: ResMut<Collision>) {
+    if collision.job.as_ref().is_some_and(JoinHandle::is_finished) {
+        let _ = collision.job.take().unwrap().join();
+        collision.loaded = true;
+    }
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    let Some(changed) = collision.changed else {
+        return;
+    };
+    if collision.job.is_some() || time.elapsed_secs_f64() - changed < RELOAD_DELAY {
+        return;
+    }
+    collision.changed = None;
+    let zones: Vec<_> = collision
+        .zones
+        .values()
+        .map(|z| (z.positions.clone(), z.indices.clone(), z.material))
+        .collect();
+    collision.job = Some(std::thread::spawn(move || {
+        let meshes: Vec<fpv::FpvMesh> = zones
+            .iter()
+            .map(|(positions, indices, material)| fpv::FpvMesh {
+                positions: positions.as_ptr(),
+                vertex_count: (positions.len() / 3) as u32,
+                vertex_stride: 0,
+                indices: indices.as_ptr(),
+                triangle_count: (indices.len() / 3) as u32,
+                materials: std::ptr::null(),
+                material: *material,
+            })
+            .collect();
+        let triangles: usize = zones.iter().map(|z| z.1.len() / 3).sum();
+        let _sim = SIM.lock().unwrap_or_else(|e| e.into_inner());
+        let start = Instant::now();
+        // SAFETY: the meshes point into `zones`, alive until the call returns (libfpv copies them)
+        let result = unsafe { (api.static_surfaces_load)(meshes.as_ptr(), meshes.len() as u32) };
+        if fpv::check("loading collision", result) {
+            info!(
+                "libfpv collision: {triangles} triangles in {} zones, {:.1} s",
+                zones.len(),
+                start.elapsed().as_secs_f32()
+            );
+        }
+    }));
+}
+
+/// The tunnel's hidden zones stop colliding while they're hidden.
+fn tunnel_material(fpv: Res<Fpv>, collision: Res<Collision>, mut applied: Local<Option<bool>>) {
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    if *applied == Some(collision.tunnel_hidden) {
+        return;
+    }
+    *applied = Some(collision.tunnel_hidden);
+    let material = fpv::Material {
+        restitution: 0.2,
+        friction: 0.55,
+        flags: if collision.tunnel_hidden {
+            fpv::MATERIAL_NO_COLLISION
+        } else {
+            0
+        },
+    };
+    unsafe {
+        fpv::check(
+            "tunnel material",
+            (api.material_set)(TUNNEL_MATERIAL, &material),
+        )
+    };
+}
+
+/// The highest ground at most [`LAUNCH_DROP`] below `origin`.
+fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
+    let p = origin.xz();
+    let mut best: Option<f32> = None;
+    for zone in collision.zones.values() {
+        if collision.tunnel_hidden && zone.material == TUNNEL_MATERIAL {
+            continue;
+        }
+        let vertex = |i: u32| {
+            let i = i as usize * 3;
+            Vec3::from_slice(&zone.positions[i..i + 3])
+        };
+        for t in zone.indices.chunks_exact(3) {
+            let [a, b, c] = [vertex(t[0]), vertex(t[1]), vertex(t[2])];
+            let (a2, b2, c2) = (a.xz(), b.xz(), c.xz());
+            if p.cmplt(a2.min(b2).min(c2)).any() || p.cmpgt(a2.max(b2).max(c2)).any() {
+                continue;
             }
-            Err(e) => warn!("world collider: {e:?}"),
+            // barycentric coordinates in the horizontal plane
+            let area = (b2 - a2).perp_dot(c2 - a2);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let u = (b2 - p).perp_dot(c2 - p) / area;
+            let v = (c2 - p).perp_dot(a2 - p) / area;
+            let w = 1.0 - u - v;
+            if u < 0.0 || v < 0.0 || w < 0.0 {
+                continue;
+            }
+            let y = a.y * u + b.y * v + c.y * w;
+            if y <= origin.y && y >= origin.y - LAUNCH_DROP && best.is_none_or(|b| y > b) {
+                best = Some(y);
+            }
         }
     }
+    best.map(|y| Vec3::new(origin.x, y, origin.z))
 }
 
 /// Switching modes is a camera cut: DLSS's past frames no longer apply.
@@ -402,18 +373,7 @@ fn reset_dlss(mut dlss: Query<&mut Dlss>) {
     }
 }
 
-fn spawn_drone(mut commands: Commands) {
-    commands.spawn((
-        Drone::default(),
-        RigidBody::Kinematic,
-        // moved by `fly` with move and slide, not by the physics step
-        CustomPositionIntegration,
-        Collider::sphere(RADIUS),
-        Transform::default(),
-    ));
-}
-
-/// Queued rather than the state's default, so entering runs once the camera and drone exist.
+/// Queued rather than the state's default, so entering runs once the camera exists.
 fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
     next.set(CamMode::Drone);
 }
@@ -431,34 +391,197 @@ fn toggle_mode(
     }
 }
 
-/// Where the drone last took off; R respawns it there.
-#[derive(Resource, Default)]
-struct Launch(Transform);
+/// libfpv's drone. Only touched on the main thread, under [`SIM`].
+struct DronePtr(*mut FpvDrone);
+// SAFETY: libfpv's drone functions are called from one thread at a time (the main thread)
+unsafe impl Send for DronePtr {}
+unsafe impl Sync for DronePtr {}
 
-/// The drone takes off from the camera, level, facing the same way.
-fn enter_drone(
-    camera: Single<(&Transform, &mut FreeCameraState), With<Camera3d>>,
-    mut drone: Single<(&mut Transform, &mut Drone), Without<Camera3d>>,
-    mut launch: ResMut<Launch>,
-) {
-    let (cam, mut free) = camera.into_inner();
-    free.enabled = false;
-    let (yaw, _, _) = cam.rotation.to_euler(EulerRot::YXZ);
-    launch.0 =
-        Transform::from_translation(cam.translation).with_rotation(Quat::from_rotation_y(yaw));
-    *drone.0 = launch.0;
-    *drone.1 = Drone::default();
+#[derive(Resource)]
+pub struct Sim {
+    drone: Option<DronePtr>,
+    frame: Box<Frame>,
+    /// The simulation time from which the camera follows the drone again, after a launch.
+    show_from: Option<f64>,
+    /// The camera shows `frame`.
+    shown: bool,
+    paused: Option<bool>,
 }
 
-/// R: back to the launch point, at rest.
-fn respawn(
-    keys: Res<ButtonInput<KeyCode>>,
-    launch: Res<Launch>,
-    mut drone: Single<(&mut Transform, &mut Drone)>,
+impl Sim {
+    /// The frame the camera shows, for the video feed and the OSD.
+    pub fn view(&self) -> Option<&Frame> {
+        self.shown.then_some(&*self.frame)
+    }
+}
+
+/// Where the drone last took off (position, rotation); R respawns it there.
+#[derive(Resource, Default)]
+struct Launch {
+    pose: Option<(Vec3, Quat)>,
+    /// Launch from the camera as soon as the world collides.
+    pending: bool,
+}
+
+fn enter_drone(mut free: Single<&mut FreeCameraState, With<Camera3d>>, mut launch: ResMut<Launch>) {
+    free.enabled = false;
+    launch.pending = true;
+}
+
+/// Puts the drone on the ground under the camera, facing the same way, with a fresh battery and
+/// props. Creates it the first time.
+fn launch(
+    fpv: Res<Fpv>,
+    collision: Res<Collision>,
+    mut launch: ResMut<Launch>,
+    mut sim: ResMut<Sim>,
+    camera: Single<&Transform, With<Camera3d>>,
 ) {
-    if keys.just_pressed(KeyCode::KeyR) {
-        *drone.0 = launch.0;
-        *drone.1 = Drone::default();
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    if !launch.pending || !collision.loaded {
+        return;
+    }
+    let Ok(_lock) = SIM.try_lock() else {
+        return;
+    };
+    launch.pending = false;
+    let (yaw, _, _) = camera.rotation.to_euler(EulerRot::YXZ);
+    let position = ground_below(&collision, camera.translation).unwrap_or(camera.translation);
+    let rotation = Quat::from_rotation_y(yaw);
+    launch.pose = Some((position, rotation));
+    let (p, r) = (position.to_array(), rotation.to_array());
+    sim.show_from = None;
+    sim.shown = false;
+    // SAFETY: the pointers are to locals that outlive the calls
+    unsafe {
+        if let Some(drone) = &sim.drone {
+            fpv::check("repair", (api.drone_repair)(drone.0));
+            fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
+            fpv::check("pilot", (api.drone_set_pilot_position)(drone.0, p.as_ptr()));
+            return;
+        }
+        let mut desc: fpv::DroneDesc = std::mem::zeroed();
+        (api.drone_desc_defaults)(&mut desc);
+        desc.position = p;
+        desc.rotation = r;
+        desc.pilot_position = p;
+        let mut drone = std::ptr::null_mut();
+        if fpv::check("creating the drone", (api.drone_create)(&desc, &mut drone)) {
+            sim.drone = Some(DronePtr(drone));
+        }
+    }
+}
+
+/// R: back to the launch point, repaired.
+fn respawn(keys: Res<ButtonInput<KeyCode>>, launch: Res<Launch>, sim: Res<Sim>) {
+    if !keys.just_pressed(KeyCode::KeyR) {
+        return;
+    }
+    let (Some(api), Some(drone), Some((position, rotation))) =
+        (fpv::api(), &sim.drone, launch.pose)
+    else {
+        return;
+    };
+    let Ok(_lock) = SIM.try_lock() else {
+        return;
+    };
+    let (p, r) = (position.to_array(), rotation.to_array());
+    unsafe {
+        fpv::check("repair", (api.drone_repair)(drone.0));
+        fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
+    }
+}
+
+/// Advances the drone and puts the camera on it.
+fn tick(
+    time: Res<Time<Real>>,
+    mut sim: ResMut<Sim>,
+    mut status: ResMut<DroneStatus>,
+    camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
+    let Some(api) = fpv::api() else { return };
+    let Some(drone) = sim.drone.as_ref().map(|d| d.0) else {
+        return;
+    };
+    let Ok(_lock) = SIM.try_lock() else {
+        return;
+    };
+    let sim = &mut *sim;
+    let frame = &mut *sim.frame;
+    if !fpv::check("tick", unsafe {
+        (api.drone_tick)(drone, time.delta_secs(), frame)
+    }) {
+        return;
+    }
+    status.armed = frame.flags & fpv::DRONE_ARMED != 0;
+    status.crashed = frame.flags & fpv::DRONE_CRASHED != 0;
+    status.failsafe = frame.flags & fpv::DRONE_FAILSAFE != 0;
+    status.speed_kmh = frame.speed_kmh;
+    status.arming_disabled = unsafe { CStr::from_ptr(frame.arming_disable_text.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
+
+    // the first frames after a launch can still show the old pose
+    let show_from = *sim.show_from.get_or_insert(frame.sim_time + 0.05);
+    if frame.sim_time < show_from {
+        return;
+    }
+    sim.shown = true;
+    let (mut transform, mut projection) = camera.into_inner();
+    let cam = &frame.camera;
+    transform.translation = Vec3::from_array(cam.position);
+    transform.rotation = Quat::from_array(cam.rotation).normalize();
+    if let Projection::Perspective(p) = &mut *projection {
+        p.fov = cam.fov_y_degrees.to_radians();
+        p.near = cam.near_plane.max(0.001);
+    }
+}
+
+/// Betaflight runs only while the drone is flown.
+fn pause(
+    fpv: Res<Fpv>,
+    mode: Res<State<CamMode>>,
+    menu: Res<State<MenuState>>,
+    mut sim: ResMut<Sim>,
+) {
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    let paused = *mode.get() != CamMode::Drone || *menu.get() != MenuState::Closed;
+    if sim.paused != Some(paused) {
+        sim.paused = Some(paused);
+        unsafe { (api.set_paused)(paused as i32) };
+    }
+}
+
+fn input_status(
+    fpv: Res<Fpv>,
+    collision: Res<Collision>,
+    sim: Res<Sim>,
+    mut status: ResMut<DroneStatus>,
+) {
+    status.waiting = if !fpv.ready {
+        Some(fpv.error.clone().unwrap_or_default())
+    } else if !collision.loaded {
+        Some("loading collision".into())
+    } else if sim.drone.is_none() {
+        Some("starting".into())
+    } else {
+        None
+    };
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    let mut input: InputStatus = unsafe { std::mem::zeroed() };
+    input.struct_size = size_of::<InputStatus>() as u32;
+    if unsafe { (api.input_get_status)(&mut input) } == 0 {
+        status.input_source = input.source;
+        status.input_device = unsafe { CStr::from_ptr(input.device_name.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        status.input_needs_setup = input.needs_setup != 0;
     }
 }
 
@@ -474,98 +597,8 @@ fn enter_free(
     free.velocity = Vec3::ZERO;
     free.enabled = true;
     if let Projection::Perspective(p) = &mut *projection {
-        p.fov = PerspectiveProjection::default().fov;
-    }
-}
-
-/// Arrow keys: left / right field of view, up / down camera tilt.
-fn adjust_cam(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut cam: ResMut<DroneCam>) {
-    let axis = |neg, pos| keys.pressed(pos) as i8 as f32 - keys.pressed(neg) as i8 as f32;
-    let fov = axis(KeyCode::ArrowLeft, KeyCode::ArrowRight);
-    let tilt = axis(KeyCode::ArrowDown, KeyCode::ArrowUp);
-    if fov != 0.0 || tilt != 0.0 {
-        let step = 30.0 * time.delta_secs();
-        cam.fov = (cam.fov + fov * step).clamp(60.0, 170.0);
-        cam.tilt = (cam.tilt + tilt * step).clamp(-30.0, 90.0);
-    }
-}
-
-fn fly(
-    gamepads: Query<&Gamepad>,
-    map: Res<RcMap>,
-    rates: Res<Rates>,
-    flight: Res<FlightModel>,
-    time: Res<Time>,
-    mut status: ResMut<DroneStatus>,
-    mut seen: Local<[bool; 8]>,
-    drone: Single<(Entity, &mut Transform, &mut Drone, &Collider)>,
-    move_and_slide: MoveAndSlide,
-) {
-    let (entity, mut transform, mut drone, collider) = drone.into_inner();
-    let dt = time.delta_secs();
-
-    let gamepad = gamepads.iter().next();
-    // until a channel reports (or with no transmitter): sticks centred, throttle off
-    let rest = [0.0, 0.0, -1.0, 0.0];
-    let mut k = 0;
-    let [roll, pitch, throttle, yaw] = map.0.map(|(index, sign)| {
-        k += 1;
-        gamepad
-            .and_then(|g| channel(g, index, &mut seen))
-            .map_or(rest[k - 1], |v| (sign * v).clamp(-1.0, 1.0))
-    });
-
-    // ACRO: the sticks command body rates (roll right, pitch forward = nose down, yaw right)
-    let rate =
-        |stick| betaflight_rate(stick, rates.rc_rate, rates.super_rate, rates.rc_expo).to_radians();
-    let target = -Vec3::new(rate(pitch), rate(yaw), rate(roll));
-    drone.omega = drone.omega.lerp(target, response(flight.rate_response, dt));
-    transform.rotation =
-        (transform.rotation * Quat::from_scaled_axis(drone.omega * dt)).normalize();
-
-    drone.motor += ((throttle + 1.0) * 0.5 - drone.motor) * response(flight.motor_response, dt);
-    let up = transform.up().as_vec3();
-    let v = drone.velocity;
-    let v_up = up * v.dot(up);
-    let drag = flight.drag() * v.length() * (v - v_up + flight.vertical_drag * v_up);
-    let accel = up * drone.motor * flight.thrust() + Vec3::NEG_Y * flight.gravity - drag;
-    let velocity = v + accel * dt;
-
-    let out = move_and_slide.move_and_slide(
-        collider,
-        transform.translation.real(),
-        Quat::IDENTITY,
-        velocity,
-        time.delta(),
-        &MoveAndSlideConfig::default(),
-        &SpatialQueryFilter::from_excluded_entities([entity]),
-        |_| MoveAndSlideHitResponse::Accept,
-    );
-    transform.translation = out.position.f32();
-    drone.velocity = out.projected_velocity;
-
-    *status = DroneStatus {
-        connected: gamepad.is_some(),
-        roll,
-        pitch,
-        throttle,
-        yaw,
-        speed: drone.velocity.length(),
-        motor: drone.motor,
-    };
-}
-
-/// The FPV camera rides on the drone, tilted up. The field of view is
-/// horizontal, as FPV cameras are specified; Bevy's is vertical.
-fn follow_camera(
-    cam: Res<DroneCam>,
-    drone: Single<&Transform, With<Drone>>,
-    camera: Single<(&mut Transform, &mut Projection), (With<Camera3d>, Without<Drone>)>,
-) {
-    let (mut transform, mut projection) = camera.into_inner();
-    transform.translation = drone.translation;
-    transform.rotation = drone.rotation * Quat::from_rotation_x(cam.tilt.to_radians());
-    if let Projection::Perspective(p) = &mut *projection {
-        p.fov = 2.0 * ((cam.fov.to_radians() * 0.5).tan() / p.aspect_ratio).atan();
+        let default = PerspectiveProjection::default();
+        p.fov = default.fov;
+        p.near = default.near;
     }
 }

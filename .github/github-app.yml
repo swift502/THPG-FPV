@@ -5,3 +5,5 @@ scripts:
     command: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
   - name: Convert map
     command: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/convert.ps1
+  - name: Install libfpv
+    command: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-libfpv.ps1

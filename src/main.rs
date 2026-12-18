@@ -4,7 +4,7 @@
 mod audio;
 mod camera;
 mod drone;
-mod dvr;
+mod fpv;
 mod gi;
 mod hud;
 mod layers;
@@ -13,6 +13,7 @@ mod report;
 mod screenshot;
 mod sky;
 mod tunnel;
+mod video;
 mod world;
 
 use std::num::NonZero;
@@ -69,10 +70,13 @@ fn main() {
         // caps the framerate by sleeping before input is read, not after (see camera::DisplaySettings)
         bevy_framepace::FramepacePlugin,
         AutoExposurePlugin,
+    ));
+    app.add_plugins((
         layers::plugin,
         world::plugin,
         sky::plugin,
         camera::plugin,
+        fpv::plugin,
         drone::plugin,
         hud::plugin,
         gi::plugin,
@@ -80,7 +84,7 @@ fn main() {
         menu::plugin,
         tunnel::plugin,
         audio::plugin,
-        dvr::plugin,
+        video::plugin,
     ));
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((

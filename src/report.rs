@@ -394,11 +394,13 @@ fn pause_camera(
     mode: Res<ReportMode>,
     cam_mode: Res<State<crate::drone::CamMode>>,
     menu: Res<State<crate::menu::MenuState>>,
+    overlay: Res<crate::fpv::OverlayInput>,
     mut cameras: Query<&mut FreeCameraState>,
 ) {
     for mut camera in &mut cameras {
         camera.enabled = mode.note.is_none()
             && *menu.get() == crate::menu::MenuState::Closed
+            && !overlay.wants_input
             && *cam_mode.get() == crate::drone::CamMode::Free;
     }
 }

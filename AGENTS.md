@@ -1,6 +1,6 @@
 # THPG Drone: agent guide
 
-FPV drone simulator over the open world of Tony Hawk's Proving Ground (PS3), built with Bevy 0.20.1 and avian3d.
+FPV drone simulator over the open world of Tony Hawk's Proving Ground (PS3), built with Bevy 0.20.1. The drone (physics, sound, radio input) is [libfpv](https://github.com/hammerill/libfpv): real Betaflight firmware, a C library loaded at runtime.
 The map is converted from the user's own copy of the game by a Python converter. No game data is committed.
 `README.md` is the user's own, human-facing file: don't edit it unless asked.
 
@@ -10,8 +10,8 @@ The map is converted from the user's own copy of the game by a Python converter.
 - **Line endings are LF** everywhere (`.gitattributes`). Write files as UTF-8 without BOM and `\n` only. Windows PowerShell's `Set-Content -Encoding utf8` adds a BOM; editing through Python (`open(p, 'w', encoding='utf-8', newline='\n')`) is the safe route.
 - **The user tests visuals and feel** by running the app (Run button / `scripts\run.ps1`). Validate your changes with `cargo check`, and with a `--screenshot` run where an image proves something; then hand over for testing.
 - **Never set `CARGO_TARGET_DIR`** to a fresh folder: that rebuilds all of Bevy (6+ minutes). If `target\release\thpg_drone.exe` is locked because the app is running, ask the user to close it.
-- **The drone rates are the user's own** (RC rate 1.1, super rate 0.8, expo 0). Tune the flight model, not the rates.
-- **Keep the flight model simple.** It is deliberately minimal (see Drone); add physics only when the user asks.
+- **The drone rates are the user's own** (RC rate 1.1, super rate 0.8, expo 0). They live in Betaflight now (F8 overlay or Configurator); don't change them.
+- **No flight model of our own.** libfpv flies the drone; we feed it collision and draw its camera, overlay and sound.
 - Comments and docs are terse and factual. Module docs (`//!`) explain each file; keep them current when behaviour changes.
 
 ## Commands
@@ -21,7 +21,8 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo an
 ```powershell
 . .\scripts\cargo.ps1; cargo fmt; cargo check --release           # validate Rust changes (release: shares the build cache)
 .\scripts\build.ps1                                                # cargo build --release
-.\scripts\run.ps1                                                  # build if needed and run
+.\scripts\install-libfpv.ps1                                       # download the latest libfpv release into libfpv\ (-Force reinstalls)
+.\scripts\run.ps1                                                  # build if needed and run (installs libfpv if missing)
 .\scripts\run.ps1 --screenshot shot.png                            # save a screenshot once the map has settled, then exit
 python converter\convert.py                                        # full map conversion into assets\ (~3 minutes)
 ```
@@ -30,6 +31,7 @@ python converter\convert.py                                        # full map co
 - **Convert all zones, always.** `--zones` (or `convert.ps1 -Zones`) rewrites `assets\world.json` with only the given zones, which drops the rest of the map from the app. The game path is remembered in `.game-path` (set once with `--game`).
 - A screenshot run takes about 4 s and is killed after 10 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
 - **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
+- **libfpv** goes in `libfpv\` (ignored): `libfpv.dll`, `libfpv.h` (the API reference), `libfpv-server.exe` and its data. The script installs the latest GitHub release and skips it when `libfpv\VERSION` matches; re-run it to update. Its first start takes several seconds; its settings and Betaflight EEPROMs are in `%APPDATA%\libfpv`.
 - **DLSS** builds need `VULKAN_SDK`, `LIBCLANG_PATH` (LLVM `bin`) and `DLSS_SDK` (NVIDIA DLSS SDK v310.9.1); the build copies the DLSS DLLs next to the executable. Without an RTX GPU the app renders at full resolution.
 
 ### Environment variables
@@ -41,7 +43,8 @@ python converter\convert.py                                        # full map co
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
 | `THPG_REPORT=1` | start in report mode |
-| `THPG_RC="0,1,2,3"` | joystick channels for roll, pitch, throttle, yaw (from 0; a leading `-` inverts). Default AETR |
+| `THPG_LIBFPV=<path>` | libfpv DLL to load (default `libfpv\libfpv.dll`) |
+| `THPG_OVERLAY=1` | start with libfpv's overlay open (for screenshots of it) |
 | `THPG_FPS_LOG=<seconds>` | log the frame rate every second, quit after that long |
 | `THPG_PROFILE=1` | log Bevy's render pass timings |
 | `THPG_NO_GI=1`, `THPG_DLSS=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>`, `THPG_DETAIL=<m>` | benchmarking overrides |
@@ -56,15 +59,16 @@ src/                  Bevy app
   sky.rs              atmosphere, sun (arrow keys in free camera), cascaded shadows
   camera.rs           free camera, auto exposure, tonemapping, bloom, display settings (v-sync, frame cap, DLSS, Alt+Enter)
   gi.rs               baked GI: CPU ray-traced irradiance volume, progress in GiProgress
-  drone.rs            drone mode: input, flight model, world colliders, respawn
-  dvr.rs/.wesl        digital FPV video post effect, with the OSD crosshair baked into the shader
-  audio.rs            motor sound (throttle-crossfaded loops, pitched per sample)
-  hud.rs              controls help, FPS, UI crosshair (drone mode with the video effect off)
-  menu.rs             Esc pause menu (tabs General, Graphics, Drone Setup, Drone Physics, Debug) and the GI progress bar
+  fpv.rs              libfpv bindings (loaded with libloading), init, keyboard / mouse forwarding, its overlay and OSD drawn as 2D meshes
+  drone.rs            drone mode: world collision for libfpv, launch, respawn, camera from libfpv's frame
+  video.rs/.wesl      libfpv's video feed (lens, analog / digital link effects, OSD in the signal), a port of its fpv_video_gl3.h; the TRYP Digital look
+  audio.rs            libfpv's sound as an endless Bevy audio source
+  hud.rs              controls help, FPS
+  menu.rs             Esc pause menu (tabs General, Graphics, Debug) and the GI progress bar
   report.rs           report mode (F): surface inspection and bug reports
   tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
   screenshot.rs       --screenshot
-data/                 committed, hand-authored data, loaded as data://: audio/, crosshair.png, no_collision.json, tunnel.json
+data/                 committed, hand-authored data, loaded as data://: no_collision.json, tunnel.json
 converter/            Python converter (standard library only)
   convert.py          entry point
   thpg/pak.py         PAK archives, QB checksums
@@ -92,7 +96,8 @@ Settings live in resources and are not persisted between runs; defaults are in e
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
-| Arrow keys | free camera: move the sun. Drone: left / right camera FOV, up / down camera uptilt |
+| Arrow keys | free camera: move the sun. Drone: libfpv's keyboard flying |
+| F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Right mouse (hold) or M | free camera: look around |
 | + / - (or numpad) | exposure compensation, 0.5 EV steps |
@@ -104,17 +109,18 @@ Settings live in resources and are not persisted between runs; defaults are in e
 
 ### Drone
 
-ACRO mode, flown with an RC transmitter in USB joystick mode (Mode 2). The flight model (`drone.rs` module doc) is an ideal rate controller: sticks command body rates through Betaflight's rate curve, throttle pushes along the body up axis, gravity and quadratic drag do the rest, with first-order motor and rate response lag. Its parameters are in the Drone Physics tab (`FlightModel`).
+libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). Radio, gamepad and keyboard input, the quad preset, rates, camera FOV and uptilt are libfpv's, set in its F8 overlay; F8 also offers installing its runtime.
 
-- The drone is a small kinematic sphere (radius 5 cm) moved with swept shape casts (`MoveAndSlide`), so it can't tunnel through walls.
-- World colliders are trimeshes built per zone from the render meshes, minus materials listed in `data/no_collision.json` (foliage, grass). Toggle a material with 3 in report mode; colliders rebuild on change.
-- Analog button channels read 0 until their first event, which would mean full stick; `channel()` treats them as missing until they move, and `fly` uses rest values (centred sticks, zero throttle) for missing channels.
-- Camera defaults: FOV 120?, uptilt 60? (`DroneCam`).
+- `fpv.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
+- World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Toggle a material with 3 in report mode; collision reloads on change. Tunnel-hidden zones are material 1, switched to no-collision inside the tunnel.
+- `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
+- Our key bindings (Esc, Space, R, F, U, L, M, B, +/-) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
+- The OSD and video feed are libfpv's (`video.rs`); the menu's Video effect picks Off, TRYP Digital (default) or libfpv; F8's camera effects apply only in libfpv mode, its OSD style in all.
 
 ### Rendering
 
 - **GI** (`gi.rs`): probes in world-space bricks, ray traced on the CPU (rayon) against the world's triangles, fed to one `IrradianceVolume`. A quick low-detail pass, then full-detail bricks nearest the camera first, `bounces + 1` passes. A sun change marks bricks stale; they keep their old light until rebaked. The menu shows a progress bar while it runs.
-- **Video effect** (`dvr.wesl`): a fullscreen post process after tonemapping and before the UI, so anything that must look like part of the video feed (the OSD crosshair) is drawn inside the shader. Toggled in the General tab. In WGSL, index arrays dynamically only as `var<private>`, not `const`.
+- **Video feed** (`video.rs`, `video.wesl`): post process after tonemapping, ported from libfpv's `fpv_video_gl3.h`. The signal is drawn into a ping-pong texture only on a new field / frame, then presented each frame. An analog OSD is built on the CPU into the signal; otherwise libfpv's OSD draw data goes on the overlay camera (hidden under the pause menu). TRYP Digital (`fs_tryp`, digital goggles after the game TRYP: smear, oversharpening, colour split, grain, round vignette) is a further pass after the lens, with libfpv's OSD rasterised by `fpv_osd_render_rgba` at half window size and baked in. The HUD still draws over the video. In WGSL, index arrays dynamically only as `var<private>`, not `const`.
 - **Layered materials:** see Conversion. Their textures (`*_l.png`, `*_ln.png`) are loaded linear by `layers.rs`. They must never be glTF textures: Bevy's glTF loader loads every glTF texture as sRGB (normal maps aside), and a path loaded twice keeps whichever settings came first.
 
 ### Patched crates

@@ -1,6 +1,6 @@
-//! Escape pause menu: a popup with Display, Drone, Physics and Debug tabs. While it is
+//! Escape pause menu: a popup with General, Graphics and Debug tabs. While it is
 //! open, game time is paused and the other key bindings are off (see
-//! [`controls_active`]).
+//! [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
 //!
 //! The widgets are `bevy::ui_widgets` (headless: their state lives in the app's
 //! resources); [`sync`] redraws them from those resources every frame the menu
@@ -29,11 +29,11 @@ use bevy::{
 
 use crate::{
     camera::{DisplaySettings, ExposureCompensation},
-    drone::{DroneCam, FlightModel, Rates},
     gi::GiSettings,
     hud::HudSettings,
     report::ReportMode,
     sky::SunAngles,
+    video::VideoEffect,
     world::{DetailDistance, LodMode, Unlit},
 };
 
@@ -46,6 +46,7 @@ pub fn plugin(app: &mut App) {
             PreUpdate,
             toggle_menu
                 .after(InputSystems)
+                .after(crate::fpv::forward_input)
                 .before(InputFocusSystems::Dispatch)
                 .run_if(crate::report::not_typing)
                 .run_if(not_editing),
@@ -72,9 +73,16 @@ pub enum MenuState {
     Open,
 }
 
-/// Run condition for the app's key bindings: off while the menu is open or a report note is typed.
-pub fn controls_active(menu: Res<State<MenuState>>, report: Res<ReportMode>) -> bool {
-    *menu.get() == MenuState::Closed && crate::report::not_typing(report)
+/// Run condition for the app's key bindings: off while the menu is open, a report note is typed
+/// or libfpv's overlay has the input.
+pub fn controls_active(
+    menu: Res<State<MenuState>>,
+    report: Res<ReportMode>,
+    overlay: Res<crate::fpv::OverlayInput>,
+) -> bool {
+    *menu.get() == MenuState::Closed
+        && crate::report::not_typing(report)
+        && crate::fpv::overlay_released(overlay)
 }
 
 // Colours of the GitHub Copilot app's dark theme.
@@ -90,14 +98,13 @@ const TOGGLE_ON: Color = Color::srgb_u8(0x89, 0xa0, 0xd2);
 const ACCENT: Color = Color::srgb_u8(0x86, 0xb1, 0xd0);
 const TRACK: Color = Color::srgb_u8(0x35, 0x2d, 0x28);
 const CONTROL: Color = Color::srgb_u8(0x23, 0x1c, 0x1a);
+#[allow(dead_code)] // no setting uses it at the moment
 const BUTTON_BORDER: Color = Color::srgb_u8(0x3c, 0x34, 0x2f);
 const BUTTON_HOVER: Color = Color::srgb_u8(0x2d, 0x26, 0x22);
 
 // Segoe MDL2 Assets glyphs.
 const ICON_DISPLAY: &str = "\u{E7F4}";
 const ICON_GRAPHICS: &str = "\u{E790}";
-const ICON_DRONE: &str = "\u{E709}";
-const ICON_PHYSICS: &str = "\u{E945}";
 const ICON_DEBUG: &str = "\u{EBE8}";
 const ICON_RESUME: &str = "\u{E768}";
 const ICON_QUIT: &str = "\u{E7E8}";
@@ -110,6 +117,7 @@ const KNOB: f32 = 14.0;
 const SLIDER_W: f32 = 200.0;
 const THUMB: f32 = 14.0;
 const DROPDOWN_W: f32 = 180.0;
+#[allow(dead_code)] // no setting uses it at the moment
 const NUMBER_W: f32 = 90.0;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,26 +125,16 @@ enum MenuTab {
     #[default]
     Display,
     Graphics,
-    Drone,
-    Physics,
     Debug,
 }
 
 impl MenuTab {
-    const ALL: [MenuTab; 5] = [
-        MenuTab::Display,
-        MenuTab::Graphics,
-        MenuTab::Drone,
-        MenuTab::Physics,
-        MenuTab::Debug,
-    ];
+    const ALL: [MenuTab; 3] = [MenuTab::Display, MenuTab::Graphics, MenuTab::Debug];
 
     fn label(self) -> &'static str {
         match self {
             MenuTab::Display => "General",
             MenuTab::Graphics => "Graphics",
-            MenuTab::Drone => "Drone Setup",
-            MenuTab::Physics => "Drone Physics",
             MenuTab::Debug => "Debug",
         }
     }
@@ -145,8 +143,6 @@ impl MenuTab {
         match self {
             MenuTab::Display => ICON_DISPLAY,
             MenuTab::Graphics => ICON_GRAPHICS,
-            MenuTab::Drone => ICON_DRONE,
-            MenuTab::Physics => ICON_PHYSICS,
             MenuTab::Debug => ICON_DEBUG,
         }
     }
@@ -163,22 +159,6 @@ enum Setting {
     ShadowCascades,
     DetailDistance,
     GiRays,
-    Fov,
-    Tilt,
-    RcRate,
-    SuperRate,
-    Expo,
-    /// Read-only: the max rotation rate the rates give.
-    MaxRate,
-    Mass,
-    ThrustWeight,
-    MotorResponse,
-    RateResponse,
-    DragArea,
-    VerticalDrag,
-    Gravity,
-    /// Read-only: the full-throttle top speed the flight model gives.
-    TopSpeed,
     Exposure,
     SunAzimuth,
     SunElevation,
@@ -188,7 +168,7 @@ enum Setting {
     ShowHelp,
     ShowBake,
     Volume,
-    Dvr,
+    VideoEffect,
 }
 
 const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
@@ -202,23 +182,13 @@ const DLSS_MODES: [DlssPerfQualityMode; 6] = [
 ];
 const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const LOD_MODES: [LodMode; 3] = [LodMode::Auto, LodMode::FullDetail, LodMode::Lod];
+const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 impl Setting {
     /// Slider minimum, maximum and step.
     fn range(self) -> (f32, f32, f32) {
         match self {
             Setting::DetailDistance => (0.0, 300.0, 10.0),
-            Setting::Fov => (60.0, 170.0, 1.0),
-            Setting::Tilt => (-30.0, 90.0, 1.0),
-            Setting::RcRate => (0.01, 2.55, 0.01),
-            Setting::SuperRate => (0.0, 0.99, 0.01),
-            Setting::Expo => (0.0, 1.0, 0.01),
-            Setting::Mass => (100.0, 1500.0, 10.0),
-            Setting::ThrustWeight => (1.0, 15.0, 0.1),
-            Setting::MotorResponse | Setting::RateResponse => (0.0, 200.0, 1.0),
-            Setting::DragArea => (20.0, 1000.0, 1.0),
-            Setting::VerticalDrag => (0.2, 5.0, 0.1),
-            Setting::Gravity => (0.0, 20.0, 0.01),
             Setting::Exposure => (-8.0, 8.0, 0.5),
             Setting::SunAzimuth => (0.0, 359.0, 1.0),
             Setting::SunElevation => (-11.0, 89.0, 1.0),
@@ -241,6 +211,7 @@ impl Setting {
             Setting::ShadowCascades => &["Low", "Medium", "High"],
             Setting::Lod => &["Auto", "Full detail", "LOD shells"],
             Setting::GiRays => &["Off", "Low", "Medium", "High", "Ultra"],
+            Setting::VideoEffect => &["Off", "TRYP Digital", "libfpv"],
             _ => &[],
         }
     }
@@ -252,9 +223,6 @@ struct Settings<'w> {
     display: ResMut<'w, DisplaySettings>,
     dlss_supported: Option<Res<'w, DlssSuperResolutionSupported>>,
     hud: ResMut<'w, HudSettings>,
-    rates: ResMut<'w, Rates>,
-    flight: ResMut<'w, FlightModel>,
-    cam: ResMut<'w, DroneCam>,
     ev: ResMut<'w, ExposureCompensation>,
     sun: ResMut<'w, SunAngles>,
     lod: ResMut<'w, LodMode>,
@@ -262,7 +230,7 @@ struct Settings<'w> {
     unlit: ResMut<'w, Unlit>,
     gi: ResMut<'w, GiSettings>,
     audio: ResMut<'w, crate::audio::AudioSettings>,
-    dvr: ResMut<'w, crate::dvr::DvrSettings>,
+    video: ResMut<'w, VideoEffect>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -292,7 +260,6 @@ impl Settings<'_> {
             Setting::ShowFps => self.hud.fps,
             Setting::ShowHelp => self.hud.help,
             Setting::ShowBake => self.hud.bake,
-            Setting::Dvr => self.dvr.enabled,
             _ => false,
         }
     }
@@ -305,7 +272,6 @@ impl Settings<'_> {
             Setting::ShowFps => put!(self.hud.fps, v),
             Setting::ShowHelp => put!(self.hud.help, v),
             Setting::ShowBake => put!(self.hud.bake, v),
-            Setting::Dvr => put!(self.dvr.enabled, v),
             _ => {}
         }
     }
@@ -313,25 +279,6 @@ impl Settings<'_> {
     fn get_f32(&self, s: Setting) -> f32 {
         match s {
             Setting::DetailDistance => self.detail.0,
-            Setting::Fov => self.cam.fov,
-            Setting::Tilt => self.cam.tilt,
-            Setting::RcRate => self.rates.rc_rate,
-            Setting::SuperRate => self.rates.super_rate,
-            Setting::Expo => self.rates.rc_expo,
-            Setting::MaxRate => crate::drone::betaflight_rate(
-                1.0,
-                self.rates.rc_rate,
-                self.rates.super_rate,
-                self.rates.rc_expo,
-            ),
-            Setting::Mass => self.flight.mass,
-            Setting::ThrustWeight => self.flight.thrust_weight,
-            Setting::MotorResponse => self.flight.motor_response,
-            Setting::RateResponse => self.flight.rate_response,
-            Setting::DragArea => self.flight.drag_area,
-            Setting::VerticalDrag => self.flight.vertical_drag,
-            Setting::Gravity => self.flight.gravity,
-            Setting::TopSpeed => self.flight.top_speed(),
             Setting::Exposure => self.ev.0,
             Setting::SunAzimuth => self.sun.azimuth.rem_euclid(TAU).to_degrees(),
             Setting::SunElevation => self.sun.elevation.to_degrees(),
@@ -345,18 +292,6 @@ impl Settings<'_> {
         let v = ((v / step).round() * step).clamp(min, max);
         match s {
             Setting::DetailDistance => put!(self.detail.0, v),
-            Setting::Fov => put!(self.cam.fov, v),
-            Setting::Tilt => put!(self.cam.tilt, v),
-            Setting::RcRate => put!(self.rates.rc_rate, v),
-            Setting::SuperRate => put!(self.rates.super_rate, v),
-            Setting::Expo => put!(self.rates.rc_expo, v),
-            Setting::Mass => put!(self.flight.mass, v),
-            Setting::ThrustWeight => put!(self.flight.thrust_weight, v),
-            Setting::MotorResponse => put!(self.flight.motor_response, v),
-            Setting::RateResponse => put!(self.flight.rate_response, v),
-            Setting::DragArea => put!(self.flight.drag_area, v),
-            Setting::VerticalDrag => put!(self.flight.vertical_drag, v),
-            Setting::Gravity => put!(self.flight.gravity, v),
             Setting::Exposure => put!(self.ev.0, v),
             Setting::SunAzimuth => put!(self.sun.azimuth, v.to_radians()),
             Setting::SunElevation => put!(self.sun.elevation, v.to_radians()),
@@ -383,6 +318,10 @@ impl Settings<'_> {
                 .iter()
                 .position(|&r| r == self.gi.rays)
                 .map_or(0, |i| i + 1),
+            Setting::VideoEffect => VIDEO_EFFECTS
+                .iter()
+                .position(|&e| e == *self.video)
+                .unwrap_or(0),
             _ => 0,
         }
     }
@@ -394,6 +333,7 @@ impl Settings<'_> {
             Setting::DlssMode => put!(self.display.dlss_mode, DLSS_MODES[i]),
             Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 2),
             Setting::Lod => put!(*self.lod, LOD_MODES[i]),
+            Setting::VideoEffect => put!(*self.video, VIDEO_EFFECTS[i]),
             Setting::GiRays => {
                 put!(self.gi.enabled, i > 0);
                 if i > 0 {
@@ -408,19 +348,9 @@ impl Settings<'_> {
     fn format(&self, s: Setting) -> String {
         let v = self.get_f32(s);
         match s {
-            Setting::Fov | Setting::Tilt | Setting::SunAzimuth | Setting::SunElevation => {
+            Setting::SunAzimuth | Setting::SunElevation => {
                 format!("{v:.0}°")
             }
-            Setting::RcRate | Setting::SuperRate | Setting::Expo => format!("{v:.2}"),
-            Setting::MaxRate => format!("max {v:.0}°/s"),
-            Setting::Mass => format!("{v:.0} g"),
-            Setting::ThrustWeight => format!("{v:.1}:1  ({:.0} m/s²)", self.flight.thrust()),
-            Setting::MotorResponse | Setting::RateResponse if v == 0.0 => "instant".into(),
-            Setting::MotorResponse | Setting::RateResponse => format!("{v:.0} ms"),
-            Setting::DragArea => format!("{v:.0} cm²"),
-            Setting::VerticalDrag => format!("×{v:.1}"),
-            Setting::TopSpeed => format!("top speed {v:.0} km/h"),
-            Setting::Gravity => format!("{v:.2} m/s²"),
             Setting::Exposure => format!("{v:+.1} EV"),
             Setting::DetailDistance => format!("{v:.0} m"),
             Setting::Volume => format!("{:.0} %", v * 100.0),
@@ -429,7 +359,8 @@ impl Settings<'_> {
             | Setting::DlssMode
             | Setting::ShadowCascades
             | Setting::Lod
-            | Setting::GiRays => s.options()[self.get_choice(s)].into(),
+            | Setting::GiRays
+            | Setting::VideoEffect => s.options()[self.get_choice(s)].into(),
             _ => String::new(),
         }
     }
@@ -451,20 +382,6 @@ impl Settings<'_> {
             Setting::GiRays => {
                 "Bounced light. Higher traces more rays per light probe: smoother, fewer leaks, longer bakes. Rebakes"
             }
-            Setting::Fov => "Horizontal field of view of the FPV camera. Left / right arrows",
-            Setting::Tilt => "Camera uptilt. Up / down arrows",
-            Setting::RcRate => "Betaflight RC rate: the rotation rate around centre stick",
-            Setting::SuperRate => "Betaflight super rate: boosts the rate towards full stick",
-            Setting::Expo => "Betaflight RC expo: softens the sticks around centre",
-            Setting::Mass => "All-up weight. Heavier carries more momentum against the air",
-            Setting::ThrustWeight => "Full-throttle thrust over weight: punch-outs and climb",
-            Setting::MotorResponse => "Motor spool-up lag. 0 is instant, real quads about 20-40 ms",
-            Setting::RateResponse => "How quickly rotation follows the sticks. 0 is instant",
-            Setting::DragArea => "Drag coefficient × frontal area: top speed and how fast it slows",
-            Setting::VerticalDrag => {
-                "Drag through the props relative to sideways. Higher grips in turns"
-            }
-            Setting::Gravity => "Earth: 9.81",
             Setting::Exposure => "Exposure compensation. + / - keys",
             Setting::SunAzimuth => "Sun direction. Left / right arrows in free camera",
             Setting::SunElevation => "Sun height. Up / down arrows in free camera",
@@ -475,11 +392,10 @@ impl Settings<'_> {
             Setting::ShowFps => "Frame rate, top right",
             Setting::ShowHelp => "Key bindings, bottom left",
             Setting::ShowBake => "Lighting bake progress, bottom centre",
-            Setting::Volume => "Drone motor sound",
-            Setting::Dvr => {
-                "Digital FPV goggle look in drone mode: sharpening, colour fringes, grain"
+            Setting::Volume => "Drone sound (libfpv)",
+            Setting::VideoEffect => {
+                "Drone camera look. TRYP Digital: digital goggles after the game TRYP. libfpv: its analog / digital link (F8 > Camera)"
             }
-            Setting::MaxRate | Setting::TopSpeed => "",
         }
     }
 }
@@ -570,8 +486,6 @@ struct DropdownOption(Setting, usize);
 enum Action {
     Resume,
     Quit,
-    ResetDrone,
-    ResetPhysics,
 }
 
 /// Buttons that light up under the pointer.
@@ -630,8 +544,6 @@ fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                     .with_children(|content| {
                         display_page(content, &f);
                         graphics_page(content, &f);
-                        drone_page(content, &f);
-                        physics_page(content, &f);
                         debug_page(content, &f);
                     });
             });
@@ -1033,6 +945,7 @@ fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str)
     });
 }
 
+#[allow(dead_code)] // no setting uses it at the moment
 /// A text field for typed values: Enter or clicking away applies, Escape reverts.
 fn number(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
     row(page, f, s, label, |c| {
@@ -1166,6 +1079,7 @@ fn dropdown(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &st
     });
 }
 
+#[allow(dead_code)] // no setting uses it at the moment
 fn button_row(
     page: &mut ChildSpawnerCommands,
     f: &UiFonts,
@@ -1221,7 +1135,7 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         toggle(p, f, Setting::Dlss, "DLSS");
         dropdown(p, f, Setting::DlssMode, "DLSS mode");
         heading(p, f, "Video feed", None);
-        toggle(p, f, Setting::Dvr, "Digital video effect");
+        dropdown(p, f, Setting::VideoEffect, "Video effect");
         heading(p, f, "Audio", None);
         slider(p, f, Setting::Volume, "Volume");
     });
@@ -1232,49 +1146,6 @@ fn graphics_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         dropdown(p, f, Setting::ShadowCascades, "Shadows");
         dropdown(p, f, Setting::GiRays, "Global illumination");
         slider(p, f, Setting::DetailDistance, "Detail distance");
-    });
-}
-
-fn drone_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
-    page(content, f, MenuTab::Drone, |p| {
-        heading(p, f, "Camera", None);
-        slider(p, f, Setting::Fov, "Field of view");
-        slider(p, f, Setting::Tilt, "Camera tilt");
-        heading(p, f, "Rates", Some(Setting::MaxRate));
-        number(p, f, Setting::RcRate, "RC rate");
-        number(p, f, Setting::SuperRate, "Super rate");
-        number(p, f, Setting::Expo, "RC expo");
-        button_row(
-            p,
-            f,
-            Action::ResetDrone,
-            "Reset drone settings",
-            "Camera and rates",
-            "Reset",
-        );
-    });
-}
-
-fn physics_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
-    page(content, f, MenuTab::Physics, |p| {
-        heading(p, f, "Drone", None);
-        slider(p, f, Setting::Mass, "Mass");
-        slider(p, f, Setting::ThrustWeight, "Thrust to weight");
-        slider(p, f, Setting::Gravity, "Gravity");
-        heading(p, f, "Response", None);
-        slider(p, f, Setting::MotorResponse, "Motor response");
-        slider(p, f, Setting::RateResponse, "Rate response");
-        heading(p, f, "Air resistance", Some(Setting::TopSpeed));
-        slider(p, f, Setting::DragArea, "Drag area");
-        slider(p, f, Setting::VerticalDrag, "Vertical drag");
-        button_row(
-            p,
-            f,
-            Action::ResetPhysics,
-            "Reset physics",
-            "The flight model",
-            "Reset",
-        );
     });
 }
 
@@ -1294,12 +1165,14 @@ fn debug_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
     });
 }
 
+/// Not while libfpv's overlay is open: Esc closes that.
 fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<State<MenuState>>,
+    overlay: Res<crate::fpv::OverlayInput>,
     mut next: ResMut<NextState<MenuState>>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::Escape) && !overlay.open && !overlay.wants_input {
         next.set(match state.get() {
             MenuState::Closed => MenuState::Open,
             MenuState::Open => MenuState::Closed,
@@ -1361,13 +1234,6 @@ fn on_activate(
             Action::Resume => next.set(MenuState::Closed),
             Action::Quit => {
                 exit.write(AppExit::Success);
-            }
-            Action::ResetDrone => {
-                settings.rates.set_if_neq(Rates::default());
-                settings.cam.set_if_neq(DroneCam::default());
-            }
-            Action::ResetPhysics => {
-                settings.flight.set_if_neq(FlightModel::default());
             }
         }
     } else if let Ok(t) = tabs.get(entity) {

@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use crate::world::{DATA_DIR, ZoneMesh, ZoneName};
 
-const HIDDEN_ZONES: [&str; 3] = ["Z_HARBOR", "Z_PB_BRIDGE", "Z_BW_BRIDGE"];
+pub const HIDDEN_ZONES: [&str; 3] = ["Z_HARBOR", "Z_PB_BRIDGE", "Z_BW_BRIDGE"];
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load())
@@ -113,11 +113,12 @@ fn draw(mut gizmos: Gizmos, start: Res<Start>, boxes: Res<Boxes>) {
     }
 }
 
+/// Hidden zones don't collide either (`drone.rs`).
 fn hide_zones(
-    mut commands: Commands,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     boxes: Res<Boxes>,
-    mut roots: Query<(Entity, &ZoneName, &mut Visibility), With<ZoneMesh>>,
+    mut collision: ResMut<crate::drone::Collision>,
+    mut roots: Query<(&ZoneName, &mut Visibility), With<ZoneMesh>>,
 ) {
     let pos = camera.translation();
     let inside = boxes
@@ -129,18 +130,12 @@ fn hide_zones(
     } else {
         Visibility::Inherited
     };
-    for (entity, name, mut vis) in &mut roots {
-        if HIDDEN_ZONES.contains(&name.0.as_str()) && vis.set_if_neq(visibility) {
-            // hidden zones don't collide either
-            if inside {
-                commands
-                    .entity(entity)
-                    .insert(avian3d::prelude::ColliderDisabled);
-            } else {
-                commands
-                    .entity(entity)
-                    .remove::<avian3d::prelude::ColliderDisabled>();
-            }
+    for (name, mut vis) in &mut roots {
+        if HIDDEN_ZONES.contains(&name.0.as_str()) {
+            vis.set_if_neq(visibility);
         }
+    }
+    if collision.tunnel_hidden != inside {
+        collision.tunnel_hidden = inside;
     }
 }

@@ -1,43 +1,27 @@
-//! Motor sound: loops recorded at 0, 25, 50, 75 and 100 % throttle. The two
-//! nearest the motor output are crossfaded (equal power) and pitched with it.
-//! The mixing and resampling happen per sample in the audio thread
-//! ([`MotorVoice`]), so pitch follows the motor continuously; Bevy's
-//! `set_speed` only takes effect when a looping clip restarts.
+//! The drone's sound, from libfpv: motors, props, wind, Betaflight's beeper. libfpv mixes it on
+//! its own; an endless audio source pulls the stereo samples on Bevy's audio thread
+//! (`fpv_audio_read`, thread-safe). Silent outside drone mode and in the pause menu.
 
-use std::{
-    f32::consts::FRAC_PI_2,
-    num::NonZero,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
-    },
-    time::Duration,
-};
+use std::{num::NonZero, time::Duration};
 
 use bevy::{
-    audio::{AddAudioSource, ChannelCount, Decodable, Sample, SampleRate, Source},
+    audio::{AddAudioSource, ChannelCount, Decodable, Sample, SampleRate, Source, Volume},
     prelude::*,
 };
 
-use crate::{
-    drone::{CamMode, DroneStatus},
-    menu::MenuState,
-};
+use crate::{drone::CamMode, fpv, menu::MenuState};
 
-/// Loops and the motor output they were recorded at, ascending.
-const LAYERS: [(&str, f32); 3] = [("0percent", 0.0), ("25percent", 0.25), ("100percent", 1.0)];
-/// Overall motor volume.
-const VOLUME: f32 = 0.8;
-/// Playback speed change per unit of motor output away from a loop's recorded level.
-const PITCH: f32 = 0.5;
-/// Smoothing time constant of level and gain in the audio thread, s.
-const SMOOTHING: f32 = 0.03;
+/// What `fpv::init` configures libfpv's audio to.
+const RATE: u32 = 44100;
+const CHANNELS: u16 = 2;
+/// Frames read from libfpv at a time.
+const CHUNK: usize = 512;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<AudioSettings>()
-        .add_audio_source::<MotorMix>()
-        .add_systems(Startup, load_layers)
-        .add_systems(Update, (start_voice, motor_sound));
+        .add_audio_source::<FpvSound>()
+        .add_systems(Startup, start)
+        .add_systems(Update, volume);
 }
 
 #[derive(Resource)]
@@ -52,168 +36,84 @@ impl Default for AudioSettings {
     }
 }
 
-/// Targets the audio thread glides to.
-#[derive(Default)]
-struct Params {
-    level: AtomicU32,
-    gain: AtomicU32,
-}
-
-#[derive(Resource)]
-struct Motor {
-    clips: Vec<Handle<AudioSource>>,
-    params: Arc<Params>,
-    started: bool,
-}
-
 #[derive(Asset, TypePath)]
-struct MotorMix {
-    /// Mono samples of each layer.
-    layers: Arc<Vec<Vec<f32>>>,
-    rate: SampleRate,
-    params: Arc<Params>,
-}
+struct FpvSound;
 
-impl Decodable for MotorMix {
-    type Decoder = MotorVoice;
+impl Decodable for FpvSound {
+    type Decoder = FpvVoice;
 
-    fn decoder(&self) -> MotorVoice {
-        MotorVoice {
-            positions: vec![0.0; self.layers.len()],
-            layers: self.layers.clone(),
-            rate: self.rate,
-            params: self.params.clone(),
-            level: 0.0,
-            gain: 0.0,
-            k: 1.0 - (-1.0 / (SMOOTHING * self.rate.get() as f32)).exp(),
+    fn decoder(&self) -> FpvVoice {
+        FpvVoice {
+            buffer: vec![0.0; CHUNK * CHANNELS as usize],
+            at: usize::MAX,
+            len: 0,
         }
     }
 }
 
-struct MotorVoice {
-    layers: Arc<Vec<Vec<f32>>>,
-    positions: Vec<f32>,
-    rate: SampleRate,
-    params: Arc<Params>,
-    level: f32,
-    gain: f32,
-    k: f32,
+struct FpvVoice {
+    buffer: Vec<f32>,
+    at: usize,
+    len: usize,
 }
 
-impl Iterator for MotorVoice {
+impl Iterator for FpvVoice {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
-        let level = f32::from_bits(self.params.level.load(Relaxed));
-        let gain = f32::from_bits(self.params.gain.load(Relaxed));
-        self.level += (level - self.level) * self.k;
-        self.gain += (gain - self.gain) * self.k;
-
-        // the pair of loops around the level, and how far it is from the lower one
-        let upper = LAYERS[1..]
-            .iter()
-            .position(|l| self.level <= l.1)
-            .unwrap_or(LAYERS.len() - 2)
-            + 1;
-        let (lo, hi) = (LAYERS[upper - 1].1, LAYERS[upper].1);
-        let t = ((self.level - lo) / (hi - lo)).clamp(0.0, 1.0);
-        let mut out = 0.0;
-        for (i, (clip, at)) in self.layers.iter().zip(&mut self.positions).enumerate() {
-            let weight = match i {
-                _ if i == upper => t,
-                _ if i + 1 == upper => 1.0 - t,
-                _ => 0.0,
-            };
-            let speed = (1.0 + (self.level - LAYERS[i].1) * PITCH).max(0.1);
-            let len = clip.len() as f32;
-            let a = *at as usize;
-            let t = *at - a as f32;
-            let sample = clip[a] + (clip[(a + 1) % clip.len()] - clip[a]) * t;
-            out += sample * (weight * FRAC_PI_2).sin();
-            *at = (*at + speed) % len;
+        if self.at >= self.len {
+            self.at = 0;
+            self.len = self.buffer.len();
+            match fpv::api() {
+                // SAFETY: the buffer holds CHUNK interleaved frames
+                Some(api) => {
+                    let frames =
+                        unsafe { (api.audio_read)(self.buffer.as_mut_ptr(), CHUNK as u32) };
+                    // fewer frames when libfpv has nothing yet: the rest is silence
+                    self.buffer[frames as usize * CHANNELS as usize..].fill(0.0);
+                }
+                None => self.buffer.fill(0.0),
+            }
         }
-        Some(out * self.gain * VOLUME)
+        let sample = self.buffer[self.at];
+        self.at += 1;
+        Some(sample)
     }
 }
 
-impl Source for MotorVoice {
+impl Source for FpvVoice {
     fn current_span_len(&self) -> Option<usize> {
         None
     }
     fn channels(&self) -> ChannelCount {
-        NonZero::<u16>::MIN
+        NonZero::new(CHANNELS).unwrap()
     }
     fn sample_rate(&self) -> SampleRate {
-        self.rate
+        NonZero::new(RATE).unwrap()
     }
     fn total_duration(&self) -> Option<Duration> {
         None
     }
 }
 
-fn load_layers(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.insert_resource(Motor {
-        clips: LAYERS
-            .iter()
-            .map(|(name, _)| assets.load(format!("data://audio/{name}.flac")))
-            .collect(),
-        params: default(),
-        started: false,
-    });
-}
-
-/// Once the clips are loaded, decodes them to mono and starts the voice.
-fn start_voice(
-    mut commands: Commands,
-    mut motor: ResMut<Motor>,
-    clips: Res<Assets<AudioSource>>,
-    mut mixes: ResMut<Assets<MotorMix>>,
-) {
-    if motor.started {
-        return;
+fn start(mut commands: Commands, mut sounds: ResMut<Assets<FpvSound>>, fpv: Res<fpv::Fpv>) {
+    if fpv.ready {
+        commands.spawn(AudioPlayer(sounds.add(FpvSound)));
     }
-    let Some(sources) = motor
-        .clips
-        .iter()
-        .map(|h| clips.get(h))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return;
-    };
-    motor.started = true;
-    let mut rate = None;
-    let layers = sources
-        .iter()
-        .map(|source| {
-            let decoder = source.decoder();
-            let channels = decoder.channels().get() as usize;
-            rate.get_or_insert(decoder.sample_rate());
-            let samples: Vec<f32> = decoder.collect();
-            samples
-                .chunks(channels)
-                .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-                .collect()
-        })
-        .collect();
-    let mix = mixes.add(MotorMix {
-        layers: Arc::new(layers),
-        rate: rate.unwrap(),
-        params: motor.params.clone(),
-    });
-    commands.spawn(AudioPlayer(mix));
 }
 
-fn motor_sound(
-    motor: Res<Motor>,
+/// Our volume and muting go on the player, leaving libfpv's own mix (motors, beeps, wind; set in F8) alone.
+fn volume(
     settings: Res<AudioSettings>,
-    status: Res<DroneStatus>,
     mode: Res<State<CamMode>>,
     menu: Res<State<MenuState>>,
+    mut sinks: Query<&mut AudioSink>,
 ) {
     let on = *mode.get() == CamMode::Drone && *menu.get() == MenuState::Closed;
-    let p = &motor.params;
-    p.level
-        .store(status.motor.clamp(0.0, 1.0).to_bits(), Relaxed);
-    p.gain
-        .store((on as u8 as f32 * settings.volume).to_bits(), Relaxed);
+    let volume = Volume::Linear(if on { settings.volume } else { 0.0 });
+    for mut sink in &mut sinks {
+        if sink.volume() != volume {
+            sink.set_volume(volume);
+        }
+    }
 }
