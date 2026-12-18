@@ -1,9 +1,9 @@
 //! Converts THPG (PS3) level zones into the glTF assets the app loads.
 //!
 //! `thpg_fpv --convert --game "D:\Games\Tony Hawk's Proving Ground"` (first run; the path is remembered in
-//! `game_path.txt`, see `paths`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
-//! Converts every world segment (zone with a LOD shell) and the zones that are part of one, unless `--zones` is
-//! given (a full conversion replaces `assets/` when done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
+//! `config.ini`, see `config`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
+//! Converts every world segment (zone with a LOD shell) and the zones that are part of one (replacing `assets/` when
+//! done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
 //! and `textures/`. See AGENTS.md "Conversion".
 
 mod export;
@@ -75,10 +75,6 @@ pub struct Options {
     /// The game folder (or PS3_GAME, USRDIR, DATA).
     pub game: PathBuf,
     pub out: PathBuf,
-    /// Zones to convert (default: every world segment).
-    pub zones: Option<Vec<String>>,
-    /// Debug: solid pink materials for shaders without a recipe.
-    pub pink_unmatched: bool,
 }
 
 /// Data shared by every zone's conversion.
@@ -88,7 +84,6 @@ struct Shared {
     global_tex: Textures,
     missions: Vec<u8>,
     state: HashMap<rules::Var, bool>,
-    pink: bool,
 }
 
 /// Write `<out>/<zone>/<zone>.glb`, `<zone>_LOD.glb` (when the zone has one), `<zone>.col` and `textures/`. Returns
@@ -121,7 +116,7 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&Value>) -> Result<Value, 
     entry.insert("glb".into(), json!(format!("{zone}/{zone}.glb")));
     entry.insert("occluders".into(), json!(rules::occluders(&nodes)));
 
-    let mut scene = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir, s.pink)?;
+    let mut scene = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir)?;
     let scn = &files[&qbkey(".scn")];
     let mut removed = rules::breakables(&files, zone);
     removed.extend(rules::ambient_objects(zone));
@@ -164,7 +159,7 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&Value>) -> Result<Value, 
     if lod.contains_key(&qbkey(".scn")) {
         let lod_glb = format!("{zone}/{zone}_LOD.glb");
         let lod_vram = pak_files(&zones.join(format!("{zone}_LOD_VRAM.PAK.PS3")));
-        SceneExport::new(&lod, &lod_vram, &s.global_tex, &tex_dir, s.pink)?.export(
+        SceneExport::new(&lod, &lod_vram, &s.global_tex, &tex_dir)?.export(
             &s.out.join(&lod_glb),
             true,
             Some(center),
@@ -193,18 +188,7 @@ pub fn convert(
     })?;
     let start = Instant::now();
     std::fs::create_dir_all(&opts.out).map_err(|e| format!("{}: {e}", opts.out.display()))?;
-    let mut zones = match &opts.zones {
-        Some(z) => z.iter().map(|z| z.to_uppercase()).collect(),
-        None => world_zones(&data_dir)?,
-    };
-    // a zone that is part of a segment needs that segment converted first
-    let parents: Vec<String> = zones
-        .iter()
-        .filter_map(|z| part_of(z))
-        .filter(|p| !zones.iter().any(|z| z == p))
-        .map(String::from)
-        .collect();
-    zones.extend(parents);
+    let zones = world_zones(&data_dir)?;
     let (segments, parts): (Vec<String>, Vec<String>) =
         zones.into_iter().partition(|z| part_of(z).is_none());
     let total = segments.len() + parts.len();
@@ -214,7 +198,6 @@ pub fn convert(
         state: rules::world_state(&data_dir)?,
         data_dir,
         out: opts.out.clone(),
-        pink: opts.pink_unmatched,
     };
     let done = std::sync::atomic::AtomicUsize::new(0);
     let run = |zone: &String, parent: Option<&Value>| -> Result<Value, String> {
@@ -270,36 +253,22 @@ pub fn convert(
     Ok(())
 }
 
-/// `thpg_fpv --convert [--game <folder>] [--zones <zone>...] [--out <folder>] [--pink-unmatched]`.
+/// `thpg_fpv --convert [--game <folder>] [--out <folder>]`.
 pub fn cli(args: &[String]) -> i32 {
     let mut game = None;
-    let mut zones: Option<Vec<String>> = None;
     let mut out = None;
-    let mut pink = false;
-    let mut it = args.iter().peekable();
+    let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--game" => game = it.next().map(PathBuf::from),
             "--out" => out = it.next().map(PathBuf::from),
-            "--pink-unmatched" => pink = true,
-            "--zones" => {
-                let mut z = Vec::new();
-                while let Some(n) = it.next_if(|n| !n.starts_with("--")) {
-                    z.push(n.clone());
-                }
-                zones = Some(z);
-            }
             _ => {
                 eprintln!("unknown argument {a}");
                 return 2;
             }
         }
     }
-    let game = game.or_else(|| {
-        std::fs::read_to_string(crate::paths::game_path_file())
-            .ok()
-            .map(|s| PathBuf::from(s.trim()))
-    });
+    let game = game.or_else(crate::setup::remembered_game);
     let Some(game) = game else {
         eprintln!("point --game at your THPG game folder (needed once)");
         return 2;
@@ -314,20 +283,9 @@ pub fn cli(args: &[String]) -> i32 {
     crate::setup::remember_game(&game);
     println!("Game data: {}", data_dir.display());
     let progress = |_: usize, _: usize, line: &str| println!("{line}");
-    let result = match (out, zones) {
-        (None, None) => crate::setup::convert_map(&game, pink, &progress),
-        (out, zones) => {
-            let out = out.unwrap_or_else(crate::paths::assets);
-            // a partial map isn't a set-up one
-            let _ = std::fs::remove_file(out.join("VERSION"));
-            let opts = Options {
-                game,
-                out,
-                zones,
-                pink_unmatched: pink,
-            };
-            convert(&opts, &progress)
-        }
+    let result = match out {
+        None => crate::setup::convert_map(&game, &progress),
+        Some(out) => convert(&Options { game, out }, &progress),
     };
     match result {
         Ok(()) => 0,

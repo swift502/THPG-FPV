@@ -6,6 +6,9 @@
 //! The widgets are `bevy::ui_widgets` (headless: their state lives in the app's
 //! resources); [`sync`] redraws them from those resources every frame the menu
 //! is open, so keyboard shortcuts and the menu stay in step.
+//!
+//! The settings are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose
+//! `THPG_*` override is set keeps the override. Screenshot runs neither load nor save them.
 
 use std::f32::consts::TAU;
 
@@ -31,7 +34,6 @@ use crate::{
     camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
     gi::GiSettings,
     hud::HudSettings,
-    report::ReportMode,
     sky::SunAngles,
     video::VideoEffect,
     world::DetailDistance,
@@ -40,15 +42,16 @@ use crate::{
 pub fn plugin(app: &mut App) {
     app.init_state::<MenuState>()
         .init_resource::<MenuTab>()
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, load_settings))
         .add_systems(Update, gi_progress)
+        .add_systems(Last, save_settings)
         .add_systems(
             PreUpdate,
             toggle_menu
                 .after(InputSystems)
                 .after(crate::fpv::forward_input)
                 .before(InputFocusSystems::Dispatch)
-                .run_if(crate::report::not_typing)
+                .run_if(not_typing)
                 .run_if(not_editing),
         )
         .add_systems(OnEnter(MenuState::Open), (open, show_overlay_key))
@@ -77,12 +80,37 @@ pub enum MenuState {
 /// or libfpv's overlay has the input.
 pub fn controls_active(
     menu: Res<State<MenuState>>,
-    report: Res<ReportMode>,
+    typing: Typing,
     overlay: Res<crate::fpv::OverlayInput>,
 ) -> bool {
-    *menu.get() == MenuState::Closed
-        && crate::report::not_typing(report)
-        && crate::fpv::overlay_released(overlay)
+    *menu.get() == MenuState::Closed && !typing.active() && crate::fpv::overlay_released(overlay)
+}
+
+/// Whether a report note is being typed. Report mode is only in dev builds; otherwise this is always false.
+#[derive(SystemParam)]
+pub struct Typing<'w> {
+    #[cfg(feature = "dev")]
+    report: Res<'w, crate::report::ReportMode>,
+    #[cfg(not(feature = "dev"))]
+    _none: std::marker::PhantomData<&'w ()>,
+}
+
+impl Typing<'_> {
+    pub fn active(&self) -> bool {
+        #[cfg(feature = "dev")]
+        {
+            self.report.typing()
+        }
+        #[cfg(not(feature = "dev"))]
+        {
+            false
+        }
+    }
+}
+
+/// Run condition: no report note is being typed.
+pub fn not_typing(typing: Typing) -> bool {
+    !typing.active()
 }
 
 // Colours of the GitHub Copilot app's dark theme.
@@ -180,6 +208,60 @@ const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 impl Setting {
+    const ALL: [Setting; 14] = [
+        Setting::WindowMode,
+        Setting::Vsync,
+        Setting::FpsCap,
+        Setting::AntiAliasing,
+        Setting::ShadowCascades,
+        Setting::DrawDistance,
+        Setting::GiRays,
+        Setting::Exposure,
+        Setting::SunAzimuth,
+        Setting::SunElevation,
+        Setting::ShowFps,
+        Setting::ShowBake,
+        Setting::Volume,
+        Setting::VideoEffect,
+    ];
+
+    /// Its key in `config.ini`.
+    fn key(self) -> &'static str {
+        match self {
+            Setting::WindowMode => "window_mode",
+            Setting::Vsync => "vsync",
+            Setting::FpsCap => "fps_cap",
+            Setting::AntiAliasing => "anti_aliasing",
+            Setting::ShadowCascades => "shadow_quality",
+            Setting::DrawDistance => "draw_distance",
+            Setting::GiRays => "global_illumination",
+            Setting::Exposure => "exposure",
+            Setting::SunAzimuth => "sun_azimuth",
+            Setting::SunElevation => "sun_elevation",
+            Setting::ShowFps => "show_fps",
+            Setting::ShowBake => "show_bake",
+            Setting::Volume => "volume",
+            Setting::VideoEffect => "video_effect",
+        }
+    }
+
+    /// The environment variable overriding it, which then wins over `config.ini`.
+    fn env(self) -> Option<&'static str> {
+        match self {
+            Setting::FpsCap => Some("THPG_FPS_CAP"),
+            Setting::ShadowCascades => Some("THPG_CASCADES"),
+            Setting::DrawDistance => Some("THPG_DETAIL"),
+            Setting::GiRays => Some("THPG_NO_GI"),
+            Setting::Exposure => Some("THPG_EV"),
+            Setting::SunAzimuth | Setting::SunElevation => Some("THPG_SUN"),
+            _ => None,
+        }
+    }
+
+    fn is_bool(self) -> bool {
+        matches!(self, Setting::Vsync | Setting::ShowFps | Setting::ShowBake)
+    }
+
     /// Slider minimum, maximum and step.
     fn range(self) -> (f32, f32, f32) {
         match self {
@@ -319,6 +401,47 @@ impl Settings<'_> {
         }
     }
 
+    fn changed(&self) -> bool {
+        self.display.is_changed()
+            || self.hud.is_changed()
+            || self.ev.is_changed()
+            || self.sun.is_changed()
+            || self.gi.is_changed()
+            || self.audio.is_changed()
+            || self.video.is_changed()
+            || self.detail.is_changed()
+    }
+
+    /// The value as written in `config.ini`: a choice by its label, a number, or true / false.
+    fn save(&self, s: Setting) -> String {
+        if !s.options().is_empty() {
+            s.options()[self.get_choice(s)].into()
+        } else if s.is_bool() {
+            self.get_bool(s).to_string()
+        } else {
+            self.get_f32(s).to_string()
+        }
+    }
+
+    /// Sets a value read from `config.ini`; one that doesn't parse is ignored.
+    fn load(&mut self, s: Setting, value: &str) {
+        if !s.options().is_empty() {
+            if let Some(i) = s
+                .options()
+                .iter()
+                .position(|o| o.eq_ignore_ascii_case(value))
+            {
+                self.set_choice(s, i);
+            }
+        } else if s.is_bool() {
+            if let Ok(v) = value.parse() {
+                self.set_bool(s, v);
+            }
+        } else if let Ok(v) = value.parse() {
+            self.set_f32(s, v);
+        }
+    }
+
     /// The value as shown next to its control.
     fn format(&self, s: Setting) -> String {
         let v = self.get_f32(s);
@@ -336,6 +459,52 @@ impl Settings<'_> {
             | Setting::GiRays
             | Setting::VideoEffect => s.options()[self.get_choice(s)].into(),
             _ => String::new(),
+        }
+    }
+}
+
+fn load_settings(
+    mut settings: Settings,
+    screenshot: Option<Res<crate::screenshot::ScreenshotRequest>>,
+) {
+    if screenshot.is_some() {
+        return;
+    }
+    let saved = crate::config::section("settings");
+    for s in Setting::ALL {
+        if s.env().is_some_and(|v| std::env::var_os(v).is_some()) {
+            continue;
+        }
+        if let Some(value) = saved.get(s.key()) {
+            settings.load(s, value);
+        }
+    }
+}
+
+/// Saves the settings half a second after a change (a dragged slider changes them every frame), and on exit.
+fn save_settings(
+    settings: Settings,
+    screenshot: Option<Res<crate::screenshot::ScreenshotRequest>>,
+    time: Res<Time<Real>>,
+    mut exit: MessageReader<AppExit>,
+    mut dirty_since: Local<Option<f32>>,
+) {
+    if screenshot.is_some() {
+        return;
+    }
+    let now = time.elapsed_secs();
+    if settings.changed() && dirty_since.is_none() {
+        *dirty_since = Some(now);
+    }
+    let exiting = exit.read().next().is_some();
+    if dirty_since.is_some_and(|t| exiting || now - t >= 0.5) {
+        *dirty_since = None;
+        let entries: Vec<_> = Setting::ALL
+            .iter()
+            .map(|&s| (s.key(), settings.save(s)))
+            .collect();
+        if let Err(e) = crate::config::set("settings", &entries) {
+            warn!("saving the settings: {e}");
         }
     }
 }
@@ -1110,6 +1279,7 @@ fn shortcuts_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         shortcut(p, f, "Faster", "Shift");
         shortcut(p, f, "Look around", "Mouse");
         shortcut(p, f, "Speed up / slow down", "Mouse wheel");
+        #[cfg(feature = "dev")]
         shortcut(p, f, "Report mode", "F");
     });
 }
@@ -1140,7 +1310,7 @@ fn toggle_menu(
     }
 }
 
-/// The camera controller is released by `report::pause_camera`, which also watches the menu.
+/// The camera controller is released by `camera::pause_camera`, which also watches the menu.
 fn open(mut time: ResMut<Time<Virtual>>, mut root: Single<&mut Node, With<MenuRoot>>) {
     time.pause();
     root.display = Display::Flex;

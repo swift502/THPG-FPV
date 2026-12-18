@@ -55,6 +55,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Geometry>()
         .init_resource::<Baker>()
         .init_resource::<GiProgress>()
+        .init_resource::<GiSuppressed>()
         .insert_resource(shared.clone())
         .add_observer(gather_geometry)
         .add_systems(Update, (schedule, progress).chain());
@@ -98,12 +99,21 @@ impl Default for GiSettings {
     }
 }
 
+/// Turns GI off without touching the setting: report mode sets it, so reports are taken without GI.
+#[derive(Resource, Default)]
+pub struct GiSuppressed(pub bool);
+
 /// How far the full bake is, 0..1, across all its passes; `None` when not baking.
 #[derive(Resource, Default, PartialEq)]
 pub struct GiProgress(pub Option<f32>);
 
-fn progress(baker: Res<Baker>, settings: Res<GiSettings>, mut progress: ResMut<GiProgress>) {
-    let value = (settings.enabled && baker.started.is_some()).then(|| {
+fn progress(
+    baker: Res<Baker>,
+    settings: Res<GiSettings>,
+    suppressed: Res<GiSuppressed>,
+    mut progress: ResMut<GiProgress>,
+) {
+    let value = (settings.enabled && !suppressed.0 && baker.started.is_some()).then(|| {
         if !baker.quick_done || baker.baked.is_empty() {
             return 0.0;
         }
@@ -860,6 +870,7 @@ fn schedule(
     mut commands: Commands,
     time: Res<Time<Real>>,
     settings: Res<GiSettings>,
+    suppressed: Res<GiSuppressed>,
     sun: Res<SunAngles>,
     geometry: Res<Geometry>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
@@ -871,7 +882,7 @@ fn schedule(
 ) {
     let baker = &mut *baker;
     let now = time.elapsed_secs_f64();
-    if !settings.enabled {
+    if !settings.enabled || suppressed.0 {
         if baker.layout.is_some() || baker.job.is_some() {
             if let Some(job) = baker.job.take() {
                 job.cancel.store(true, Ordering::Relaxed);

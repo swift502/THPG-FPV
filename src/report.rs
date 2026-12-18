@@ -4,8 +4,10 @@
 //! steps to the next surface along the ray, through transparent and cut-out ones.
 //! 1 (texture / material) or 2 (object) then asks for a typed
 //! description (Enter saves, Esc cancels) and logs that surface, appending a line
-//! to `reports/reports.jsonl` and saving `reports/<id>.png` (in `paths::reports`). While typing, the
-//! other controls are paused (see [`not_typing`]).
+//! to `reports/reports.jsonl` and saving `reports/<id>.png` (in `paths::reports`), taken with the UI
+//! and the outlines hidden. While typing, the other controls are paused (see [`crate::menu::Typing`]).
+//! Report mode is only in dev builds (the `dev` feature).
+//! GI is off in report mode ([`crate::gi::GiSuppressed`]), so reports and `--screenshot` match.
 //!
 //! Each line identifies the surface the way the converter does: zone, scene
 //! object (node checksum), material key, plus the hit point, its UV, the
@@ -16,7 +18,6 @@ use std::io::Write;
 
 use bevy::{
     camera::primitives::Aabb,
-    camera_controller::free_camera::FreeCameraState,
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     gltf::GltfMaterialName,
     input::{
@@ -25,7 +26,7 @@ use bevy::{
     },
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
     prelude::*,
-    render::view::screenshot::{Screenshot, save_to_disk},
+    render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     shape::Aabb3d,
     text::FontSize,
 };
@@ -52,20 +53,16 @@ pub fn plugin(app: &mut App) {
                     probe.run_if(crate::menu::controls_active),
                     text_entry,
                     report,
+                    capture,
                     highlight,
                 )
                     .chain()
                     .run_if(|m: Res<ReportMode>| m.active),
                 toggle
                     .run_if(crate::menu::controls_active)
-                    .run_if(not_typing)
                     .run_if(in_state(CamMode::Free)),
                 show_no_collision,
-                pause_camera.run_if(
-                    |m: Res<ReportMode>, menu: Res<State<crate::menu::MenuState>>| {
-                        m.is_changed() || menu.is_changed()
-                    },
-                ),
+                suppress_gi,
             ),
         );
 }
@@ -169,16 +166,6 @@ struct ReportGizmos;
 /// Above this many triangles, the targeted mesh is outlined by its bounds instead of its wireframe.
 const WIREFRAME_MAX_TRIANGLES: usize = 20_000;
 
-/// Run condition for the app's other key bindings: false while a report note is being typed.
-pub fn not_typing(mode: Res<ReportMode>) -> bool {
-    mode.note.is_none()
-}
-
-const REASONS: [(KeyCode, &str); 2] = [
-    (KeyCode::Digit1, "texture/material"),
-    (KeyCode::Digit2, "object"),
-];
-
 /// Report mode: F toggles it in free camera, `THPG_REPORT=1` starts in it.
 #[derive(Resource)]
 pub struct ReportMode {
@@ -189,6 +176,9 @@ pub struct ReportMode {
     last: String,
     /// The reason and the description being typed for it, about `target` (frozen meanwhile).
     note: Option<(&'static str, String)>,
+    /// A report's screenshot to take, and whether one is being taken (UI and outlines hidden).
+    capture: Option<std::path::PathBuf>,
+    capturing: bool,
 }
 
 /// The surface under the crosshair.
@@ -211,8 +201,20 @@ struct Target {
     distance: f32,
 }
 
+const REASONS: [(KeyCode, &str); 2] = [
+    (KeyCode::Digit1, "texture/material"),
+    (KeyCode::Digit2, "object"),
+];
+
 pub fn starts_active() -> bool {
     std::env::var("THPG_REPORT").is_ok_and(|v| v == "1")
+}
+
+impl ReportMode {
+    /// A report note is being typed: the app's other key bindings are paused (see [`crate::menu::Typing`]).
+    pub fn typing(&self) -> bool {
+        self.note.is_some()
+    }
 }
 
 impl Default for ReportMode {
@@ -223,6 +225,8 @@ impl Default for ReportMode {
             pick: 0,
             last: String::new(),
             note: None,
+            capture: None,
+            capturing: false,
         }
     }
 }
@@ -414,18 +418,42 @@ fn probe(
     );
 }
 
-fn pause_camera(
-    mode: Res<ReportMode>,
-    cam_mode: Res<State<crate::drone::CamMode>>,
-    menu: Res<State<crate::menu::MenuState>>,
-    overlay: Res<crate::fpv::OverlayInput>,
-    mut cameras: Query<&mut FreeCameraState>,
+/// Takes a report's screenshot with every UI root hidden (and no outlines, see [`highlight`]); they come
+/// back once it's captured.
+fn capture(
+    mut mode: ResMut<ReportMode>,
+    mut commands: Commands,
+    mut roots: Query<(Entity, &mut Visibility), (With<Node>, Without<ChildOf>)>,
 ) {
-    for mut camera in &mut cameras {
-        camera.enabled = mode.note.is_none()
-            && *menu.get() == crate::menu::MenuState::Closed
-            && !overlay.wants_input
-            && *cam_mode.get() == crate::drone::CamMode::Free;
+    let Some(path) = mode.capture.take() else {
+        return;
+    };
+    mode.capturing = true;
+    let hidden: Vec<(Entity, Visibility)> = roots
+        .iter_mut()
+        .map(|(e, mut v)| (e, std::mem::replace(&mut *v, Visibility::Hidden)))
+        .collect();
+    commands
+        .spawn(Screenshot::primary_window())
+        .observe(save_to_disk(path))
+        .observe(
+            move |_: On<ScreenshotCaptured>,
+                  mut mode: ResMut<ReportMode>,
+                  mut visibility: Query<&mut Visibility>| {
+                mode.capturing = false;
+                for (e, v) in &hidden {
+                    if let Ok(mut current) = visibility.get_mut(*e) {
+                        *current = *v;
+                    }
+                }
+            },
+        );
+}
+
+/// GI is off while report mode is on.
+fn suppress_gi(mode: Res<ReportMode>, mut gi: ResMut<crate::gi::GiSuppressed>) {
+    if gi.0 != mode.active {
+        gi.0 = mode.active;
     }
 }
 
@@ -438,6 +466,9 @@ fn highlight(
     children: Query<&Children>,
     meshes: Res<Assets<Mesh>>,
 ) {
+    if mode.capturing {
+        return;
+    }
     let Some(t) = &mode.target else { return };
     let corners = |aabb: &Aabb, tf: &GlobalTransform| -> [Vec3; 8] {
         let (lo, hi) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
@@ -512,7 +543,6 @@ fn highlight(
 fn text_entry(
     mut input: MessageReader<KeyboardInput>,
     mut mode: ResMut<ReportMode>,
-    mut commands: Commands,
     camera: Single<&GlobalTransform, With<Camera3d>>,
     ev: Res<ExposureCompensation>,
     sun: Res<SunAngles>,
@@ -532,12 +562,13 @@ fn text_entry(
             Key::Enter => {
                 let target = mode.target.clone();
                 mode.note = None;
+                let mut capture = None;
                 mode.last = match target {
                     Some(t) => write_report(
                         &t,
                         reason,
                         note.trim(),
-                        &mut commands,
+                        &mut capture,
                         camera.translation(),
                         ev.0,
                         *sun,
@@ -545,6 +576,7 @@ fn text_entry(
                     ),
                     None => "nothing to report".into(),
                 };
+                mode.capture = capture;
                 return;
             }
             Key::Escape => {
@@ -606,13 +638,13 @@ fn report(
     mode.note = Some((reason, String::new()));
 }
 
-/// Appends the report line and saves the screenshot; returns the status message.
+/// Appends the report line and asks for the screenshot; returns the status message.
 #[allow(clippy::too_many_arguments)]
 fn write_report(
     t: &Target,
     reason: &str,
     note: &str,
-    commands: &mut Commands,
+    capture: &mut Option<std::path::PathBuf>,
     eye: Vec3,
     ev: f32,
     sun: SunAngles,
@@ -647,9 +679,7 @@ fn write_report(
         .and_then(|mut f| writeln!(f, "{line}"));
     match written {
         Ok(()) => {
-            commands
-                .spawn(Screenshot::primary_window())
-                .observe(save_to_disk(dir.join(format!("{id}.png"))));
+            *capture = Some(dir.join(format!("{id}.png")));
             if note.is_empty() {
                 format!("reported {} {}: {reason}", t.zone, t.material)
             } else {

@@ -118,6 +118,7 @@ impl NoCollision {
     }
 
     /// Adds or removes `material`, saves the list, and returns whether it now collides.
+    #[cfg(feature = "dev")]
     pub fn toggle(&mut self, material: &str) -> bool {
         let collides = !self.0.insert(material.to_owned());
         if collides {
@@ -369,9 +370,14 @@ fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
 }
 
 /// Queued rather than the state's default, so entering runs once the camera exists. Report mode
-/// (`THPG_REPORT=1`) starts in free camera instead.
+/// (`THPG_REPORT=1`, dev builds) and a given start view (`THPG_CAM`, e.g. reproducing a report) start in free camera
+/// instead.
 fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
-    if !crate::report::starts_active() {
+    #[cfg(feature = "dev")]
+    if crate::report::starts_active() {
+        return;
+    }
+    if std::env::var_os("THPG_CAM").is_none() {
         next.set(CamMode::Drone);
     }
 }

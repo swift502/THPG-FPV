@@ -1,9 +1,12 @@
 //! Where the app keeps its files: one portable folder, `thpg_fpv\` next to the exe, so deleting it uninstalls.
-//! `THPG_HOME` points elsewhere (the dev scripts use `<repo>\thpg_fpv`).
 //!
-//! It holds `assets\` (the converted map), `libfpv\`, `reports\`, `game_path.txt` and the player's edits of
-//! the editable data files (`no_collision.json`, `tunnel.json`), whose defaults are built into the exe from
-//! `data\`. With `THPG_DATA` set (the dev scripts: `<repo>\data`), those are read and saved there instead.
+//! It holds `assets\` (the converted map), `libfpv\`, `config.ini` (`config`) and, in dev builds, `reports\`.
+//!
+//! The data files (`no_collision.json`, `tunnel.json`) are built into the exe from `data\`. Dev builds (the `dev`
+//! feature) read and save them on disk, so report mode can edit them: in `THPG_DATA`, else the repo's `data\` when
+//! the exe is in `<repo>\target\<profile>\`, else the home folder.
+//!
+//! A dev build in the repo also uses `<repo>\thpg_fpv\` as its home, however it's started. `THPG_HOME` overrides it.
 
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +18,7 @@ pub fn home() -> &'static Path {
     HOME.get_or_init(|| {
         let dir = std::env::var_os("THPG_HOME")
             .map(PathBuf::from)
+            .or_else(|| Some(repo()?.join("thpg_fpv")))
             .unwrap_or_else(|| {
                 std::env::current_exe()
                     .ok()
@@ -23,6 +27,19 @@ pub fn home() -> &'static Path {
             });
         std::path::absolute(&dir).unwrap_or(dir)
     })
+}
+
+/// The repository, when this is a dev build: the exe in `target\<profile>\` under a folder with `Cargo.toml`.
+fn repo() -> Option<&'static Path> {
+    static REPO: OnceLock<Option<PathBuf>> = OnceLock::new();
+    REPO.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let target = exe.parent()?.parent()?;
+        let repo = target.parent()?;
+        (target.file_name()? == "target" && repo.join("Cargo.toml").is_file())
+            .then(|| repo.to_owned())
+    })
+    .as_deref()
 }
 
 /// The converted map.
@@ -36,28 +53,40 @@ pub fn libfpv() -> PathBuf {
 }
 
 /// Report mode's output.
+#[cfg(feature = "dev")]
 pub fn reports() -> PathBuf {
     home().join("reports")
 }
 
-/// The remembered game folder.
-pub fn game_path_file() -> PathBuf {
-    home().join("game_path.txt")
+/// The game folder and settings (`config`).
+pub fn config_file() -> PathBuf {
+    home().join("config.ini")
 }
 
-/// An editable data file's path: `THPG_DATA\<name>`, else in the home folder.
+/// A data file's path on disk (dev builds): `THPG_DATA\<name>`, else the repo's `data\`, else the home folder.
+#[cfg(feature = "dev")]
 fn data_file(name: &str) -> PathBuf {
     match std::env::var_os("THPG_DATA") {
         Some(dir) => Path::new(&dir).join(name),
-        None => home().join(name),
+        None => match repo() {
+            Some(repo) => repo.join("data").join(name),
+            None => home().join(name),
+        },
     }
 }
 
-/// An editable data file: the saved copy, else the built-in default.
+/// A data file: in dev builds the copy on disk if there is one, else the built-in `default`.
 pub fn read_data(name: &str, default: &str) -> String {
-    std::fs::read_to_string(data_file(name)).unwrap_or_else(|_| default.to_owned())
+    #[cfg(feature = "dev")]
+    if let Ok(saved) = std::fs::read_to_string(data_file(name)) {
+        return saved;
+    }
+    #[cfg(not(feature = "dev"))]
+    let _ = name;
+    default.to_owned()
 }
 
+#[cfg(feature = "dev")]
 pub fn write_data(name: &str, contents: &str) -> std::io::Result<()> {
     let path = data_file(name);
     if let Some(dir) = path.parent() {

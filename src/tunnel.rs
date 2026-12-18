@@ -2,7 +2,7 @@
 //! neighbouring bridges poke into the Washington Park bridge tunnel. Inside the
 //! tunnel (the boxes in `tunnel.json`, default in `data/`, see `paths`) they're hidden.
 //!
-//! In report mode, B starts a box at the camera, which then grows to wherever the camera flies;
+//! In report mode (dev builds), B starts a box at the camera, which then grows to wherever the camera flies;
 //! B again saves it. Backspace cancels the box being drawn, or removes the last
 //! saved one.
 
@@ -13,18 +13,18 @@ use crate::world::{ZoneMesh, ZoneName};
 pub const HIDDEN_ZONES: [&str; 3] = ["Z_HARBOR", "Z_PB_BRIDGE", "Z_BW_BRIDGE"];
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(load())
-        .init_resource::<Start>()
-        .add_systems(
-            Update,
-            (
-                edit.run_if(crate::menu::controls_active)
-                    .run_if(crate::report::report_active),
-                draw.run_if(crate::report::report_active),
-                hide_zones,
-            )
-                .chain(),
-        );
+    app.insert_resource(load()).add_systems(Update, hide_zones);
+    #[cfg(feature = "dev")]
+    app.init_resource::<Start>().add_systems(
+        Update,
+        (
+            edit.run_if(crate::menu::controls_active)
+                .run_if(crate::report::report_active),
+            draw.run_if(crate::report::report_active),
+        )
+            .chain()
+            .before(hide_zones),
+    );
 }
 
 /// Tunnel boxes, each `[min, max]`.
@@ -32,6 +32,7 @@ pub fn plugin(app: &mut App) {
 struct Boxes(Vec<[Vec3; 2]>);
 
 /// The box being drawn: grows to every place the camera visits.
+#[cfg(feature = "dev")]
 #[derive(Resource, Default)]
 struct Start(Option<[Vec3; 2]>);
 
@@ -49,6 +50,7 @@ fn load() -> Boxes {
     )
 }
 
+#[cfg(feature = "dev")]
 fn save(boxes: &Boxes) {
     let list: Vec<String> = boxes
         .0
@@ -66,6 +68,7 @@ fn save(boxes: &Boxes) {
     }
 }
 
+#[cfg(feature = "dev")]
 fn edit(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<&GlobalTransform, With<Camera3d>>,
@@ -98,6 +101,7 @@ fn edit(
     }
 }
 
+#[cfg(feature = "dev")]
 fn draw(mut gizmos: Gizmos, start: Res<Start>, boxes: Res<Boxes>) {
     let cuboid = |a: Vec3, b: Vec3| {
         Transform::from_translation((a + b) / 2.0).with_scale((b - a).max(Vec3::splat(0.01)))

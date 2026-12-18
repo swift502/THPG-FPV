@@ -20,7 +20,7 @@ pub fn ready() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MapState {
     Missing,
-    /// Converted by an older converter (or partly, with `--zones`).
+    /// Converted by an older converter.
     Outdated,
     Ready,
 }
@@ -47,16 +47,20 @@ pub fn libfpv_version() -> Option<String> {
         .map(|v| v.trim().to_owned())
 }
 
+/// The game folder from `config.ini` (`[launcher] game`). An older home folder's `game_path.txt` moves there.
 pub fn remembered_game() -> Option<PathBuf> {
-    std::fs::read_to_string(paths::game_path_file())
-        .ok()
-        .map(|s| PathBuf::from(s.trim()))
+    let old = paths::home().join("game_path.txt");
+    if let Ok(text) = std::fs::read_to_string(&old) {
+        remember_game(Path::new(text.trim()));
+        let _ = std::fs::remove_file(old);
+    }
+    crate::config::get("launcher", "game")
+        .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
 }
 
 pub fn remember_game(game: &Path) {
-    let _ = std::fs::create_dir_all(paths::home());
-    let _ = std::fs::write(paths::game_path_file(), game.to_string_lossy().as_bytes());
+    let _ = crate::config::set("launcher", &[("game", game.to_string_lossy().into_owned())]);
 }
 
 /// Replaces `dest` with the finished `tmp`.
@@ -77,7 +81,6 @@ fn fresh_dir(dir: &Path) -> Result<(), String> {
 /// Converts the whole map from `game` into `assets\`. `progress` as in [`convert::convert`].
 pub fn convert_map(
     game: &Path,
-    pink_unmatched: bool,
     progress: &(dyn Fn(usize, usize, &str) + Sync),
 ) -> Result<(), String> {
     let tmp = paths::home().join("assets.tmp");
@@ -85,8 +88,6 @@ pub fn convert_map(
     let opts = convert::Options {
         game: game.to_owned(),
         out: tmp.clone(),
-        zones: None,
-        pink_unmatched,
     };
     let result = convert::convert(&opts, progress).and_then(|()| {
         std::fs::write(tmp.join("VERSION"), MAP_VERSION).map_err(|e| e.to_string())?;

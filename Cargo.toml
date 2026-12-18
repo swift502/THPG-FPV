@@ -15,11 +15,18 @@ memchr = "2"
 parry3d = "0.31"
 png = "0.18"
 rayon = "1"
+raw-window-handle = "0.6"
 rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+
+[features]
+# Dev tools: report mode and saving the editable data files (`data\`). On by default, so local builds have them;
+# the release workflow builds with --no-default-features, which leaves them out of the published exe.
+default = ["dev"]
+dev = []
 
 [profile.dev]
 opt-level = 1

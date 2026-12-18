@@ -7,10 +7,12 @@ The map is converted from the user's own copy of the game by the app's converter
 ## Packaging
 
 The release is one exe on GitHub Releases, built from main and published by the Publish release workflow (`.github/workflows/release.yml`, run by hand with a version like `v0.1.0`). Run without arguments it opens the launcher (`src/launcher.rs`): pick the game folder, then one button: Build (downloads the latest libfpv, converts the map, both from scratch) until setup is complete, then Play (checks setup again, then starts the exe again with `--play`; a missing piece shows an error and brings back Build). `--play` goes straight into the game, or to the launcher while setup is incomplete.
-- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\`, `reports\`, `game_path.txt`, and the user's saved `no_collision.json` / `tunnel.json`.
+- It is a Windows GUI program (no console window); from a terminal it writes to the terminal's console (`attach_console` in `src/main.rs`).
+- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\` and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
-- The dev scripts (via `scripts\cargo.ps1`) set `THPG_HOME` to the repo's `thpg_fpv\` and `THPG_DATA` to `data\`, so edited JSON is saved back into the repo.
+- **The `dev` feature** (default) holds the dev tools: report mode and reading / saving the data files on disk. The release workflow builds with `--no-default-features`, so the published exe has neither and uses the built-in `data\` copies. Gate dev-only code with `#[cfg(feature = "dev")]`; other code asks `menu::Typing` whether a report note has the keyboard. After such changes, check both: `cargo check --release` and `cargo check --release --no-default-features` (only our crate rebuilds).
+- A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Play).
 
 ## Ground rules
 
@@ -37,8 +39,8 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo an
 ```
 
 - Use `--release` for check, build and run alike; dev builds don't share the release cache.
-- **Convert all zones, always.** `--zones` (or `convert.ps1 -Zones`) rewrites `assets\world.json` with only the given zones, which drops the rest of the map from the app (and marks the map outdated). The game path is remembered in `thpg_fpv\game_path.txt` (set once with `--game`, or in the launcher).
-- A screenshot run takes about 4 s and is killed after 10 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
+- The game path is remembered in `thpg_fpv\config.ini` (set once with `--game`, or in the launcher).
+- A screenshot run (GI off and UI hidden, as in reports) takes about 4 s and is killed after 20 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
 - **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
 - **libfpv** goes in `thpg_fpv\libfpv\`: `libfpv.dll`, `libfpv.h` (the API reference), `libfpv-server.exe` and its data. `--install-libfpv` installs the latest GitHub release and skips it when `libfpv\VERSION` matches; re-run it to update. Its first start takes several seconds; its settings and Betaflight EEPROMs are in `%APPDATA%\libfpv`.
 
@@ -46,13 +48,13 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo an
 
 | Variable | Effect |
 | --- | --- |
-| `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target) |
+| `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target), in free camera |
 | `THPG_EV=1.5` | start exposure compensation (default -1) |
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
-| `THPG_REPORT=1` | start in report mode (in free camera) |
-| `THPG_HOME=<dir>` | home folder (default `thpg_fpv\` next to the exe) |
-| `THPG_DATA=<dir>` | where `no_collision.json` / `tunnel.json` are read and saved (default the home folder, else the embedded copies) |
+| `THPG_REPORT=1` | start in report mode (in free camera; dev builds) |
+| `THPG_HOME=<dir>` | home folder (default `thpg_fpv\` next to the exe, the repo's in a dev build) |
+| `THPG_DATA=<dir>` | where `no_collision.json` / `tunnel.json` are read and saved, dev builds only (default the repo's `data\`, else the home folder, else the embedded copies) |
 | `THPG_LIBFPV=<path>` | libfpv DLL to load (default `libfpv\libfpv.dll` in the home folder) |
 | `THPG_OVERLAY=1` | start with libfpv's overlay open (for screenshots of it) |
 | `THPG_FPS_LOG=<seconds>` | log the frame rate every second, quit after that long |
@@ -66,7 +68,8 @@ src/                  Bevy app
   main.rs             command line (launcher, --play, --convert, --install-libfpv), app setup, plugin list
   paths.rs            the home folder and paths in it, editable data files with embedded defaults
   setup.rs            setup steps: map conversion and swap, libfpv download and install, readiness
-  launcher.rs         the launcher window (pause menu style): game folder, requirement checks, Build / Play
+  config.rs           config.ini: [launcher] game folder, [settings] menu settings
+  launcher.rs         the launcher window (pause menu style, own title bar, DWM rounded corners): game folder, requirement checks, Build / Play
   world.rs            loads assets/world.json, spawns zones, LOD switching, unlit view (`THPG_UNLIT`)
   layers.rs/.wesl     the game's layered materials (extension of StandardMaterial, bindless)
   sky.rs              atmosphere, sun, cascaded shadows
@@ -77,8 +80,9 @@ src/                  Bevy app
   video.rs/.wesl      libfpv's video feed (lens, analog / digital link effects, OSD in the signal), a port of its fpv_video_gl3.h; the TRYP Digital look
   audio.rs            libfpv's sound as an endless Bevy audio source
   hud.rs              FPS readout, free camera label
+  icon.rs             window icon (title bar, taskbar) from the exe's icon resource
   menu.rs             Esc pause menu (tabs General, Display, Shortcuts) and the GI progress bar
-  report.rs           report mode (F in free camera, `THPG_REPORT=1`): surface inspection and bug reports
+  report.rs           report mode (F in free camera, `THPG_REPORT=1`; `dev` feature only): surface inspection and bug reports
   tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
   screenshot.rs       --screenshot
   convert/            map converter (--convert, no Bevy): game files -> assets/
@@ -93,13 +97,14 @@ src/                  Bevy app
     rules.rs          which objects exist: world state, mission sets, breakables, placed props
     export.rs         zone -> glTF export, material rules
 data/                 committed data, embedded in the exe: no_collision.json, tunnel.json (hand-authored), shader_recipes.json (generated)
+                      icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
 patches/              vendored crates, see Patched crates
 scripts/              convert / build / run / run-launcher (also the Copilot app's buttons, .github/github-app.yml)
-thpg_fpv/             dev home folder (ignored): assets/ (converter output), libfpv/, reports/, game_path.txt
+thpg_fpv/             dev home folder (ignored): assets/ (converter output), libfpv/, reports/, config.ini
 ```
 
-Settings live in resources and are not persisted between runs; defaults are in each resource's `Default`.
+Settings live in resources, defaults in each resource's `Default`. The menu saves them to `config.ini` (`[settings]`) half a second after a change and loads them at startup; `THPG_*` overrides win, and screenshot runs skip both.
 
 ## Runtime
 
@@ -109,7 +114,7 @@ Settings live in resources and are not persisted between runs; defaults are in e
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
-| F | free camera: report mode on / off (the drone turns it off) |
+| F | free camera: report mode on / off (the drone turns it off; dev builds) |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
@@ -141,7 +146,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ## Reports
 
-The user flags problems in the app: in report mode (F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png`. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
+The user flags problems in the app: in report mode (dev builds only; F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 
@@ -215,7 +220,7 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 
 ## Known issues and ideas
 
-- **Shaders without recipes:** 5 of 86, drawn with the plain export (`thpg_fpv --convert --pink-unmatched` draws them solid pink to find them): `00000000` (not in the material library), `35a9b5d3` and `42ae8545` (program never logged), `8d27dfba` and `fa20ef2c` (several logged programs fit and decode differently).
+- **Shaders without recipes:** 5 of 86, drawn with the plain export: `00000000` (not in the material library), `35a9b5d3` and `42ae8545` (program never logged), `8d27dfba` and `fa20ef2c` (several logged programs fit and decode differently).
 - **Rejected recipes:** roads (`739ee1f9`, `a45c7090`, `a699384e`) decode with a cloud-noise detail texture as the base, so the guards reject them and road markings are missing. The diffuse there is probably a product (`diffuse × detail`), which `fpsym.describe_colour` doesn't accept yet (it wants one texture per colour). Supporting multiplied detail layers in the recipe and in `layers.wesl` would fix these and likely other surfaces.
 - **Vertex programs** aren't decoded beyond their UV inputs. Overlay shaders whose base UV set is far coarser than the texture (leaves) fall back to UV 0.
 - **Mipmaps:** the converter writes only the base level, and Bevy doesn't generate mipmaps, so distant tiled surfaces shimmer and sample slowly. The `.tvx` data likely holds the game's mip levels.

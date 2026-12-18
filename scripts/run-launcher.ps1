@@ -1,4 +1,4 @@
-# Runs the launcher, what the released exe shows: game folder, Set up, Launch.
+# Runs the launcher, what the released exe shows: game folder, Build, Play.
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\cargo.ps1"
 $root = Split-Path $PSScriptRoot

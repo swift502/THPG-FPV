@@ -3,18 +3,26 @@
 //!
 //! `thpg_fpv` opens the launcher (`launcher`); `--play` (or `--screenshot`) starts the game, falling back to the
 //! launcher while setup is incomplete. `--convert` and `--install-libfpv` are command-line setup steps.
+//!
+//! The exe is a Windows GUI program, so no console opens. Started from a terminal, it writes to that terminal's
+//! console (`attach_console`).
+
+#![windows_subsystem = "windows"]
 
 mod audio;
 mod camera;
+mod config;
 mod convert;
 mod drone;
 mod fpv;
 mod gi;
 mod hud;
+mod icon;
 mod launcher;
 mod layers;
 mod menu;
 mod paths;
+#[cfg(feature = "dev")]
 mod report;
 mod screenshot;
 mod setup;
@@ -35,7 +43,27 @@ use bevy::{
     window::PresentMode,
 };
 
+/// Writes output to the parent's console when started from a terminal. Redirected output (cargo run, pipes)
+/// already has its handles and is left alone.
+#[cfg(windows)]
+fn attach_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(id: u32) -> isize;
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE) == 0 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_console();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--convert") => std::process::exit(convert::cli(&args[1..])),
@@ -102,12 +130,14 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         drone::plugin,
         hud::plugin,
         gi::plugin,
-        report::plugin,
         menu::plugin,
         tunnel::plugin,
         audio::plugin,
         video::plugin,
+        icon::plugin,
     ));
+    #[cfg(feature = "dev")]
+    app.add_plugins(report::plugin);
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
@@ -119,4 +149,5 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         app.add_plugins(screenshot::plugin).insert_resource(request);
     }
     app.run();
+    camera::release_cursor();
 }

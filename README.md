@@ -23,3 +23,5 @@ In development. Pull requests are welcome!
 
 - fix remaining graphics issues
 - implement teleport triggers from the original game
+- cleanup debug build flags
+- cleanup unnecessary tools

@@ -2,6 +2,8 @@
 //! libfpv, and one button: Build (both again from scratch, `setup`) until everything is ready, then Play. It is a
 //! small app of its own in the pause menu's style. The checks are re-read every second and again on Play, so files
 //! removed meanwhile bring back Build with a message; otherwise Play starts the exe again with `--play` and closes.
+//! The window has no system title bar: a strip of our own drags it and holds minimise and close, and DWM rounds its
+//! corners (Windows 11). Create desktop shortcut puts a `--play` shortcut to this exe on the desktop.
 
 use std::{
     path::PathBuf,
@@ -14,7 +16,7 @@ use bevy::{
     prelude::*,
     ui::InteractionDisabled,
     ui_widgets::{Activate, Button as WButton},
-    window::PresentMode,
+    window::{PresentMode, PrimaryWindow, RawHandleWrapper},
 };
 
 use crate::{
@@ -30,6 +32,10 @@ const GOOD: Color = Color::srgb_u8(0x6e, 0xc0, 0x8a);
 const ICON_CHECK: &str = "\u{E73E}";
 const ICON_CROSS: &str = "\u{E711}";
 const PRIMARY_HOVER: Color = Color::srgb_u8(0x9c, 0xc2, 0xde);
+const ICON_MINIMIZE: &str = "\u{E921}";
+const ICON_CHROME_CLOSE: &str = "\u{E8BB}";
+const CLOSE_HOVER: Color = Color::srgb_u8(0xc4, 0x2b, 0x1c);
+const TITLE_BAR: f32 = 32.0;
 
 pub fn run() {
     App::new()
@@ -38,20 +44,22 @@ pub fn run() {
                 title: "THPG FPV".into(),
                 resolution: (640, 480).into(),
                 resizable: false,
-                enabled_buttons: bevy::window::EnabledButtons {
-                    maximize: false,
-                    ..default()
-                },
+                decorations: false,
                 present_mode: PresentMode::AutoVsync,
                 ..default()
             }),
             ..default()
         }))
+        .add_plugins(crate::icon::plugin)
         .insert_resource(ClearColor(PANEL))
         .insert_resource(Launcher::new())
         .add_systems(Startup, (setup_ui, check_latest))
-        .add_systems(Update, (poll, refresh, hover).chain())
+        .add_systems(
+            Update,
+            ((poll, refresh, hover).chain(), chrome_hover, round_corners),
+        )
         .add_observer(on_activate)
+        .add_observer(on_chrome)
         .run();
 }
 
@@ -63,6 +71,8 @@ struct Shared {
     /// The latest libfpv version, once known (`None` inside when the check failed).
     latest: Option<Option<String>>,
     job: Option<Job>,
+    /// The shortcut's outcome, once made.
+    shortcut: Option<Result<(), String>>,
 }
 
 struct Job {
@@ -117,6 +127,7 @@ enum Action {
     Browse,
     Build,
     Play,
+    Shortcut,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -198,17 +209,73 @@ fn button(action: Action, f: &UiFonts, caption: &str, primary: bool) -> impl Bun
     )
 }
 
+/// The title bar's minimise and close buttons.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Chrome {
+    Minimize,
+    Close,
+}
+
+fn chrome_button(chrome: Chrome, f: &UiFonts) -> impl Bundle {
+    let icon = match chrome {
+        Chrome::Minimize => ICON_MINIMIZE,
+        Chrome::Close => ICON_CHROME_CLOSE,
+    };
+    (
+        WButton,
+        chrome,
+        Hovered::default(),
+        Node {
+            width: px(46.0),
+            height: percent(100.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        children![(Caption, text(icon, &f.icons, 10.0, MUTED))],
+    )
+}
+
 fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     let f = UiFonts::load(&mut fonts);
     commands.spawn(Camera2d);
-    commands
+    let root = commands
         .spawn(Node {
             width: percent(100.0),
             height: percent(100.0),
             flex_direction: FlexDirection::Column,
-            padding: UiRect::new(px(32.0), px(32.0), px(26.0), px(24.0)),
             ..default()
         })
+        .id();
+    commands
+        .spawn((
+            ChildOf(root),
+            Node {
+                height: px(TITLE_BAR),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ))
+        .with_children(|bar| {
+            bar.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            })
+            .observe(drag_window);
+            bar.spawn(chrome_button(Chrome::Minimize, &f));
+            bar.spawn(chrome_button(Chrome::Close, &f));
+        });
+    commands
+        .spawn((
+            ChildOf(root),
+            Node {
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::new(px(32.0), px(32.0), px(0.0), px(24.0)),
+                ..default()
+            },
+        ))
         .with_children(|page| {
             page.spawn(text("THPG FPV", &f.semibold, 26.0, TEXT));
             page.spawn(text(
@@ -277,7 +344,6 @@ fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             ));
             page.spawn((
                 Node {
-                    justify_content: JustifyContent::FlexEnd,
                     column_gap: px(10.0),
                     padding: UiRect::top(px(16.0)),
                     border: UiRect::top(px(1.0)),
@@ -286,11 +352,95 @@ fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 BorderColor::all(DIVIDER),
             ))
             .with_children(|b| {
+                b.spawn(button(
+                    Action::Shortcut,
+                    &f,
+                    "Create desktop shortcut",
+                    false,
+                ));
+                b.spawn(Node {
+                    flex_grow: 1.0,
+                    ..default()
+                });
                 b.spawn(button(Action::Build, &f, "Build", true));
                 b.spawn(button(Action::Play, &f, "Play", true));
             });
         });
     commands.insert_resource(f);
+}
+
+fn drag_window(press: On<PointerPress>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
+    if press.button == PointerButton::Primary {
+        window.start_drag_move();
+    }
+}
+
+fn on_chrome(
+    activate: On<Activate>,
+    chrome: Query<&Chrome>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    match chrome.get(activate.entity) {
+        Ok(Chrome::Minimize) => window.set_minimized(true),
+        Ok(Chrome::Close) => {
+            exit.write(AppExit::Success);
+        }
+        Err(_) => {}
+    }
+}
+
+fn chrome_hover(
+    buttons: Query<(&Chrome, &Hovered, &Children, Entity), Changed<Hovered>>,
+    mut bgs: Query<&mut BackgroundColor>,
+    mut captions: Query<&mut TextColor, With<Caption>>,
+) {
+    for (chrome, hovered, children, entity) in &buttons {
+        let (bg, color) = match (chrome, hovered.0) {
+            (_, false) => (Color::NONE, MUTED),
+            (Chrome::Minimize, true) => (BUTTON_HOVER, TEXT),
+            (Chrome::Close, true) => (CLOSE_HOVER, Color::WHITE),
+        };
+        if let Ok(mut b) = bgs.get_mut(entity) {
+            b.0 = bg;
+        }
+        for child in children {
+            if let Ok(mut c) = captions.get_mut(*child) {
+                c.0 = color;
+            }
+        }
+    }
+}
+
+/// Asks DWM for Windows 11's rounded corners, which undecorated windows don't get by default.
+fn round_corners(windows: Query<&RawHandleWrapper, Added<RawHandleWrapper>>) {
+    for handle in &windows {
+        #[cfg(windows)]
+        if let raw_window_handle::RawWindowHandle::Win32(h) = handle.get_window_handle() {
+            #[link(name = "dwmapi")]
+            unsafe extern "system" {
+                fn DwmSetWindowAttribute(
+                    hwnd: isize,
+                    attr: u32,
+                    value: *const u32,
+                    size: u32,
+                ) -> i32;
+            }
+            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+            const DWMWCP_ROUND: u32 = 2;
+            // Fails harmlessly before Windows 11.
+            unsafe {
+                DwmSetWindowAttribute(
+                    h.hwnd.get(),
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &DWMWCP_ROUND,
+                    4,
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = handle;
+    }
 }
 
 /// Looks up the latest libfpv release, to offer updates.
@@ -338,7 +488,43 @@ fn on_activate(
                 Err(e) => launcher.message = Some((format!("Couldn't start the game: {e}"), WARN)),
             }
         }
+        Action::Shortcut => create_shortcut(launcher.shared.clone()),
     }
+}
+
+/// Puts "THPG FPV.lnk" on the desktop: this exe with `--play`, its icon, started in its folder. Windows'
+/// `WScript.Shell` makes it, through a hidden PowerShell; it also finds a desktop moved elsewhere (OneDrive).
+fn create_shortcut(shared: Arc<Mutex<Shared>>) {
+    std::thread::spawn(move || {
+        let result = (|| {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let dir = exe.parent().ok_or("no exe folder")?;
+            const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+                $l = (New-Object -ComObject WScript.Shell).CreateShortcut(\
+                (Join-Path ([Environment]::GetFolderPath('Desktop')) 'THPG FPV.lnk')); \
+                $l.TargetPath = $env:THPG_SHORTCUT_EXE; $l.Arguments = '--play'; \
+                $l.WorkingDirectory = $env:THPG_SHORTCUT_DIR; $l.IconLocation = $env:THPG_SHORTCUT_EXE + ',0'; \
+                $l.Description = 'THPG FPV'; $l.Save()";
+            let mut command = Command::new("powershell");
+            command
+                .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+                .env("THPG_SHORTCUT_EXE", &exe)
+                .env("THPG_SHORTCUT_DIR", dir);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+            let out = command.output().map_err(|e| e.to_string())?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+            }
+        })();
+        shared.lock().unwrap().shortcut = Some(result);
+    });
 }
 
 /// What Play found missing.
@@ -403,7 +589,7 @@ fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
             })
             .and_then(|()| {
                 set(LIBFPV_SHARE, "Converting the map");
-                setup::convert_map(&game, false, &|done, total, _| {
+                setup::convert_map(&game, &|done, total, _| {
                     let f = done as f32 / total.max(1) as f32;
                     set(
                         LIBFPV_SHARE + (1.0 - LIBFPV_SHARE) * f,
@@ -433,7 +619,14 @@ fn poll(mut launcher: ResMut<Launcher>, time: Res<Time>, mut recheck: Local<Time
     let picked = s.picked.take();
     let finished = s.job.as_mut().and_then(|j| j.result.take());
     let progress = s.job.as_ref().map(|j| (j.fraction, j.line.clone()));
+    let shortcut = s.shortcut.take();
     drop(s);
+    if let Some(result) = shortcut {
+        launcher.message = Some(match result {
+            Ok(()) => ("Desktop shortcut created".into(), TEXT),
+            Err(e) => (format!("Couldn't create the shortcut: {e}"), WARN),
+        });
+    }
     if let Some(game) = picked {
         if crate::convert::find_data_dir(&game).is_some() {
             setup::remember_game(&game);
@@ -565,7 +758,7 @@ fn refresh(
 
     for (entity, action, children, mut node) in &mut buttons {
         let shown = match action {
-            Action::Browse => true,
+            Action::Browse | Action::Shortcut => true,
             Action::Build => !ready,
             Action::Play => ready,
         };
@@ -575,7 +768,7 @@ fn refresh(
         }
         let enabled = !launcher.busy
             && match action {
-                Action::Browse => true,
+                Action::Browse | Action::Shortcut => true,
                 Action::Build => valid,
                 Action::Play => ready,
             };
@@ -614,7 +807,7 @@ fn hover(
             (false, false) => colors.normal,
         };
         bg.set_if_neq(BackgroundColor(color));
-        if *action != Action::Browse {
+        if matches!(action, Action::Build | Action::Play) {
             border.set_if_neq(BorderColor::all(if disabled {
                 BUTTON_BORDER
             } else {

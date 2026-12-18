@@ -34,7 +34,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 
-use crate::{menu::MenuState, report::ReportMode};
+use crate::menu::MenuState;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(init())
@@ -723,7 +723,7 @@ pub fn forward_input(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
     menu: Res<State<MenuState>>,
-    report: Res<ReportMode>,
+    typing: crate::menu::Typing,
     mut down: Local<HashSet<i32>>,
 ) {
     let Some(api) = api() else {
@@ -736,7 +736,7 @@ pub fn forward_input(
         overlay.wants_input = (api.overlay_wants_input)() != 0;
         overlay.open = (api.overlay_is_open)() != 0;
         let capture = overlay.wants_input;
-        let game = *menu.get() == MenuState::Closed && crate::report::not_typing(report);
+        let game = *menu.get() == MenuState::Closed && !typing.active();
 
         (api.overlay_set_display)(window.width(), window.height(), window.scale_factor());
         if !window.focused {

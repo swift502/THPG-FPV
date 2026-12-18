@@ -161,7 +161,6 @@ pub struct SceneExport<'a> {
     /// Per shader: is +0x110 a colour (all of its materials in 0-1), does +0x120 hold UV scales (some above 1).
     colour_shaders: HashMap<u32, bool>,
     scale_shaders: HashMap<u32, bool>,
-    pink: bool,
     r: &'static Recipes,
 }
 
@@ -171,7 +170,6 @@ impl<'a> SceneExport<'a> {
         vram: &'a HashMap<u32, Vec<u8>>,
         global_tex: &Textures,
         tex_dir: &Path,
-        pink: bool,
     ) -> Result<Self, String> {
         let scn = files.get(&qbkey(".scn")).ok_or("no scene")?;
         let scv = first_of(&[(vram, qbkey(".scv")), (files, qbkey(".scv"))]);
@@ -209,7 +207,6 @@ impl<'a> SceneExport<'a> {
             world_slots: HashMap::new(),
             colour_shaders: HashMap::new(),
             scale_shaders: HashMap::new(),
-            pink,
             r: recipes::get(),
         };
         let mut sizes: HashMap<u32, usize> = HashMap::new();
@@ -441,13 +438,6 @@ impl<'a> SceneExport<'a> {
             || m.textures.iter().any(|t| SKIPPED_TEXTURES.contains(t))
         {
             return None; // light effects (shafts, cones, flares, glows): glTF has no additive blending; puddles
-        }
-        if self.pink && !self.r.recipes.contains_key(&m.shader) {
-            self.diffuse_slot.insert(key, 0);
-            let mat = json!({"name": format!("pink_{:08x}", m.shader), "doubleSided": true,
-                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 1.0, 1.0], "metallicFactor": 0.0,
-                                         "roughnessFactor": 0.9}});
-            return Some(MatInfo::plain(Some(self.g.add("materials", mat))));
         }
         if let Some(recipe) = self.r.recipes.get(&m.shader)
             && let Some(layered) = self.layered_material(key, &m, recipe)

@@ -34,8 +34,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # without the default `dev` feature: no report mode or data file editing in the published exe
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --no-default-features
 
       - name: Publish
         shell: pwsh

@@ -1,5 +1,5 @@
 //! `--screenshot <path>`: once the map has loaded, wait for the image to
-//! settle (pipeline compilation, auto exposure), save it, then exit. Auto exposure
+//! settle (pipeline compilation, auto exposure), save it, then exit. GI is off and the UI hidden, as in reports; the cursor is never grabbed. Auto exposure
 //! adapts much faster in this mode so the wait stays short. The layered materials' textures, loaded once the
 //! scenes spawn, are waited for before the delay ends. Assets that fail to load count as loaded, and every phase has a time limit,
 //! so it always exits.
@@ -58,12 +58,14 @@ fn watchdog() {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs_f32(limit));
         eprintln!("screenshot: no result after {limit} s, giving up");
+        crate::camera::release_cursor();
         std::process::exit(2);
     });
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (fast_exposure, take_screenshot));
+    app.add_systems(Startup, no_gi)
+        .add_systems(Update, (fast_exposure, take_screenshot));
 }
 
 fn take_screenshot(
@@ -73,6 +75,7 @@ fn take_screenshot(
     roots: Query<&WorldAssetRoot>,
     asset_server: Res<AssetServer>,
     layered: Res<Assets<crate::layers::LayeredMaterial>>,
+    mut ui: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>,
     time: Res<Time>,
 ) {
     if !request.loaded {
@@ -132,6 +135,10 @@ fn take_screenshot(
         // a stale file from an earlier run would end the wait below early
         let _ = std::fs::remove_file(&request.path);
         request.taken = true;
+        // no UI in the shot, as in reports
+        for mut v in &mut ui {
+            *v = Visibility::Hidden;
+        }
         request.taken_at = request.elapsed;
         commands
             .spawn(Screenshot::primary_window())
@@ -144,6 +151,11 @@ fn take_screenshot(
         }
         exit.write(AppExit::Success);
     }
+}
+
+/// Reports are taken without GI, and the bake would outlast the shot.
+fn no_gi(mut gi: ResMut<crate::gi::GiSettings>) {
+    gi.enabled = false;
 }
 
 fn fast_exposure(mut cameras: Query<&mut AutoExposure, Added<AutoExposure>>) {

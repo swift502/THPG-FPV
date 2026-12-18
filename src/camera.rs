@@ -35,7 +35,8 @@ pub fn plugin(app: &mut App) {
             (
                 apply_exposure.run_if(resource_changed::<ExposureCompensation>),
                 apply_display.run_if(resource_changed::<DisplaySettings>),
-                grab_cursor,
+                grab_cursor.run_if(not(resource_exists::<crate::screenshot::ScreenshotRequest>)),
+                pause_camera,
                 free_look,
             ),
         );
@@ -221,12 +222,31 @@ const NO_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
 fn cursor_free(
     menu: &State<crate::menu::MenuState>,
     overlay: &crate::fpv::OverlayInput,
-    report: Res<crate::report::ReportMode>,
+    typing: &crate::menu::Typing,
 ) -> bool {
     *menu.get() != crate::menu::MenuState::Closed
         || overlay.open
         || overlay.wants_input
-        || !crate::report::not_typing(report)
+        || typing.active()
+}
+
+/// The free camera moves only in free camera mode, and while nothing else has the input.
+fn pause_camera(
+    cam_mode: Res<State<crate::drone::CamMode>>,
+    menu: Res<State<crate::menu::MenuState>>,
+    overlay: Res<crate::fpv::OverlayInput>,
+    typing: crate::menu::Typing,
+    mut cameras: Query<&mut FreeCameraState>,
+) {
+    let enabled = !typing.active()
+        && *menu.get() == crate::menu::MenuState::Closed
+        && !overlay.wants_input
+        && *cam_mode.get() == crate::drone::CamMode::Free;
+    for mut camera in &mut cameras {
+        if camera.enabled != enabled {
+            camera.enabled = enabled;
+        }
+    }
 }
 
 /// Hides and locks the cursor while the window is focused and nothing needs it.
@@ -234,21 +254,17 @@ fn grab_cursor(
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     menu: Res<State<crate::menu::MenuState>>,
     overlay: Res<crate::fpv::OverlayInput>,
-    report: Res<crate::report::ReportMode>,
+    typing: crate::menu::Typing,
     mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
     // winit (Windows) only releases its cursor clip while the window is focused, so a grab dropped on focus loss
     // (Start menu, Alt+Tab) would keep the cursor trapped in the window's rectangle.
-    #[cfg(windows)]
     if *was_focused && !window.focused {
-        unsafe extern "system" {
-            fn ClipCursor(rect: *const std::ffi::c_void) -> i32;
-        }
-        unsafe { ClipCursor(std::ptr::null()) };
+        release_cursor();
     }
     *was_focused = window.focused;
-    let hide = window.focused && !cursor_free(&menu, &overlay, report);
+    let hide = window.focused && !cursor_free(&menu, &overlay, &typing);
     let grab = if hide {
         CursorGrabMode::Locked
     } else {
@@ -257,6 +273,18 @@ fn grab_cursor(
     if cursor.visible == hide || cursor.grab_mode != grab {
         cursor.visible = !hide;
         cursor.grab_mode = grab;
+    }
+}
+
+/// Frees the cursor from the window's clip rectangle. Windows keeps a clip after its process exits, so this also
+/// runs on every exit; otherwise the cursor stays trapped until another window takes it.
+pub fn release_cursor() {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn ClipCursor(rect: *const std::ffi::c_void) -> i32;
+        }
+        unsafe { ClipCursor(std::ptr::null()) };
     }
 }
 
