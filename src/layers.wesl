@@ -1,4 +1,4 @@
-// Draws a material the way the game's shader composes its diffuse (converter: shader_recipes.py,
+// Draws a material the way the game's shader composes its diffuse (converter: data/shader_recipes.json,
 // glTF extras `thpg_layers`): a base layer, up to three layers lerped over it, each weighted by its
 // alpha, a tint alpha, a mask texture and vertex alpha; then the vertex colour. Lighting is Bevy's.
 //

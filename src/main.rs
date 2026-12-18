@@ -1,8 +1,9 @@
 //! Drone demo over Tony Hawk's Proving Ground's open world, rendered with stock
-//! Bevy PBR. The map comes from `assets/`, written by `converter/convert.py`.
+//! Bevy PBR. The map comes from `assets/`, written by `--convert` (the `convert` module).
 
 mod audio;
 mod camera;
+mod convert;
 mod drone;
 mod fpv;
 mod gi;
@@ -29,6 +30,10 @@ use bevy::{
 };
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--convert") {
+        std::process::exit(convert::cli(&args[2..]));
+    }
     let screenshot = screenshot::from_args();
 
     let mut app = App::new();
