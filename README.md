@@ -6,10 +6,10 @@ AI developed Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground. 
 
 ## Installation
 
-1. Obtain a digital copy of Tony Hawk's Proving Ground for PS3
-2. Ask your AI agent to build and run the app.
-
-Human instructions in development.
+1. Download the launcher
+2. Select a folder with a digital copy of Tony Hawk's Proving Ground for PS3
+3. Click Build
+4. Click Play
 
 ## Disclaimers
 
