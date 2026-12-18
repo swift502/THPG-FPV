@@ -50,7 +50,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo an
 | `THPG_EV=1.5` | start exposure compensation (default -1) |
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
-| `THPG_REPORT=1` | start in report mode |
+| `THPG_REPORT=1` | start in report mode (in free camera) |
 | `THPG_HOME=<dir>` | home folder (default `thpg_fpv\` next to the exe) |
 | `THPG_DATA=<dir>` | where `no_collision.json` / `tunnel.json` are read and saved (default the home folder, else the embedded copies) |
 | `THPG_LIBFPV=<path>` | libfpv DLL to load (default `libfpv\libfpv.dll` in the home folder) |
@@ -78,7 +78,7 @@ src/                  Bevy app
   audio.rs            libfpv's sound as an endless Bevy audio source
   hud.rs              FPS readout, free camera label
   menu.rs             Esc pause menu (tabs General, Display, Shortcuts) and the GI progress bar
-  report.rs           report mode (`THPG_REPORT=1`): surface inspection and bug reports
+  report.rs           report mode (F in free camera, `THPG_REPORT=1`): surface inspection and bug reports
   tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
   screenshot.rs       --screenshot
   convert/            map converter (--convert, no Bevy): game files -> assets/
@@ -109,12 +109,13 @@ Settings live in resources and are not persisted between runs; defaults are in e
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
+| F | free camera: report mode on / off (the drone turns it off) |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them. Everything else (exposure, sun, window mode) is in the menu. Report mode (`THPG_REPORT=1`) has its own keys, see Reports.
+These are all; the menu's Shortcuts tab lists them. Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports.
 
 ### Drone
 
@@ -140,7 +141,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ## Reports
 
-The user flags problems in the app: in report mode (`THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png`. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
+The user flags problems in the app: in report mode (F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png`. Tab steps to the next surface along the ray. B (in report mode) draws tunnel boxes.
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 

@@ -1,4 +1,5 @@
-//! Texture bug reports. `THPG_REPORT=1` starts in report mode: a crosshair, and a readout of the
+//! Texture bug reports. F in free camera (or `THPG_REPORT=1`, which starts there) toggles report mode; the drone
+//! turns it off. Report mode is a crosshair, and a readout of the
 //! surface under it, outlined (object bounds, mesh wireframe, hit triangle). Tab
 //! steps to the next surface along the ray, through transparent and cut-out ones.
 //! 1 (texture / material) or 2 (object) then asks for a typed
@@ -31,6 +32,7 @@ use bevy::{
 
 use crate::{
     camera::ExposureCompensation,
+    drone::CamMode,
     layers::{BlendLayered, BlendStandard, LayeredMaterial},
     sky::SunAngles,
     world::Unlit,
@@ -41,6 +43,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<ReportMode>()
         .init_gizmo_group::<ReportGizmos>()
         .add_systems(Startup, setup)
+        .add_systems(OnEnter(CamMode::Drone), leave)
         .add_systems(
             Update,
             (
@@ -53,6 +56,10 @@ pub fn plugin(app: &mut App) {
                 )
                     .chain()
                     .run_if(|m: Res<ReportMode>| m.active),
+                toggle
+                    .run_if(crate::menu::controls_active)
+                    .run_if(not_typing)
+                    .run_if(in_state(CamMode::Free)),
                 show_no_collision,
                 pause_camera.run_if(
                     |m: Res<ReportMode>, menu: Res<State<crate::menu::MenuState>>| {
@@ -172,7 +179,7 @@ const REASONS: [(KeyCode, &str); 2] = [
     (KeyCode::Digit2, "object"),
 ];
 
-/// Report mode, on with `THPG_REPORT=1`.
+/// Report mode: F toggles it in free camera, `THPG_REPORT=1` starts in it.
 #[derive(Resource)]
 pub struct ReportMode {
     active: bool,
@@ -204,10 +211,14 @@ struct Target {
     distance: f32,
 }
 
+pub fn starts_active() -> bool {
+    std::env::var("THPG_REPORT").is_ok_and(|v| v == "1")
+}
+
 impl Default for ReportMode {
     fn default() -> Self {
         Self {
-            active: std::env::var("THPG_REPORT").is_ok_and(|v| v == "1"),
+            active: starts_active(),
             target: None,
             pick: 0,
             last: String::new(),
@@ -273,6 +284,38 @@ fn setup(mut commands: Commands, mode: Res<ReportMode>, mut gizmos: ResMut<Gizmo
             ..default()
         },
     ));
+}
+
+/// F: report mode on / off.
+fn toggle(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mode: ResMut<ReportMode>,
+    ui: Query<&mut Visibility, With<ReportUi>>,
+) {
+    if keys.just_pressed(KeyCode::KeyF) {
+        let on = !mode.active;
+        set_active(&mut mode, on, ui);
+    }
+}
+
+/// Report mode is for the free camera only.
+fn leave(mut mode: ResMut<ReportMode>, ui: Query<&mut Visibility, With<ReportUi>>) {
+    if mode.active {
+        set_active(&mut mode, false, ui);
+    }
+}
+
+fn set_active(mode: &mut ReportMode, on: bool, mut ui: Query<&mut Visibility, With<ReportUi>>) {
+    mode.active = on;
+    mode.pick = 0;
+    mode.note = None;
+    for mut v in &mut ui {
+        *v = if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
 }
 
 /// Tab: target the next surface along the ray (through transparent and cut-out surfaces), wrapping to the front.

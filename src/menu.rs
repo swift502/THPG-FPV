@@ -1110,6 +1110,7 @@ fn shortcuts_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         shortcut(p, f, "Faster", "Shift");
         shortcut(p, f, "Look around", "Mouse");
         shortcut(p, f, "Speed up / slow down", "Mouse wheel");
+        shortcut(p, f, "Report mode", "F");
     });
 }
 

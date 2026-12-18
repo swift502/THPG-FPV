@@ -43,5 +43,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:VERSION target/release/thpg_fpv.exe `
+          # The asset name is fixed so releases/latest/download/THPG-FPV-Launcher.exe always works.
+          Copy-Item target/release/thpg_fpv.exe THPG-FPV-Launcher.exe
+          gh release create $env:VERSION THPG-FPV-Launcher.exe `
             --target "$(git rev-parse HEAD)" --title "THPG FPV $env:VERSION" --generate-notes

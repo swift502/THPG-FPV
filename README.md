@@ -1,12 +1,14 @@
 # THPG FPV
 
-AI developed Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground. In development. Pull requests are welcome!
+AI-developed Bevy FPV drone simulator in the map of Tony Hawk's Proving Ground with [libfpv](https://github.com/hammerill/libfpv) integration.
+
+In development. Pull requests are welcome!
 
 ![](media/main.png)
 
 ## Installation
 
-1. Download the launcher
+1. Download the [launcher](https://github.com/swift502/THPG-FPV/releases/latest/download/THPG-FPV-Launcher.exe)
 2. Select a folder with a digital copy of Tony Hawk's Proving Ground for PS3
 3. Click Build
 4. Click Play

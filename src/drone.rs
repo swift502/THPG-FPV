@@ -368,9 +368,12 @@ fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
     best.map(|y| Vec3::new(origin.x, y, origin.z))
 }
 
-/// Queued rather than the state's default, so entering runs once the camera exists.
+/// Queued rather than the state's default, so entering runs once the camera exists. Report mode
+/// (`THPG_REPORT=1`) starts in free camera instead.
 fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
-    next.set(CamMode::Drone);
+    if !crate::report::starts_active() {
+        next.set(CamMode::Drone);
+    }
 }
 
 fn toggle_mode(
