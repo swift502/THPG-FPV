@@ -1,0 +1,47 @@
+# Builds the exe from the latest main and publishes it as a GitHub release (Actions > Publish release > Run workflow).
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version tag, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check the version
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:VERSION -notmatch '^v\d+\.\d+\.\d+$') { throw "Version must look like v0.1.0, got '$env:VERSION'" }
+          gh release view $env:VERSION 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "Release $env:VERSION already exists" }
+          $global:LASTEXITCODE = 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Publish
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:VERSION target/release/thpg_fpv.exe `
+            --target "$(git rev-parse HEAD)" --title "THPG FPV $env:VERSION" --generate-notes
