@@ -46,7 +46,7 @@ python converter\convert.py                                        # full map co
 | `THPG_OVERLAY=1` | start with libfpv's overlay open (for screenshots of it) |
 | `THPG_FPS_LOG=<seconds>` | log the frame rate every second, quit after that long |
 | `THPG_PROFILE=1` | log Bevy's render pass timings |
-| `THPG_NO_GI=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>` | benchmarking overrides |
+| `THPG_NO_GI=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>`, `THPG_DETAIL=<m>` | benchmarking overrides |
 
 ## Layout
 
@@ -152,7 +152,7 @@ Removed so the drone can fly freely (all in `export.py`; filtered before export,
 
 ### Geometry and materials
 
-- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app gives each mesh a Bevy `VisibilityRange`: full detail within `radius` (horizontal half-diagonal) + 100 m of the centre (`DETAIL_DISTANCE`), then a 40 m dithered crossfade to the LOD shell.
+- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app gives each mesh a Bevy `VisibilityRange`: full detail within `radius` (horizontal half-diagonal) + the draw distance (`DetailDistance`, 100 m by default; Display > Graphics in the menu) of the centre, then a 40 m dithered crossfade to the LOD shell.
 - **Occluders:** the converter also lists each zone's `Occluder` nodes in `world.json` (`occluders`: quads the level designers placed inside buildings, 4 corners each, bottom two first). The app doesn't use them.
 - **Zones that are part of a segment** (`PART_OF` in `export.py`) have no LOD of their own. They are written around their segment's centre and listed with `lod_parent`, so they fade out with the segment's full detail. `Z_MUSEUM_INT` holds the Air and Space Museum's glazed wings and interior. `Z_MUSEUMS` only has the stone blocks between them, so without it the building has open holes.
 

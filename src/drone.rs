@@ -50,7 +50,12 @@ pub fn plugin(app: &mut App) {
             (
                 toggle_mode.run_if(crate::menu::controls_active),
                 (gather_collision, load_collision, tunnel_material).chain(),
-                (respawn.run_if(crate::menu::controls_active), launch, tick)
+                (
+                    respawn.run_if(crate::menu::controls_active),
+                    launch,
+                    hold,
+                    tick,
+                )
                     .chain()
                     .run_if(in_state(CamMode::Drone)),
                 pause,
@@ -414,7 +419,12 @@ struct Launch {
     pose: Option<(Vec3, Quat)>,
     /// Launch from the camera as soon as the world collides.
     pending: bool,
+    /// Real time until which a respawned drone is pinned at its launch pose.
+    hold_until: f64,
 }
+
+/// After a respawn the drone is reset again every frame for this long, so it starts still.
+const HOLD_SECS: f64 = 0.1;
 
 fn enter_drone(mut free: Single<&mut FreeCameraState, With<Camera3d>>, mut launch: ResMut<Launch>) {
     free.enabled = false;
@@ -468,7 +478,12 @@ fn launch(
 }
 
 /// R: back to the launch point, repaired.
-fn respawn(keys: Res<ButtonInput<KeyCode>>, launch: Res<Launch>, sim: Res<Sim>) {
+fn respawn(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time<Real>>,
+    mut launch: ResMut<Launch>,
+    sim: Res<Sim>,
+) {
     if !keys.just_pressed(KeyCode::KeyR) {
         return;
     }
@@ -483,6 +498,27 @@ fn respawn(keys: Res<ButtonInput<KeyCode>>, launch: Res<Launch>, sim: Res<Sim>) 
     let (p, r) = (position.to_array(), rotation.to_array());
     unsafe {
         fpv::check("repair", (api.drone_repair)(drone.0));
+        fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
+    }
+    launch.hold_until = time.elapsed_secs_f64() + HOLD_SECS;
+}
+
+/// Pins a respawned drone at its launch pose with zero velocity for [`HOLD_SECS`].
+fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
+    if time.elapsed_secs_f64() >= launch.hold_until {
+        return;
+    }
+    let (Some(api), Some(drone), Some((position, rotation))) =
+        (fpv::api(), &sim.drone, launch.pose)
+    else {
+        return;
+    };
+    let Ok(_lock) = SIM.try_lock() else {
+        return;
+    };
+    let (p, r) = (position.to_array(), rotation.to_array());
+    // SAFETY: the pointers are to locals that outlive the call
+    unsafe {
         fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
     }
 }

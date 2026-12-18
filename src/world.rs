@@ -1,6 +1,6 @@
 //! Loads `assets/world.json` and spawns every world segment's full-detail and
 //! LOD scenes. Each mesh gets a [`VisibilityRange`]: full detail within the
-//! zone's radius plus [`DETAIL_DISTANCE`] of its centre, then a dithered
+//! zone's radius plus the [`DetailDistance`] of its centre, then a dithered
 //! crossfade to its LOD shell.
 
 use std::collections::HashMap;
@@ -20,10 +20,15 @@ use serde::Deserialize;
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .init_resource::<Unlit>()
+        .init_resource::<DetailDistance>()
         .add_systems(Startup, spawn_zones)
         .add_systems(
             Update,
-            (apply_unlit.run_if(resource_changed::<Unlit>), animate_water),
+            (
+                apply_unlit.run_if(resource_changed::<Unlit>),
+                apply_detail.run_if(resource_changed::<DetailDistance>),
+                animate_water,
+            ),
         );
 }
 
@@ -58,7 +63,6 @@ pub struct ZoneEntry {
     pub spawn: [f32; 3],
     pub glb: String,
     pub lod_glb: Option<String>,
-    pub center: [f32; 3],
     /// Horizontal half-diagonal of the full-detail bounds. The converter
     /// places every mesh's origin at the zone centre, so `VisibilityRange`
     /// measures from there.
@@ -76,7 +80,21 @@ pub const SHADOW_LAYER: usize = 1;
 pub struct ShadowProxy;
 
 /// Full detail is kept within a zone's radius plus this distance from its centre, in metres; LOD shells beyond.
-const DETAIL_DISTANCE: f32 = 100.0;
+/// Lower is faster: fewer meshes to draw, for the camera and every shadow cascade. The pause menu edits it;
+/// `THPG_DETAIL` sets the start value.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct DetailDistance(pub f32);
+
+impl Default for DetailDistance {
+    fn default() -> Self {
+        Self(
+            std::env::var("THPG_DETAIL")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(100.0),
+        )
+    }
+}
 /// Width of the crossfade between full detail and the LOD shell.
 const FADE: f32 = 40.0;
 /// Beyond the camera's far plane.
@@ -93,9 +111,9 @@ pub struct ZoneMesh {
 }
 
 impl ZoneMesh {
-    fn range(self) -> VisibilityRange {
+    fn range(self, detail: DetailDistance) -> VisibilityRange {
         // distance from the zone centre at which full detail hands over to the LOD shell
-        let switch = self.radius + DETAIL_DISTANCE;
+        let switch = self.radius + detail.0;
         if !self.has_lod {
             VisibilityRange::abrupt(0.0, FAR)
         } else if self.lod {
@@ -181,6 +199,7 @@ fn spawn_zones(
 fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
+    detail: Res<DetailDistance>,
     unlit: Res<Unlit>,
     zones: Query<(&ZoneMesh, &ZoneDir)>,
     children: Query<&Children>,
@@ -207,7 +226,7 @@ fn prepare_zone_meshes(
     };
     for entity in children.iter_descendants(ready.entity) {
         if let Ok((mesh, MeshMaterial3d(material), name, extras)) = mesh_materials.get(entity) {
-            commands.entity(entity).insert((zone, zone.range()));
+            commands.entity(entity).insert((zone, zone.range(*detail)));
             if let Some(extras) = extras
                 && let Some(handle) = layers::layered(
                     material,
@@ -239,7 +258,14 @@ fn prepare_zone_meshes(
                         m,
                         blend_layered,
                     )));
-                    shadow_proxy(&mut commands, entity, mesh, MeshMaterial3d(handle), zone);
+                    shadow_proxy(
+                        &mut commands,
+                        entity,
+                        mesh,
+                        MeshMaterial3d(handle),
+                        zone,
+                        *detail,
+                    );
                 } else {
                     e.insert(MeshMaterial3d(handle));
                 }
@@ -275,6 +301,7 @@ fn prepare_zone_meshes(
                     mesh,
                     MeshMaterial3d(material.clone()),
                     zone,
+                    *detail,
                 );
             }
         }
@@ -291,6 +318,7 @@ fn shadow_proxy(
     mesh: &Mesh3d,
     material: impl Bundle,
     zone: ZoneMesh,
+    detail: DetailDistance,
 ) {
     commands.entity(entity).insert(NotShadowCaster);
     commands.spawn((
@@ -299,7 +327,7 @@ fn shadow_proxy(
         material,
         RenderLayers::layer(SHADOW_LAYER),
         zone,
-        zone.range(),
+        zone.range(detail),
         ChildOf(entity),
     ));
 }
@@ -367,20 +395,10 @@ fn apply_unlit(
 
 /// How many world segments show full detail and how many their LOD shell, from `eye`. A segment crossfading
 /// between the two counts as both.
-pub fn detail_counts(manifest: &WorldManifest, eye: Vec3) -> (usize, usize) {
-    let (mut full, mut lod) = (0, 0);
-    for zone in manifest.zones.values().filter(|z| z.lod_parent.is_none()) {
-        let (f, l) = if zone.lod_glb.is_none() {
-            (true, false)
-        } else {
-            let switch = zone.radius + DETAIL_DISTANCE;
-            let d = eye.distance(Vec3::from(zone.center));
-            (d < switch + FADE, d > switch)
-        };
-        full += f as usize;
-        lod += l as usize;
+fn apply_detail(detail: Res<DetailDistance>, mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>) {
+    for (zone, mut range) in &mut meshes {
+        *range = zone.range(*detail);
     }
-    (full, lod)
 }
 
 /// Where the camera starts: the start zone's restart point.

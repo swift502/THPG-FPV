@@ -235,8 +235,19 @@ fn grab_cursor(
     menu: Res<State<crate::menu::MenuState>>,
     overlay: Res<crate::fpv::OverlayInput>,
     report: Res<crate::report::ReportMode>,
+    mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
+    // winit (Windows) only releases its cursor clip while the window is focused, so a grab dropped on focus loss
+    // (Start menu, Alt+Tab) would keep the cursor trapped in the window's rectangle.
+    #[cfg(windows)]
+    if *was_focused && !window.focused {
+        unsafe extern "system" {
+            fn ClipCursor(rect: *const std::ffi::c_void) -> i32;
+        }
+        unsafe { ClipCursor(std::ptr::null()) };
+    }
+    *was_focused = window.focused;
     let hide = window.focused && !cursor_free(&menu, &overlay, report);
     let grab = if hide {
         CursorGrabMode::Locked

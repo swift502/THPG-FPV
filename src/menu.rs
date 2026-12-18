@@ -34,6 +34,7 @@ use crate::{
     report::ReportMode,
     sky::SunAngles,
     video::VideoEffect,
+    world::DetailDistance,
 };
 
 pub fn plugin(app: &mut App) {
@@ -156,6 +157,7 @@ enum Setting {
     FpsCap,
     AntiAliasing,
     ShadowCascades,
+    DrawDistance,
     GiRays,
     Exposure,
     SunAzimuth,
@@ -182,6 +184,7 @@ impl Setting {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Setting::Exposure => (-8.0, 8.0, 0.5),
+            Setting::DrawDistance => (0.0, 500.0, 10.0),
             Setting::SunAzimuth => (0.0, 359.0, 1.0),
             Setting::SunElevation => (-11.0, 89.0, 1.0),
             _ => (0.0, 1.0, 0.01),
@@ -211,6 +214,7 @@ struct Settings<'w> {
     gi: ResMut<'w, GiSettings>,
     audio: ResMut<'w, crate::audio::AudioSettings>,
     video: ResMut<'w, VideoEffect>,
+    detail: ResMut<'w, DetailDistance>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -249,6 +253,7 @@ impl Settings<'_> {
     fn get_f32(&self, s: Setting) -> f32 {
         match s {
             Setting::Exposure => self.ev.0,
+            Setting::DrawDistance => self.detail.0,
             Setting::SunAzimuth => self.sun.azimuth.rem_euclid(TAU).to_degrees(),
             Setting::SunElevation => self.sun.elevation.to_degrees(),
             Setting::Volume => self.audio.volume,
@@ -261,6 +266,7 @@ impl Settings<'_> {
         let v = ((v / step).round() * step).clamp(min, max);
         match s {
             Setting::Exposure => put!(self.ev.0, v),
+            Setting::DrawDistance => put!(self.detail.0, v),
             Setting::SunAzimuth => put!(self.sun.azimuth, v.to_radians()),
             Setting::SunElevation => put!(self.sun.elevation, v.to_radians()),
             Setting::Volume => put!(self.audio.volume, v),
@@ -321,6 +327,7 @@ impl Settings<'_> {
                 format!("{v:.0}°")
             }
             Setting::Exposure => format!("{v:+.1} EV"),
+            Setting::DrawDistance => format!("{v:.0} m"),
             Setting::Volume => format!("{:.0} %", v * 100.0),
             Setting::WindowMode
             | Setting::FpsCap
@@ -493,7 +500,7 @@ struct GiBarFill;
 #[derive(Component)]
 struct GiBarText;
 
-/// Bottom centre while the lighting bakes: a small menu-styled panel with a label and a bar.
+/// Bottom centre while the lighting bakes: a label and a bar on a translucent black box, like the FPS readout.
 fn spawn_gi_progress(commands: &mut Commands, f: &UiFonts) {
     commands.spawn((
         GiBar,
@@ -510,22 +517,13 @@ fn spawn_gi_progress(commands: &mut Commands, f: &UiFonts) {
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: px(8.0),
-                padding: UiRect::axes(px(16.0), px(10.0)),
-                border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(8.0)),
+                padding: UiRect::axes(px(12.0), px(8.0)),
+                border_radius: BorderRadius::all(px(4.0)),
                 ..default()
             },
-            BackgroundColor(PANEL),
-            BorderColor::all(PANEL_BORDER),
-            BoxShadow::new(
-                Color::srgba(0.0, 0.0, 0.0, 0.6),
-                px(0.0),
-                px(4.0),
-                px(0.0),
-                px(16.0),
-            ),
+            crate::hud::hud_box(),
             children![
-                (GiBarText, text("", &f.regular, 13.0, TEXT)),
+                (GiBarText, text("", &f.regular, 13.0, Color::WHITE)),
                 (
                     Node {
                         width: px(SLIDER_W),
@@ -1049,8 +1047,8 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
     page(content, f, MenuTab::Display, |p| {
         heading(p, f, "Window", None);
         dropdown(p, f, Setting::WindowMode, "Window mode");
-        toggle(p, f, Setting::Vsync, "V-sync");
         dropdown(p, f, Setting::FpsCap, "Frame rate cap");
+        toggle(p, f, Setting::Vsync, "V-sync");
         heading(p, f, "Image", None);
         slider(p, f, Setting::Exposure, "Exposure");
         dropdown(p, f, Setting::VideoEffect, "Video effect");
@@ -1058,6 +1056,7 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         dropdown(p, f, Setting::ShadowCascades, "Shadows");
         dropdown(p, f, Setting::GiRays, "Global illumination");
         dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
+        slider(p, f, Setting::DrawDistance, "Draw distance");
     });
 }
 
