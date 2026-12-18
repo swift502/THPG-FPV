@@ -31,8 +31,9 @@ pub struct ScreenshotRequest {
     taken_at: f32,
 }
 
-pub fn from_args() -> Option<ScreenshotRequest> {
-    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+/// `args`: the command line after the program, without `--play`.
+pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
+    match args {
         [] => None,
         [flag, path] if flag == "--screenshot" => Some({
             watchdog();
@@ -45,7 +46,7 @@ pub fn from_args() -> Option<ScreenshotRequest> {
                 taken_at: 0.0,
             }
         }),
-        _ => panic!("usage: thpg_drone [--screenshot out.png]"),
+        _ => panic!("usage: thpg_fpv [--play] [--screenshot out.png]"),
     }
 }
 

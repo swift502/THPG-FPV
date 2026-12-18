@@ -84,7 +84,7 @@ impl BlendCache {
     }
 }
 
-const SHADER: &str = "embedded://thpg_drone/layers.wesl";
+const SHADER: &str = "embedded://thpg_fpv/layers.wesl";
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "layers.wesl");

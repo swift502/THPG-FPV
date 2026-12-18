@@ -25,7 +25,7 @@ use crate::{
     fpv::{self, Fpv, FpvDrone, Frame, InputStatus},
     menu::MenuState,
     tunnel::HIDDEN_ZONES,
-    world::{DATA_DIR, ShadowProxy, ZoneMesh, ZoneName},
+    world::{ShadowProxy, ZoneMesh, ZoneName},
 };
 
 pub fn plugin(app: &mut App) {
@@ -101,22 +101,19 @@ pub struct DroneStatus {
     pub input_needs_setup: bool,
 }
 
-/// Materials the drone flies through (foliage, grass...): `data/no_collision.json`,
+/// Materials the drone flies through (foliage, grass...): `no_collision.json` (default in `data/`, see `paths`),
 /// toggled in report mode (3).
 #[derive(Resource, Default)]
 pub struct NoCollision(pub std::collections::BTreeSet<String>);
 
-fn no_collision_path() -> std::path::PathBuf {
-    std::path::Path::new(DATA_DIR).join("no_collision.json")
-}
-
 impl NoCollision {
     fn load() -> Self {
         Self(
-            std::fs::read_to_string(no_collision_path())
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default(),
+            serde_json::from_str(&crate::paths::read_data(
+                "no_collision.json",
+                include_str!("../data/no_collision.json"),
+            ))
+            .unwrap_or_default(),
         )
     }
 
@@ -132,7 +129,7 @@ impl NoCollision {
         } else {
             format!("[\n{}\n]\n", list.join(",\n"))
         };
-        if let Err(e) = std::fs::write(no_collision_path(), json) {
+        if let Err(e) = crate::paths::write_data("no_collision.json", &json) {
             error!("saving no_collision.json: {e}");
         }
         collides

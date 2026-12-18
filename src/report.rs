@@ -3,7 +3,7 @@
 //! steps to the next surface along the ray, through transparent and cut-out ones.
 //! 1 (texture / material) or 2 (object) then asks for a typed
 //! description (Enter saves, Esc cancels) and logs that surface, appending a line
-//! to `reports/reports.jsonl` and saving `reports/<id>.png`. While typing, the
+//! to `reports/reports.jsonl` and saving `reports/<id>.png` (in `paths::reports`). While typing, the
 //! other controls are paused (see [`not_typing`]).
 //!
 //! Each line identifies the surface the way the converter does: zone, scene
@@ -34,7 +34,7 @@ use crate::{
     layers::{BlendLayered, BlendStandard, LayeredMaterial},
     sky::SunAngles,
     world::Unlit,
-    world::{ASSETS_DIR, ShadowProxy, ZoneMesh, ZoneName},
+    world::{ShadowProxy, ZoneMesh, ZoneName},
 };
 
 pub fn plugin(app: &mut App) {
@@ -575,10 +575,7 @@ fn write_report(
     sun: SunAngles,
     unlit: bool,
 ) -> String {
-    let dir = std::path::Path::new(ASSETS_DIR)
-        .parent()
-        .unwrap()
-        .join("reports");
+    let dir = crate::paths::reports();
     let _ = std::fs::create_dir_all(&dir);
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

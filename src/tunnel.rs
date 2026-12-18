@@ -1,6 +1,6 @@
 //! The game streams zones by script; we keep them all loaded, so Harbor and the
 //! neighbouring bridges poke into the Washington Park bridge tunnel. Inside the
-//! tunnel (the boxes in `data/tunnel.json`) they're hidden.
+//! tunnel (the boxes in `tunnel.json`, default in `data/`, see `paths`) they're hidden.
 //!
 //! In report mode, B starts a box at the camera, which then grows to wherever the camera flies;
 //! B again saves it. Backspace cancels the box being drawn, or removes the last
@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 
-use crate::world::{DATA_DIR, ZoneMesh, ZoneName};
+use crate::world::{ZoneMesh, ZoneName};
 
 pub const HIDDEN_ZONES: [&str; 3] = ["Z_HARBOR", "Z_PB_BRIDGE", "Z_BW_BRIDGE"];
 
@@ -35,15 +35,12 @@ struct Boxes(Vec<[Vec3; 2]>);
 #[derive(Resource, Default)]
 struct Start(Option<[Vec3; 2]>);
 
-fn path() -> std::path::PathBuf {
-    std::path::Path::new(DATA_DIR).join("tunnel.json")
-}
-
 fn load() -> Boxes {
-    let boxes: Vec<[[f32; 3]; 2]> = std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let boxes: Vec<[[f32; 3]; 2]> = serde_json::from_str(&crate::paths::read_data(
+        "tunnel.json",
+        include_str!("../data/tunnel.json"),
+    ))
+    .unwrap_or_default();
     Boxes(
         boxes
             .into_iter()
@@ -64,7 +61,7 @@ fn save(boxes: &Boxes) {
         })
         .collect();
     let json = format!("[\n{}\n]\n", list.join(",\n"));
-    if let Err(e) = std::fs::write(path(), json) {
+    if let Err(e) = crate::paths::write_data("tunnel.json", &json) {
         error!("saving tunnel boxes: {e}");
     }
 }

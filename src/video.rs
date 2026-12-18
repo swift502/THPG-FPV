@@ -49,7 +49,7 @@ use crate::{
     menu::MenuState,
 };
 
-const SHADER: &str = "embedded://thpg_drone/video.wesl";
+const SHADER: &str = "embedded://thpg_fpv/video.wesl";
 /// Analog with the resolution effect: the signal's pixels per sample and field line, each way.
 const UP: u32 = 2;
 const OSD_COLS: usize = 30;

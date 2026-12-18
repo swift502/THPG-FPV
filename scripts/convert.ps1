@@ -1,5 +1,5 @@
-# Converts the THPG map into assets/ (thpg_drone --convert, built first if needed). Pass -Game once; the path is
-# remembered in .game-path.
+# Converts the THPG map into thpg_fpv\assets\ (thpg_fpv --convert, built first if needed). Pass -Game once; the
+# path is remembered in thpg_fpv\game_path.txt.
 #   .\scripts\convert.ps1 -Game "D:\Games\Tony Hawk's Proving Ground"
 param(
     [string]$Game,

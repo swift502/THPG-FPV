@@ -202,7 +202,7 @@ impl<'a> SceneExport<'a> {
             tex_dir: tex_dir.to_path_buf(),
             vertex_alpha: HashSet::new(),
             uv_density: HashMap::new(),
-            g: Gltf::new("THPG-Drone converter"),
+            g: Gltf::new("THPG-FPV converter"),
             cache: HashMap::new(),
             diffuse_slot: HashMap::new(),
             layered: HashSet::new(),

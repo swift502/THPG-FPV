@@ -1,4 +1,4 @@
-//! Loads `assets/world.json` and spawns every world segment's full-detail and
+//! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
 //! LOD scenes. Each mesh gets a [`VisibilityRange`]: full detail within the
 //! zone's radius plus the [`DetailDistance`] of its centre, then a dithered
 //! crossfade to its LOD shell.
@@ -140,23 +140,17 @@ pub struct ZoneName(pub String);
 #[derive(Component)]
 struct ZoneDir(String);
 
-/// The converter's output folder, fixed at build time so the app finds it
-/// however it's started.
-pub const ASSETS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
-/// Committed, hand-authored data (sounds, tunnel boxes, collision tags), loaded as `data://`.
-pub const DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
-
 fn load_manifest() -> WorldManifest {
-    let path = std::path::Path::new(ASSETS_DIR).join("world.json");
+    let path = crate::paths::assets().join("world.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
-            "reading {}: {e}. Convert the map first: scripts\\convert.ps1 -Game <THPG folder>",
+            "reading {}: {e}. Set up the map in the launcher",
             path.display()
         )
     });
     serde_json::from_str(&text).unwrap_or_else(|e| {
         panic!(
-            "parsing {}: {e}. Reconvert the map: scripts\\convert.ps1",
+            "parsing {}: {e}. Set up the map again in the launcher",
             path.display()
         )
     })

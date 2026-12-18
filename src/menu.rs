@@ -86,36 +86,36 @@ pub fn controls_active(
 }
 
 // Colours of the GitHub Copilot app's dark theme.
-const PANEL: Color = Color::srgb_u8(0x1e, 0x17, 0x14);
-const PANEL_BORDER: Color = Color::srgb_u8(0x39, 0x31, 0x2c);
-const DIVIDER: Color = Color::srgb_u8(0x2e, 0x27, 0x22);
-const SELECTED: Color = Color::srgb_u8(0x28, 0x22, 0x1d);
-const CARD: Color = Color::srgb_u8(0x25, 0x1e, 0x1a);
-const TEXT: Color = Color::srgb_u8(0xd4, 0xc4, 0xb0);
-const MUTED: Color = Color::srgb_u8(0x9b, 0x97, 0x80);
-const CONTROL_BORDER: Color = Color::srgb_u8(0x48, 0x3f, 0x38);
-const TOGGLE_ON: Color = Color::srgb_u8(0x89, 0xa0, 0xd2);
-const ACCENT: Color = Color::srgb_u8(0x86, 0xb1, 0xd0);
-const TRACK: Color = Color::srgb_u8(0x35, 0x2d, 0x28);
-const CONTROL: Color = Color::srgb_u8(0x23, 0x1c, 0x1a);
-const BUTTON_BORDER: Color = Color::srgb_u8(0x3c, 0x34, 0x2f);
-const BUTTON_HOVER: Color = Color::srgb_u8(0x2d, 0x26, 0x22);
+pub(crate) const PANEL: Color = Color::srgb_u8(0x1e, 0x17, 0x14);
+pub(crate) const PANEL_BORDER: Color = Color::srgb_u8(0x39, 0x31, 0x2c);
+pub(crate) const DIVIDER: Color = Color::srgb_u8(0x2e, 0x27, 0x22);
+pub(crate) const SELECTED: Color = Color::srgb_u8(0x28, 0x22, 0x1d);
+pub(crate) const CARD: Color = Color::srgb_u8(0x25, 0x1e, 0x1a);
+pub(crate) const TEXT: Color = Color::srgb_u8(0xd4, 0xc4, 0xb0);
+pub(crate) const MUTED: Color = Color::srgb_u8(0x9b, 0x97, 0x80);
+pub(crate) const CONTROL_BORDER: Color = Color::srgb_u8(0x48, 0x3f, 0x38);
+pub(crate) const TOGGLE_ON: Color = Color::srgb_u8(0x89, 0xa0, 0xd2);
+pub(crate) const ACCENT: Color = Color::srgb_u8(0x86, 0xb1, 0xd0);
+pub(crate) const TRACK: Color = Color::srgb_u8(0x35, 0x2d, 0x28);
+pub(crate) const CONTROL: Color = Color::srgb_u8(0x23, 0x1c, 0x1a);
+pub(crate) const BUTTON_BORDER: Color = Color::srgb_u8(0x3c, 0x34, 0x2f);
+pub(crate) const BUTTON_HOVER: Color = Color::srgb_u8(0x2d, 0x26, 0x22);
 
 // Segoe MDL2 Assets glyphs.
 const ICON_GENERAL: &str = "\u{E713}";
 const ICON_DISPLAY: &str = "\u{E7F4}";
 const ICON_SHORTCUTS: &str = "\u{E765}";
-const ICON_QUIT: &str = "\u{E7E8}";
+pub(crate) const ICON_QUIT: &str = "\u{E7E8}";
 const ICON_CLOSE: &str = "\u{E711}";
 const ICON_CHEVRON: &str = "\u{E70D}";
 
 /// Vertical padding of a setting row, and the space above a section heading.
-const ROW_PAD: f32 = 5.0;
-const HEADING_GAP: f32 = 20.0;
+pub(crate) const ROW_PAD: f32 = 5.0;
+pub(crate) const HEADING_GAP: f32 = 20.0;
 const TOGGLE_W: f32 = 40.0;
 const TOGGLE_H: f32 = 20.0;
 const KNOB: f32 = 14.0;
-const SLIDER_W: f32 = 200.0;
+pub(crate) const SLIDER_W: f32 = 200.0;
 const THUMB: f32 = 14.0;
 const DROPDOWN_W: f32 = 180.0;
 #[allow(dead_code)] // no setting uses it at the moment
@@ -341,14 +341,14 @@ impl Settings<'_> {
 }
 
 #[derive(Resource)]
-struct UiFonts {
-    regular: Handle<Font>,
-    semibold: Handle<Font>,
-    icons: Handle<Font>,
+pub(crate) struct UiFonts {
+    pub regular: Handle<Font>,
+    pub semibold: Handle<Font>,
+    pub icons: Handle<Font>,
 }
 
 impl UiFonts {
-    fn load(fonts: &mut Assets<Font>) -> Self {
+    pub(crate) fn load(fonts: &mut Assets<Font>) -> Self {
         let mut load = |file: &str| {
             std::fs::read(format!("C:/Windows/Fonts/{file}"))
                 .map(|bytes| fonts.add(Font::from_bytes(bytes)))
@@ -362,7 +362,12 @@ impl UiFonts {
     }
 }
 
-fn text(content: impl Into<String>, font: &Handle<Font>, size: f32, color: Color) -> impl Bundle {
+pub(crate) fn text(
+    content: impl Into<String>,
+    font: &Handle<Font>,
+    size: f32,
+    color: Color,
+) -> impl Bundle {
     (
         Text::new(content),
         TextFont {
@@ -429,9 +434,9 @@ enum Action {
 
 /// Buttons that light up under the pointer.
 #[derive(Component)]
-struct HoverBg {
-    normal: Color,
-    hover: Color,
+pub(crate) struct HoverBg {
+    pub normal: Color,
+    pub hover: Color,
 }
 
 fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
@@ -593,7 +598,7 @@ fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
                 BackgroundColor(CARD),
             ))
             .with_children(|card| {
-                card.spawn(text("THPG Drone", &f.semibold, 14.0, TEXT));
+                card.spawn(text("THPG FPV", &f.semibold, 14.0, TEXT));
                 card.spawn(text("Paused", &f.regular, 12.0, MUTED));
             });
             for tab in MenuTab::ALL {
@@ -744,7 +749,7 @@ fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, value: Opt
 }
 
 /// A row: label on the left, `control` on the right.
-fn row(
+pub(crate) fn row(
     page: &mut ChildSpawnerCommands,
     f: &UiFonts,
     label: &str,

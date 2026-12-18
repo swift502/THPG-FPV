@@ -1,5 +1,8 @@
 //! Drone demo over Tony Hawk's Proving Ground's open world, rendered with stock
-//! Bevy PBR. The map comes from `assets/`, written by `--convert` (the `convert` module).
+//! Bevy PBR. The map comes from `assets/` in the home folder (`paths`), written by the converter (`convert`).
+//!
+//! `thpg_fpv` opens the launcher (`launcher`); `--play` (or `--screenshot`) starts the game, falling back to the
+//! launcher while setup is incomplete. `--convert` and `--install-libfpv` are command-line setup steps.
 
 mod audio;
 mod camera;
@@ -8,10 +11,13 @@ mod drone;
 mod fpv;
 mod gi;
 mod hud;
+mod launcher;
 mod layers;
 mod menu;
+mod paths;
 mod report;
 mod screenshot;
+mod setup;
 mod sky;
 mod tunnel;
 mod video;
@@ -30,21 +36,37 @@ use bevy::{
 };
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).is_some_and(|a| a == "--convert") {
-        std::process::exit(convert::cli(&args[2..]));
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--convert") => std::process::exit(convert::cli(&args[1..])),
+        Some("--install-libfpv") => std::process::exit(setup::cli_install_libfpv(&args[1..])),
+        _ => {}
     }
-    let screenshot = screenshot::from_args();
+    let play = args.iter().any(|a| a == "--play");
+    args.retain(|a| a != "--play");
+    let screenshot = screenshot::from_args(&args);
+    if !setup::ready() {
+        if screenshot.is_some() {
+            eprintln!(
+                "not set up: no current map or libfpv in {}",
+                paths::home().display()
+            );
+            std::process::exit(1);
+        }
+        launcher::run();
+    } else if play || screenshot.is_some() {
+        game(screenshot);
+    } else {
+        launcher::run();
+    }
+}
 
+fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
     let mut app = App::new();
-    app.register_asset_source(
-        "data",
-        bevy::asset::io::AssetSourceBuilder::platform_default(world::DATA_DIR, None),
-    );
     app.add_plugins((
         DefaultPlugins
             .set(AssetPlugin {
-                file_path: world::ASSETS_DIR.into(),
+                file_path: paths::assets().to_string_lossy().into_owned(),
                 ..default()
             })
             // Vulkan: the backend the app is tuned on (and the one Solari needs)
@@ -58,7 +80,7 @@ fn main() {
             })
             .set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "THPG Drone".into(),
+                    title: "THPG FPV".into(),
                     // FPV wants low input lag: no vsync. Two frames in flight let the CPU record the next frame
                     // while the GPU draws this one; with one, they take turns (58 vs 74 FPS here)
                     present_mode: PresentMode::AutoNoVsync,

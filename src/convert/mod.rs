@@ -1,9 +1,9 @@
 //! Converts THPG (PS3) level zones into the glTF assets the app loads.
 //!
-//! `thpg_drone --convert --game "D:\Games\Tony Hawk's Proving Ground"` (first run; the path is remembered in
-//! `.game-path`), then `thpg_drone --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
+//! `thpg_fpv --convert --game "D:\Games\Tony Hawk's Proving Ground"` (first run; the path is remembered in
+//! `game_path.txt`, see `paths`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
 //! Converts every world segment (zone with a LOD shell) and the zones that are part of one, unless `--zones` is
-//! given. Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
+//! given (a full conversion replaces `assets/` when done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
 //! and `textures/`. See AGENTS.md "Conversion".
 
 mod export;
@@ -41,11 +41,6 @@ fn part_of(zone: &str) -> Option<&'static str> {
 /// `x` rounded to `digits` decimals, as Python's `round`.
 pub fn round(x: f64, digits: usize) -> f64 {
     format!("{x:.digits$}").parse().unwrap_or(x)
-}
-
-/// Where the game folder is remembered.
-pub fn game_path_file() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(".game-path")
 }
 
 /// The game's DATA folder (the one holding ZONES and PAK) under any of the usual starting points.
@@ -275,17 +270,17 @@ pub fn convert(
     Ok(())
 }
 
-/// `thpg_drone --convert [--game <folder>] [--zones <zone>...] [--out <folder>] [--pink-unmatched]`.
+/// `thpg_fpv --convert [--game <folder>] [--zones <zone>...] [--out <folder>] [--pink-unmatched]`.
 pub fn cli(args: &[String]) -> i32 {
     let mut game = None;
     let mut zones: Option<Vec<String>> = None;
-    let mut out = PathBuf::from(crate::world::ASSETS_DIR);
+    let mut out = None;
     let mut pink = false;
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--game" => game = it.next().map(PathBuf::from),
-            "--out" => out = it.next().map(PathBuf::from).unwrap_or(out),
+            "--out" => out = it.next().map(PathBuf::from),
             "--pink-unmatched" => pink = true,
             "--zones" => {
                 let mut z = Vec::new();
@@ -301,7 +296,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
     }
     let game = game.or_else(|| {
-        std::fs::read_to_string(game_path_file())
+        std::fs::read_to_string(crate::paths::game_path_file())
             .ok()
             .map(|s| PathBuf::from(s.trim()))
     });
@@ -316,15 +311,25 @@ pub fn cli(args: &[String]) -> i32 {
         );
         return 2;
     };
-    let _ = std::fs::write(game_path_file(), game.to_string_lossy().as_bytes());
+    crate::setup::remember_game(&game);
     println!("Game data: {}", data_dir.display());
-    let opts = Options {
-        game,
-        out,
-        zones,
-        pink_unmatched: pink,
+    let progress = |_: usize, _: usize, line: &str| println!("{line}");
+    let result = match (out, zones) {
+        (None, None) => crate::setup::convert_map(&game, pink, &progress),
+        (out, zones) => {
+            let out = out.unwrap_or_else(crate::paths::assets);
+            // a partial map isn't a set-up one
+            let _ = std::fs::remove_file(out.join("VERSION"));
+            let opts = Options {
+                game,
+                out,
+                zones,
+                pink_unmatched: pink,
+            };
+            convert(&opts, &progress)
+        }
     };
-    match convert(&opts, &|_, _, line| println!("{line}")) {
+    match result {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");

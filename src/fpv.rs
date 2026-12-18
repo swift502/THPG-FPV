@@ -1,7 +1,7 @@
 //! libfpv (<https://github.com/hammerill/libfpv>): real Betaflight firmware flying a simulated quad,
 //! radio and gamepad input, the drone's sound, and the F8 overlay (radio setup, quads, camera, rates).
-//! It is a C library, loaded at startup from `libfpv/libfpv.dll` (`THPG_LIBFPV` overrides the path),
-//! which `scripts/install-libfpv.ps1` downloads with its runtime (`libfpv-server.exe` next to it).
+//! It is a C library, loaded at startup from `libfpv/libfpv.dll` in `paths::home` (`THPG_LIBFPV` overrides the path),
+//! which the launcher (`setup`) downloads with its runtime (`libfpv-server.exe` next to it).
 //!
 //! This module holds the bindings ([`api`]), initialises the library, forwards keyboard and mouse,
 //! and draws the overlay: libfpv hands over Dear ImGui draw lists, which become one 2D mesh (clipped
@@ -528,9 +528,10 @@ unsafe extern "C" fn log(_user: *mut c_void, level: i32, message: *const c_char)
 }
 
 fn load() -> Result<&'static Api, String> {
-    let path = std::env::var("THPG_LIBFPV")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/libfpv/libfpv.dll").into());
-    let path = std::path::absolute(&path).unwrap_or(path.into());
+    let path = std::env::var_os("THPG_LIBFPV")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::paths::libfpv().join("libfpv.dll"));
+    let path = std::path::absolute(&path).unwrap_or(path);
     // the DLL finds its runtime (libfpv-server.exe) next to itself
     #[cfg(windows)]
     let lib = unsafe {
@@ -541,7 +542,7 @@ fn load() -> Result<&'static Api, String> {
     let lib = unsafe { libloading::Library::new(&path) };
     let lib = lib.map_err(|e| {
         format!(
-            "loading {}: {e}. Run scripts\\install-libfpv.ps1",
+            "loading {}: {e}. Install it in the launcher",
             path.display()
         )
     })?;
@@ -587,7 +588,7 @@ fn init() -> Fpv {
         config.log = Some(log);
         config.flags |= INIT_VIDEO_FEED;
         config.host_name = c"thpg-fpv".as_ptr();
-        config.host_title = c"libfpv for THPG Drone".as_ptr();
+        config.host_title = c"libfpv for THPG FPV".as_ptr();
         config.host_build = leak(env!("CARGO_PKG_VERSION"));
         (api.global_init)(&config)
     };

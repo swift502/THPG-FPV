@@ -1,5 +1,5 @@
 [package]
-name = "thpg_drone"
+name = "thpg_fpv"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -15,8 +15,11 @@ memchr = "2"
 parry3d = "0.31"
 png = "0.18"
 rayon = "1"
+rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [profile.dev]
 opt-level = 1
