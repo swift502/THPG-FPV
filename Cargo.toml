@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["free_camera", "audio"] }
+bevy = { version = "0.20.1", features = ["free_camera", "audio", "ktx2", "zstd_rust"] }
 bevy_framepace = "0.23.0"
 crc32fast = "1"
 half = "2"
@@ -13,7 +13,7 @@ indexmap = "2"
 libloading = "0.8"
 memchr = "2"
 parry3d = "0.31"
-png = "0.18"
+ruzstd = "0.9"
 rayon = "1"
 raw-window-handle = "0.6"
 rfd = "0.18.0"

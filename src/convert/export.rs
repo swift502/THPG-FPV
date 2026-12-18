@@ -392,31 +392,33 @@ impl<'a> SceneExport<'a> {
         })
     }
 
-    /// glTF texture index of a texture written as a PNG.
-    fn png<'c>(
+    /// glTF texture index of a texture written as a KTX2 file.
+    fn image<'c>(
         &mut self,
         t: &Texture,
         suffix: &str,
+        kind: tx::Kind,
         rgba: impl FnOnce() -> Cow<'c, [u8]>,
         clamp: u8,
     ) -> usize {
-        let uri = self.png_file(t, suffix, rgba);
+        let uri = self.image_file(t, suffix, kind, rgba);
         self.g.texture(&uri, clamp)
     }
 
-    /// A texture written as a PNG, without a glTF texture: the uri. The layered materials' textures are files of
+    /// A texture written as a KTX2 file with mipmaps, without a glTF texture: the uri. The layered materials' textures are files of
     /// their own, never glTF textures: Bevy's glTF loader loads every glTF texture (sRGB unless a material uses it
     /// as a normal map, with the glTF's sampler), and a path loaded twice keeps the first load's settings.
-    fn png_file<'c>(
+    fn image_file<'c>(
         &self,
         t: &Texture,
         suffix: &str,
+        kind: tx::Kind,
         rgba: impl FnOnce() -> Cow<'c, [u8]>,
     ) -> String {
-        let name = format!("{:08x}{suffix}.png", t.key);
+        let name = format!("{:08x}{suffix}.ktx2", t.key);
         let path = self.tex_dir.join(&name);
         if !path.exists() {
-            std::fs::write(&path, tx::png(&rgba(), t.w, t.h)).expect("writing a texture");
+            std::fs::write(&path, tx::ktx2(&rgba(), t.w, t.h, kind)).expect("writing a texture");
         }
         format!("textures/{name}")
     }
@@ -501,9 +503,10 @@ impl<'a> SceneExport<'a> {
             let n = n.unwrap();
             mat["name"] = json!(format!("water_{key:08x}"));
             mat["alphaMode"] = json!("BLEND");
-            let index = self.png(
+            let index = self.image(
                 normal,
                 "_n",
+                tx::Kind::Normal,
                 || Cow::Owned(tx::normal_map(normal)),
                 m.address[n],
             );
@@ -569,29 +572,38 @@ impl<'a> SceneExport<'a> {
             }
             let index = if paint {
                 let suffix = format!("_p{key:08x}");
-                self.png(
+                self.image(
                     base,
                     &suffix,
+                    tx::Kind::Colour,
                     || Cow::Owned(tx::painted(base, tint)),
                     m.address[b],
                 )
             } else if let Some(mask) = &mask {
                 let suffix = format!("_m{:08x}", mask.key);
-                self.png(
+                self.image(
                     base,
                     &suffix,
+                    tx::Kind::Colour,
                     || Cow::Owned(tx::masked(base, mask.cutout_mask().unwrap())),
                     m.address[b],
                 )
             } else {
-                self.png(base, "", || Cow::Owned(base.rgba().to_vec()), m.address[b])
+                self.image(
+                    base,
+                    "",
+                    tx::Kind::Colour,
+                    || Cow::Owned(base.rgba().to_vec()),
+                    m.address[b],
+                )
             };
             mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": index});
         }
         if let (Some(normal), Some(n)) = (&normal, n) {
-            let index = self.png(
+            let index = self.image(
                 normal,
                 "_n",
+                tx::Kind::Normal,
                 || Cow::Owned(tx::normal_map(normal)),
                 m.address[n],
             );
@@ -609,9 +621,10 @@ impl<'a> SceneExport<'a> {
         {
             // the game's baked lighting; world maps read the last UV sets, in slot order
             count = Some(world_slots.len());
-            let index = self.png(
+            let index = self.image(
                 &lightmap,
                 "",
+                tx::Kind::Colour,
                 || Cow::Owned(lightmap.rgba().to_vec()),
                 m.address[w0],
             );
@@ -689,7 +702,7 @@ impl<'a> SceneExport<'a> {
             if t.usage == 1 || s.world.contains(&t.key) {
                 return None;
             }
-            Some(s.png_file(&t, "_l", || Cow::Borrowed(t.rgba())))
+            Some(s.image_file(&t, "_l", tx::Kind::Linear, || Cow::Borrowed(t.rgba())))
         };
         let mask = |s: &Self, a: &Alpha| -> Option<Value> {
             let mk = a.mask.as_ref()?;
@@ -791,7 +804,9 @@ impl<'a> SceneExport<'a> {
                 }
                 _ => (base_uv, base_scale),
             };
-            let uri = self.png_file(&normal, "_ln", || Cow::Owned(tx::normal_map(&normal)));
+            let uri = self.image_file(&normal, "_ln", tx::Kind::Normal, || {
+                Cow::Owned(tx::normal_map(&normal))
+            });
             out["normal"] = json!({"tex": uri, "uv": nuv, "scale": nscale});
         }
         // a colour layer on UV coordinates as coarse as a world map's (repeating less than every WORLD_UV_METRES) is

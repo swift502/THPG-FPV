@@ -54,18 +54,18 @@ struct LayerIndices {
 @group(constants::MATERIAL_BIND_GROUP) @binding(66) var alpha_mask_sampler: sampler;
 }
 
-// texture k: 0 base, 7 alpha mask
-fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
+// texture k: 0 base, 7 alpha mask; gradients as in the main pass, so both pick the same mip and cut out alike
+fn sample(slot: u32, k: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
 @if(BINDLESS) {
     let t = layer_indices[slot];
     var tex = t.base;
     var smp = t.base_sampler;
     if k == 7u { tex = t.alpha_mask; smp = t.alpha_mask_sampler; }
-    return textureSampleLevel(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv, 0.0);
+    return textureSampleGrad(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv, ddx, ddy);
 }
 @else {
-    if k == 7u { return textureSampleLevel(alpha_mask_texture, alpha_mask_sampler, uv, 0.0); }
-    return textureSampleLevel(base_texture, base_sampler, uv, 0.0);
+    if k == 7u { return textureSampleGrad(alpha_mask_texture, alpha_mask_sampler, uv, ddx, ddy); }
+    return textureSampleGrad(base_texture, base_sampler, uv, ddx, ddy);
 }
 }
 
@@ -84,14 +84,21 @@ fn channel(v: vec4<f32>, c: f32) -> f32 {
     return v.x;
 }
 
-// UV set 0 or 1; false for the sets the prepass lacks
-fn uv_set(in: VertexOutput, index: f32, uv: ptr<function, vec2<f32>>) -> bool {
+// Screen-space derivatives of UV sets 0 and 1.
+struct Grads {
+    dx: array<vec2<f32>, 2>,
+    dy: array<vec2<f32>, 2>,
+}
+
+// UV set 0 or 1 and its gradients; false for the sets the prepass lacks
+fn uv_set(in: VertexOutput, g: Grads, index: f32, uv: ptr<function, vec2<f32>>, ddx: ptr<function, vec2<f32>>,
+    ddy: ptr<function, vec2<f32>>) -> bool {
     let i = u32(index);
 @if(VERTEX_UVS_A) {
-    if i == 0u { *uv = in.uv; return true; }
+    if i == 0u { *uv = in.uv; *ddx = g.dx[0]; *ddy = g.dy[0]; return true; }
 }
 @if(VERTEX_UVS_B) {
-    if i == 1u { *uv = in.uv_b; return true; }
+    if i == 1u { *uv = in.uv_b; *ddx = g.dx[1]; *ddy = g.dy[1]; return true; }
 }
     return false;
 }
@@ -110,20 +117,31 @@ fn cut_out(in: VertexOutput) {
     let flags = pbr_bindings::material.flags;
     let cutoff = pbr_bindings::material.alpha_cutoff;
 }
+    var g = Grads(array<vec2<f32>, 2>(vec2(0.0), vec2(0.0)), array<vec2<f32>, 2>(vec2(0.0), vec2(0.0)));
+@if(VERTEX_UVS_A) {
+    g.dx[0] = dpdx(in.uv);
+    g.dy[0] = dpdy(in.uv);
+}
+@if(VERTEX_UVS_B) {
+    g.dx[1] = dpdx(in.uv_b);
+    g.dy[1] = dpdy(in.uv_b);
+}
     let p = get_params(slot);
     var alpha = p.base_tint.w;
+    var dx = vec2<f32>(0.0);
+    var dy = vec2<f32>(0.0);
     if p.alpha.x > 0.5 {
         var uv = vec2<f32>(0.0);
-        if !uv_set(in, p.base.x, &uv) { discard; }
-        alpha *= sample(slot, 0u, uv * p.base.y).a;
+        if !uv_set(in, g, p.base.x, &uv, &dx, &dy) { discard; }
+        alpha *= sample(slot, 0u, uv * p.base.y, dx * p.base.y, dy * p.base.y).a;
     }
 @if(VERTEX_COLORS) {
     if p.alpha.y > 0.5 { alpha *= in.color.a; }
 }
     if p.alpha.z >= 0.0 {
         var uv = vec2<f32>(0.0);
-        if !uv_set(in, p.alpha.z, &uv) { discard; }
-        alpha *= channel(sample(slot, 7u, uv * p.alpha.w), p.channels.x);
+        if !uv_set(in, g, p.alpha.z, &uv, &dx, &dy) { discard; }
+        alpha *= channel(sample(slot, 7u, uv * p.alpha.w, dx * p.alpha.w, dy * p.alpha.w), p.channels.x);
     }
     let mode = flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     if mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK {

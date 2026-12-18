@@ -36,7 +36,7 @@ use crate::{
     hud::HudSettings,
     sky::SunAngles,
     video::VideoEffect,
-    world::DetailDistance,
+    world::{Anisotropy, DetailDistance},
 };
 
 pub fn plugin(app: &mut App) {
@@ -184,6 +184,7 @@ enum Setting {
     Vsync,
     FpsCap,
     AntiAliasing,
+    Anisotropy,
     ShadowCascades,
     DrawDistance,
     GiRays,
@@ -204,15 +205,17 @@ const WINDOW_MODES: [WindowChoice; 3] = [
 const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
 const ANTI_ALIASING: [AntiAliasing; 3] =
     [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
+const ANISOTROPY: [u16; 5] = [1, 2, 4, 8, 16];
 const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 impl Setting {
-    const ALL: [Setting; 14] = [
+    const ALL: [Setting; 15] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
         Setting::AntiAliasing,
+        Setting::Anisotropy,
         Setting::ShadowCascades,
         Setting::DrawDistance,
         Setting::GiRays,
@@ -232,6 +235,7 @@ impl Setting {
             Setting::Vsync => "vsync",
             Setting::FpsCap => "fps_cap",
             Setting::AntiAliasing => "anti_aliasing",
+            Setting::Anisotropy => "anisotropic_filtering",
             Setting::ShadowCascades => "shadow_quality",
             Setting::DrawDistance => "draw_distance",
             Setting::GiRays => "global_illumination",
@@ -278,6 +282,7 @@ impl Setting {
             Setting::WindowMode => &["Windowed", "Windowed borderless", "Fullscreen"],
             Setting::FpsCap => &["Off", "60", "120", "144", "165", "240"],
             Setting::AntiAliasing => &["Off", "FXAA", "SMAA"],
+            Setting::Anisotropy => &["Off", "2x", "4x", "8x", "16x"],
             Setting::ShadowCascades => &["Low", "Medium", "High"],
             Setting::GiRays => &["Off", "Low", "Medium", "High", "Ultra"],
             Setting::VideoEffect => &["Off", "TRYP Digital", "libfpv"],
@@ -288,7 +293,7 @@ impl Setting {
 
 /// The resources behind the settings, read and written by [`Setting`].
 #[derive(SystemParam)]
-struct Settings<'w> {
+pub(crate) struct Settings<'w> {
     display: ResMut<'w, DisplaySettings>,
     hud: ResMut<'w, HudSettings>,
     ev: ResMut<'w, ExposureCompensation>,
@@ -297,6 +302,7 @@ struct Settings<'w> {
     audio: ResMut<'w, crate::audio::AudioSettings>,
     video: ResMut<'w, VideoEffect>,
     detail: ResMut<'w, DetailDistance>,
+    anisotropy: ResMut<'w, Anisotropy>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -370,6 +376,10 @@ impl Settings<'_> {
                 .iter()
                 .position(|&m| m == self.display.anti_aliasing)
                 .unwrap_or(0),
+            Setting::Anisotropy => ANISOTROPY
+                .iter()
+                .position(|&a| a == self.anisotropy.0)
+                .unwrap_or(0),
             Setting::ShadowCascades => self.display.shadow_cascades.clamp(2, 4) as usize - 2,
             Setting::GiRays if !self.gi.enabled => 0,
             Setting::GiRays => GI_RAYS
@@ -389,6 +399,7 @@ impl Settings<'_> {
             Setting::WindowMode => put!(self.display.window_mode, WINDOW_MODES[i]),
             Setting::FpsCap => put!(self.display.fps_cap, FPS_CAPS[i]),
             Setting::AntiAliasing => put!(self.display.anti_aliasing, ANTI_ALIASING[i]),
+            Setting::Anisotropy => put!(self.anisotropy.0, ANISOTROPY[i]),
             Setting::ShadowCascades => put!(self.display.shadow_cascades, i as u32 + 2),
             Setting::VideoEffect => put!(*self.video, VIDEO_EFFECTS[i]),
             Setting::GiRays => {
@@ -410,6 +421,7 @@ impl Settings<'_> {
             || self.audio.is_changed()
             || self.video.is_changed()
             || self.detail.is_changed()
+            || self.anisotropy.is_changed()
     }
 
     /// The value as written in `config.ini`: a choice by its label, a number, or true / false.
@@ -455,6 +467,7 @@ impl Settings<'_> {
             Setting::WindowMode
             | Setting::FpsCap
             | Setting::AntiAliasing
+            | Setting::Anisotropy
             | Setting::ShadowCascades
             | Setting::GiRays
             | Setting::VideoEffect => s.options()[self.get_choice(s)].into(),
@@ -463,7 +476,7 @@ impl Settings<'_> {
     }
 }
 
-fn load_settings(
+pub(crate) fn load_settings(
     mut settings: Settings,
     screenshot: Option<Res<crate::screenshot::ScreenshotRequest>>,
 ) {
@@ -1230,6 +1243,7 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         dropdown(p, f, Setting::ShadowCascades, "Shadows");
         dropdown(p, f, Setting::GiRays, "Global illumination");
         dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
+        dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");
         slider(p, f, Setting::DrawDistance, "Draw distance");
     });
 }

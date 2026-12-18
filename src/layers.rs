@@ -8,10 +8,7 @@ use std::collections::HashMap;
 
 use bevy::{
     asset::embedded_asset,
-    image::{
-        ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
-        ImageSamplerDescriptor,
-    },
+    image::{ImageLoaderSettings, ImageSampler},
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
         ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
@@ -344,6 +341,7 @@ pub fn layered(
     standards: &Assets<StandardMaterial>,
     layered: &mut Assets<LayeredMaterial>,
     asset_server: &AssetServer,
+    anisotropy: crate::world::Anisotropy,
 ) -> Option<Handle<LayeredMaterial>> {
     let key = (zone_dir.to_string(), name.to_string(), extras.to_string());
     if let Some(done) = cache.0.get(&key) {
@@ -351,7 +349,13 @@ pub fn layered(
     }
     let built = serde_json::from_str::<Extras>(extras).ok().and_then(|e| {
         let base = standards.get(standard)?.clone();
-        Some(layered.add(build(base, e.thpg_layers, zone_dir, asset_server)))
+        Some(layered.add(build(
+            base,
+            e.thpg_layers,
+            zone_dir,
+            asset_server,
+            anisotropy,
+        )))
     });
     cache.0.insert(key, built.clone());
     built
@@ -362,20 +366,14 @@ fn build(
     r: Recipe,
     zone_dir: &str,
     asset_server: &AssetServer,
+    anisotropy: crate::world::Anisotropy,
 ) -> LayeredMaterial {
     let load = |tex: &str| -> Handle<Image> {
         asset_server
             .load_builder()
-            .with_settings(|s: &mut ImageLoaderSettings| {
+            .with_settings(move |s: &mut ImageLoaderSettings| {
                 s.is_srgb = false;
-                s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                    address_mode_u: ImageAddressMode::Repeat,
-                    address_mode_v: ImageAddressMode::Repeat,
-                    mag_filter: ImageFilterMode::Linear,
-                    min_filter: ImageFilterMode::Linear,
-                    mipmap_filter: ImageFilterMode::Linear,
-                    ..default()
-                });
+                s.sampler = ImageSampler::Descriptor(crate::world::sampler(anisotropy));
             })
             .load(format!("{zone_dir}/{tex}"))
     };

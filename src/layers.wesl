@@ -115,9 +115,9 @@ fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
 }
 }
 
-// Inside per-material branches, implicit derivatives are not allowed; the layer textures have no
-// mipmaps, so level 0 is what textureSample would pick anyway.
-fn sample_level(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
+// Inside per-material branches, implicit derivatives are not allowed: the UV gradients come from
+// `Grads`, taken in uniform control flow, so mip selection and anisotropic filtering still work.
+fn sample_grad(slot: u32, k: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
 @if(BINDLESS) {
     let t = layer_indices[slot];
     var tex = t.base;
@@ -133,19 +133,19 @@ fn sample_level(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
         case 8u: { tex = t.normal; smp = t.normal_sampler; }
         default: {}
     }
-    return textureSampleLevel(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv, 0.0);
+    return textureSampleGrad(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv, ddx, ddy);
 }
 @else {
     switch k {
-        case 1u: { return textureSampleLevel(layer0_texture, layer0_sampler, uv, 0.0); }
-        case 2u: { return textureSampleLevel(mask0_texture, mask0_sampler, uv, 0.0); }
-        case 3u: { return textureSampleLevel(layer1_texture, layer1_sampler, uv, 0.0); }
-        case 4u: { return textureSampleLevel(mask1_texture, mask1_sampler, uv, 0.0); }
-        case 5u: { return textureSampleLevel(layer2_texture, layer2_sampler, uv, 0.0); }
-        case 6u: { return textureSampleLevel(mask2_texture, mask2_sampler, uv, 0.0); }
-        case 7u: { return textureSampleLevel(alpha_mask_texture, alpha_mask_sampler, uv, 0.0); }
-        case 8u: { return textureSampleLevel(normal_texture, normal_sampler, uv, 0.0); }
-        default: { return textureSampleLevel(base_texture, base_sampler, uv, 0.0); }
+        case 1u: { return textureSampleGrad(layer0_texture, layer0_sampler, uv, ddx, ddy); }
+        case 2u: { return textureSampleGrad(mask0_texture, mask0_sampler, uv, ddx, ddy); }
+        case 3u: { return textureSampleGrad(layer1_texture, layer1_sampler, uv, ddx, ddy); }
+        case 4u: { return textureSampleGrad(mask1_texture, mask1_sampler, uv, ddx, ddy); }
+        case 5u: { return textureSampleGrad(layer2_texture, layer2_sampler, uv, ddx, ddy); }
+        case 6u: { return textureSampleGrad(mask2_texture, mask2_sampler, uv, ddx, ddy); }
+        case 7u: { return textureSampleGrad(alpha_mask_texture, alpha_mask_sampler, uv, ddx, ddy); }
+        case 8u: { return textureSampleGrad(normal_texture, normal_sampler, uv, ddx, ddy); }
+        default: { return textureSampleGrad(base_texture, base_sampler, uv, ddx, ddy); }
     }
 }
 }
@@ -228,6 +228,31 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     return out;
 }
 
+// Screen-space derivatives of UV sets 0-3.
+struct Grads {
+    dx: array<vec2<f32>, 4>,
+    dy: array<vec2<f32>, 4>,
+}
+
+fn uv_grads(in: VertexOutput) -> Grads {
+    let u0 = uv_set(in, 0.0);
+    let u1 = uv_set(in, 1.0);
+    let u2 = uv_set(in, 2.0);
+    let u3 = uv_set(in, 3.0);
+    return Grads(
+        array<vec2<f32>, 4>(dpdx(u0), dpdx(u1), dpdx(u2), dpdx(u3)),
+        array<vec2<f32>, 4>(dpdy(u0), dpdy(u1), dpdy(u2), dpdy(u3)),
+    );
+}
+
+// A texture on UV set `uv_set`, scaled by `scale`, sampled with that set's gradients.
+fn sample_set(slot: u32, k: u32, g: Grads, uv_set: f32, scale: f32, uv: vec2<f32>) -> vec4<f32> {
+    var dx = g.dx;
+    var dy = g.dy;
+    let i = min(u32(uv_set), 3u);
+    return sample_grad(slot, k, uv, dx[i] * scale, dy[i] * scale);
+}
+
 fn uv_set(in: VertexOutput, index: f32) -> vec2<f32> {
     let i = u32(index);
     var uv = vec2<f32>(0.0);
@@ -304,10 +329,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let dp2 = dpdy(in.world_position.xyz);
     let duv1 = dpdx(normal_uv);
     let duv2 = dpdy(normal_uv);
+    let grads = uv_grads(in);
     var colour = srgb_to_linear(base.rgb) * params.base_tint.rgb;
 
     // Unused layers and masks are skipped. The branches depend only on per-material parameters, so a
-    // whole draw takes the same path; textureSampleLevel with an explicit LOD keeps sampling legal there.
+    // whole draw takes the same path; explicit gradients keep sampling legal there.
     var glaze = 0.0;
     var solid = 0.0;
     for (var i = 0u; i < 3u; i++) {
@@ -317,14 +343,14 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         }
         let f = params.layer_alpha[i];
         let bits = u32(layer.w);
-        let texel = sample_level(slot, 1u + 2u * i,
+        let texel = sample_set(slot, 1u + 2u * i, grads, layer.x, layer.y,
             address(slot, 1u + 2u * i, uv_set(in, layer.x) * layer.y, f32(bits & 3u)));
         var w = params.tint[i].w;
         if f.x > 0.5 { w *= texel.a; }
         if f.y > 0.5 { w *= vertex_alpha(in); }
         if f.z >= 0.0 {
             let mask_uv = address(slot, 2u + 2u * i, uv_set(in, f.z) * f.w, f32(bits >> 2u));
-            w *= channel(sample_level(slot, 2u + 2u * i, mask_uv), params.channels[i + 1u]);
+            w *= channel(sample_set(slot, 2u + 2u * i, grads, f.z, f.w, mask_uv), params.channels[i + 1u]);
         }
         if layer.z > 2.5 {
             solid += w;
@@ -340,7 +366,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     if params.alpha.y > 0.5 { alpha *= vertex_alpha(in); }
     if params.alpha.z >= 0.0 {
         let mask_uv = address(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w, params.base.w);
-        alpha *= channel(sample_level(slot, 7u, mask_uv), params.channels.x);
+        alpha *= channel(sample_set(slot, 7u, grads, params.alpha.z, params.alpha.w, mask_uv), params.channels.x);
     }
     alpha = min(alpha * (1.0 + glaze) + solid, 1.0);
 
@@ -348,7 +374,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     colour *= in.color.rgb;
 
     if params.normal.z > 0.5 {
-        let tn = sample_level(slot, 8u, normal_uv).rgb * 2.0 - 1.0;
+        let tn = sample_grad(slot, 8u, normal_uv, duv1, duv2).rgb * 2.0 - 1.0;
         pbr_input.N = perturb_normal(pbr_input.N, dp1, dp2, duv1, duv2, tn);
     }
 

@@ -803,14 +803,16 @@ fn image_average(image: &Image) -> Option<Vec3> {
         TextureFormat::Rgba8Unorm => false,
         _ => return None,
     };
-    let pixels = data.len() / 4;
+    // level 0 only; the mip levels follow it
+    let size = image.texture_descriptor.size;
+    let pixels = (data.len() / 4).min((size.width * size.height) as usize);
     if pixels == 0 {
         return None;
     }
     let step = (pixels / 4096).max(1);
     let mut sum = Vec3::ZERO;
     let mut n = 0.0;
-    for px in data.chunks_exact(4).step_by(step) {
+    for px in data[..pixels * 4].chunks_exact(4).step_by(step) {
         let c = if srgb {
             Color::srgb_u8(px[0], px[1], px[2]).to_linear()
         } else {

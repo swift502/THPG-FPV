@@ -1,4 +1,4 @@
-//! THPG textures: .tex directories, DXT decoding and PNG writing.
+//! THPG textures: .tex directories, DXT decoding and KTX2 writing (mip chains, zstd).
 
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -245,28 +245,178 @@ fn dxt_decode(data: &[u8], w: usize, h: usize, dxt5: bool) -> Vec<u8> {
     out
 }
 
-/// PNG bytes; RGB when every pixel is opaque.
-pub fn png(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.set_compression(png::Compression::Fast);
-    let data: Vec<u8>;
-    let pixels = if opaque {
-        enc.set_color(png::ColorType::Rgb);
-        data = rgba
-            .chunks_exact(4)
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
-        &data[..]
-    } else {
-        enc.set_color(png::ColorType::Rgba);
-        rgba
+/// How a texture's mip levels are averaged.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// sRGB colour (glTF base colours): averaged in linear.
+    Colour,
+    /// Read raw by the shader (the layered materials' textures, masks): averaged as stored.
+    Linear,
+    /// Tangent-space normal map: averaged as vectors and renormalised.
+    Normal,
+}
+
+/// KTX2 bytes: RGBA8 with a full box-filtered mip chain, each level zstd-compressed. Cut-out alpha keeps its level 0
+/// coverage at 0.5 in every mip, so foliage and fences don't thin out with distance.
+pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
+    let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
+    let decode = |c: usize, v: u8| -> f32 {
+        match kind {
+            Kind::Colour if c < 3 => lut[v as usize],
+            Kind::Normal if c < 3 => v as f32 / 127.5 - 1.0,
+            _ => v as f32 / 255.0,
+        }
     };
-    let mut writer = enc.write_header().expect("png header");
-    writer.write_image_data(pixels).expect("png data");
-    writer.finish().expect("png end");
+    let mut level: Vec<[f32; 4]> = rgba
+        .chunks_exact(4)
+        .map(|p| std::array::from_fn(|c| decode(c, p[c])))
+        .collect();
+    // cut-outs: some alpha, mostly hard edges
+    let alpha_n = rgba.chunks_exact(4).filter(|p| p[3] < 128).count();
+    let partial = rgba
+        .chunks_exact(4)
+        .filter(|p| 24 < p[3] && p[3] < 232)
+        .count();
+    let n0 = w * h;
+    let coverage = (0 < alpha_n && alpha_n < n0 && partial * 4 < n0)
+        .then(|| (n0 - alpha_n) as f32 / n0 as f32);
+
+    let mut levels = vec![rgba.to_vec()];
+    let (mut lw, mut lh) = (w, h);
+    while lw > 1 || lh > 1 {
+        let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+        let mut next = vec![[0.0f32; 4]; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0.0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let sx = (x * 2 + dx).min(lw - 1);
+                    let sy = (y * 2 + dy).min(lh - 1);
+                    let p = level[sy * lw + sx];
+                    for c in 0..4 {
+                        sum[c] += p[c] * 0.25;
+                    }
+                }
+                if kind == Kind::Normal {
+                    let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+                    if len > 1e-6 {
+                        for v in &mut sum[..3] {
+                            *v /= len;
+                        }
+                    } else {
+                        sum[..3].copy_from_slice(&[0.0, 0.0, 1.0]);
+                    }
+                }
+                next[y * nw + x] = sum;
+            }
+        }
+        // alpha scale that keeps the share of texels at 0.5 or above
+        let scale = coverage.map_or(1.0, |cov| {
+            let mut a: Vec<f32> = next.iter().map(|p| p[3]).collect();
+            let k = ((1.0 - cov) * a.len() as f32) as usize;
+            let k = k.min(a.len() - 1);
+            let (_, t, _) = a.select_nth_unstable_by(k, |x, y| x.total_cmp(y));
+            if *t > 1e-3 { 0.5 / *t } else { 1.0 }
+        });
+        let encode = |c: usize, v: f32| -> u8 {
+            let v = match kind {
+                Kind::Colour if c < 3 => linear_to_srgb(v),
+                Kind::Normal if c < 3 => v * 0.5 + 0.5,
+                _ if c == 3 => v * scale,
+                _ => v,
+            };
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        levels.push(
+            next.iter()
+                .flat_map(|p| std::array::from_fn::<u8, 4, _>(|c| encode(c, p[c])))
+                .collect(),
+        );
+        level = next;
+        (lw, lh) = (nw, nh);
+    }
+    write_ktx2(w, h, &levels)
+}
+
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// A KTX2 container for RGBA8 levels (largest first), zstd supercompressed.
+fn write_ktx2(w: usize, h: usize, levels: &[Vec<u8>]) -> Vec<u8> {
+    const R8G8B8A8_UNORM: u32 = 37;
+    const ZSTD: u32 = 2;
+    let n = levels.len();
+    let index_end = 80 + 24 * n;
+    // Basic data format descriptor: RGBA, 8 bits each, linear, straight alpha
+    let mut dfd = Vec::with_capacity(92);
+    dfd.extend(92u32.to_le_bytes());
+    dfd.extend(0u32.to_le_bytes()); // vendor Khronos, type basic
+    dfd.extend((2u32 | 88 << 16).to_le_bytes()); // version 2, block size
+    dfd.extend([1, 1, 1, 0]); // RGBSDA, BT.709, linear, straight alpha
+    dfd.extend([0u8; 4]); // 1x1x1x1 texel block
+    dfd.extend([4u8, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
+    for (i, channel) in [0u32, 1, 2, 15].into_iter().enumerate() {
+        dfd.extend((i as u32 * 8 | 7 << 16 | channel << 24).to_le_bytes());
+        dfd.extend(0u32.to_le_bytes());
+        dfd.extend(0u32.to_le_bytes());
+        dfd.extend(255u32.to_le_bytes());
+    }
+    let data: Vec<Vec<u8>> = levels
+        .iter()
+        .map(|l| {
+            ruzstd::encoding::compress_to_vec(&l[..], ruzstd::encoding::CompressionLevel::Fastest)
+        })
+        .collect();
+    let mut out = Vec::new();
+    out.extend([
+        0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+    ]);
+    for v in [
+        R8G8B8A8_UNORM,
+        1,
+        w as u32,
+        h as u32,
+        0,
+        0,
+        1,
+        n as u32,
+        ZSTD,
+    ] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend((index_end as u32).to_le_bytes());
+    out.extend((dfd.len() as u32).to_le_bytes());
+    out.extend([0u8; 8]); // no key/value data
+    out.extend([0u8; 16]); // no supercompression global data
+    // level data follows the descriptor, smallest level first
+    let mut offsets = vec![0usize; n];
+    let mut at = index_end + dfd.len();
+    for i in (0..n).rev() {
+        offsets[i] = at;
+        at += data[i].len();
+    }
+    for i in 0..n {
+        for v in [offsets[i], data[i].len(), levels[i].len()] {
+            out.extend((v as u64).to_le_bytes());
+        }
+    }
+    out.extend(dfd);
+    for d in data.iter().rev() {
+        out.extend(d);
+    }
     out
 }
 

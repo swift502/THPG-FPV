@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use bevy::{
     camera::visibility::{RenderLayers, VisibilityRange},
-    gltf::{GltfMaterialExtras, GltfMaterialName},
+    gltf::{DefaultGltfImageSampler, GltfMaterialExtras, GltfMaterialName},
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     math::Affine2,
     prelude::*,
@@ -22,12 +23,14 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .init_resource::<Unlit>()
         .init_resource::<DetailDistance>()
-        .add_systems(Startup, spawn_zones)
+        .init_resource::<Anisotropy>()
+        .add_systems(Startup, spawn_zones.after(crate::menu::load_settings))
         .add_systems(
             Update,
             (
                 apply_unlit.run_if(resource_changed::<Unlit>),
                 apply_detail.run_if(resource_changed::<DetailDistance>),
+                apply_anisotropy.run_if(resource_changed::<Anisotropy>),
                 animate_water,
             ),
         );
@@ -105,6 +108,30 @@ impl Default for DetailDistance {
         )
     }
 }
+
+/// Anisotropic filtering of the map's textures, as the sampler's clamp (1: off). The pause menu edits it.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct Anisotropy(pub u16);
+
+impl Default for Anisotropy {
+    fn default() -> Self {
+        Self(16)
+    }
+}
+
+/// Trilinear filtering with this much anisotropy (wgpu wants all filters linear for it), repeating.
+pub fn sampler(anisotropy: Anisotropy) -> ImageSamplerDescriptor {
+    ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: anisotropy.0.max(1),
+        ..default()
+    }
+}
+
 /// Width of the crossfade between full detail and the LOD shell.
 const FADE: f32 = 40.0;
 /// Beyond the camera's far plane.
@@ -170,7 +197,11 @@ fn spawn_zones(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     manifest: Res<WorldManifest>,
+    anisotropy: Res<Anisotropy>,
+    gltf_sampler: Res<DefaultGltfImageSampler>,
 ) {
+    // the glTF loader builds each texture's sampler on this one (address modes from the glTF)
+    gltf_sampler.set(&sampler(*anisotropy));
     for (name, zone) in &manifest.zones {
         let has_lod = zone.lod_glb.is_some() || zone.lod_parent.is_some();
         let scenes =
@@ -222,7 +253,11 @@ fn prepare_zone_meshes(
         ResMut<Assets<BlendStandard>>,
     ),
     asset_server: Res<AssetServer>,
-    (meshes, mut water_materials): (Res<Assets<Mesh>>, ResMut<Assets<WaterMaterial>>),
+    (meshes, mut water_materials, anisotropy): (
+        Res<Assets<Mesh>>,
+        ResMut<Assets<WaterMaterial>>,
+        Res<Anisotropy>,
+    ),
 ) {
     let (blend_cache, blend_layered, blend_standard) =
         (&mut *blend.0, &mut *blend.1, &mut *blend.2);
@@ -251,6 +286,7 @@ fn prepare_zone_meshes(
                     &materials,
                     &mut layered,
                     &asset_server,
+                    *anisotropy,
                 )
             {
                 let alpha = layered.get(&handle).map(|m| m.base.alpha_mode);
@@ -415,6 +451,46 @@ fn apply_unlit(
     for (_, mat) in blend_layered.iter_mut() {
         mat.base.base.unlit = unlit.0;
     }
+}
+
+/// Applies a changed [`Anisotropy`] to textures already loaded (those with mipmaps: the map's) and to those still
+/// to load. Materials are touched so their bind groups pick up the new samplers.
+#[allow(clippy::too_many_arguments)]
+fn apply_anisotropy(
+    anisotropy: Res<Anisotropy>,
+    gltf_sampler: Res<DefaultGltfImageSampler>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut layered: ResMut<Assets<LayeredMaterial>>,
+    mut blend_standard: ResMut<Assets<BlendStandard>>,
+    mut blend_layered: ResMut<Assets<BlendLayered>>,
+    mut water_materials: ResMut<Assets<WaterMaterial>>,
+) {
+    gltf_sampler.set(&sampler(*anisotropy));
+    let clamp = anisotropy.0.max(1);
+    let ids: Vec<_> = images
+        .iter()
+        .filter(|(_, image)| {
+            image.texture_descriptor.mip_level_count > 1
+                && matches!(&image.sampler, ImageSampler::Descriptor(d) if d.anisotropy_clamp != clamp)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    for id in ids {
+        if let Some(mut image) = images.get_mut(id)
+            && let ImageSampler::Descriptor(d) = &mut image.sampler
+        {
+            d.anisotropy_clamp = clamp;
+        }
+    }
+    for _ in materials.iter_mut() {}
+    for _ in layered.iter_mut() {}
+    for _ in blend_standard.iter_mut() {}
+    for _ in blend_layered.iter_mut() {}
+    for _ in water_materials.iter_mut() {}
 }
 
 /// How many world segments show full detail and how many their LOD shell, from `eye`. A segment crossfading
