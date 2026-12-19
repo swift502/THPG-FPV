@@ -334,7 +334,8 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
         "Z_MUSEUM_INT" => &[0xE9E2F7DE],
         "Z_BW_BRIDGE" => &[0xB0ACA0EB],
         "Z_PB_BRIDGE" => &[
-            0x6BCEA4B0, 0x2E449109, 0xB74DC0B3, 0x7D1E133D, 0x0A1923AB, 0x9AA63E3A,
+            0x6BCEA4B0, 0x2E449109, 0xB74DC0B3, 0x7D1E133D, 0x0A1923AB, 0x9AA63E3A, 0x86B973BC,
+            0x30412AF8, // helipad helicopter: body, rotor
         ],
         "Z_MONUMENTS" => &[
             0xB659DEF7, 0x2F508F4D, 0x5857BFDB, 0xC6332A78, 0xB1341AEE, 0x283D4B54, 0xAB9F12F4,

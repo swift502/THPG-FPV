@@ -247,4 +247,4 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 - **Layered cut-outs on UV sets 2-3** cast no shadows: the prepass carries only UV sets 0 and 1 (`layers_prepass.wesl`).
 - **Performance:** tree shadows cost about 1.5 ms, water filling the screen about 1 ms (its 32-step reflection march, off at Low water quality).
 - **Additive light shafts** are skipped. The app draws `glow_*` materials additively; adding their shaders to `GLOW_SHADERS` may work where the texture fades to black.
-- **Scrolling textures:** waterfall sheets and fountain water are animated; the fountain globe and river foam are still static.
+- **Scrolling textures:** waterfall sheets and fountain water are animated, and the Harbor fountain globe turns (`world::SPINNING`); river foam is still static.

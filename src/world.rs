@@ -1,7 +1,7 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
 //! LOD scenes; which of them show is [`crate::zones`]' choice. As each scene loads, its meshes get their final materials:
 //! layered ([`crate::layers`]), still or flowing water ([`crate::water`]), glow, foliage, or the plain glTF one.
-//! Also the unlit view ([`Unlit`]) and texture filtering ([`Anisotropy`]).
+//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
 
 use std::collections::HashMap;
 
@@ -31,6 +31,7 @@ pub fn plugin(app: &mut App) {
             (
                 apply_unlit.run_if(resource_changed::<Unlit>),
                 apply_anisotropy.run_if(resource_changed::<Anisotropy>),
+                spin,
             ),
         );
 }
@@ -143,6 +144,23 @@ const FOLIAGE_TRANSMISSION: f32 = 0.35;
 /// applied in shadow passes (`bevy_pbr` patch).
 const LOD_DEPTH_BIAS: f32 = -40_000.0;
 
+/// Objects that turn about the vertical in the game, as (zone, node name, rad/s; positive is counter-clockwise
+/// from above). Their origin is their centre (placed level objects). Collision and GI stay as converted.
+const SPINNING: &[(&str, &str, f32)] = &[
+    // Harbor fountain globe: one turn in two minutes
+    ("Z_HARBOR", "d2b0d66b", std::f32::consts::TAU / 120.0),
+];
+
+/// Turns its entity about the vertical, rad/s.
+#[derive(Component)]
+struct Spin(f32);
+
+fn spin(time: Res<Time>, mut spinning: Query<(&Spin, &mut Transform)>) {
+    for (spin, mut transform) in &mut spinning {
+        transform.rotate_y(spin.0 * time.delta_secs());
+    }
+}
+
 fn spawn_zones(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -205,15 +223,23 @@ type GltfMesh = (
 /// Runs once per loaded scene. Gives every mesh its final material (see [`MeshSetup::prepare`]).
 fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
-    zones: Query<(&ZoneMesh, &ZoneDir)>,
+    zones: Query<(&ZoneMesh, &ZoneDir, &ZoneName)>,
     children: Query<&Children>,
     nodes: Query<GltfMesh>,
+    names: Query<&Name>,
     mut setup: MeshSetup,
 ) {
-    let Ok((&zone, dir)) = zones.get(ready.entity) else {
+    let Ok((&zone, dir, zone_name)) = zones.get(ready.entity) else {
         return;
     };
     for entity in children.iter_descendants(ready.entity) {
+        if let Ok(name) = names.get(entity)
+            && let Some(&(_, _, speed)) = SPINNING
+                .iter()
+                .find(|(z, n, _)| *z == zone_name.0 && *n == name.as_str())
+        {
+            setup.commands.entity(entity).insert(Spin(speed));
+        }
         let Ok((mesh, MeshMaterial3d(material), name, extras)) = nodes.get(entity) else {
             continue;
         };
