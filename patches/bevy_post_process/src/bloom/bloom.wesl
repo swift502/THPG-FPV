@@ -191,7 +191,9 @@ fn downsample_first(@location(0) output_uv: vec2<f32>) -> @location(0) vec4<f32>
     // downscaling and upscaling which would result in black boxes.
     // The upper bound is to prevent NaNs.
     // with f32::MAX (E+38) Chrome fails with ":value 340282346999999984391321947108527833088.0 cannot be represented as 'f32'"
-    sample = clamp(sample, vec3<f32>(0.0001), vec3<f32>(3.40282347E+37));
+    // THPG patch: no 0.0001 floor. The floor is added to the whole image whatever the threshold, and lifts dark
+    // scenes visibly once auto exposure brightens them.
+    sample = clamp(sample, vec3<f32>(0.0), vec3<f32>(3.40282347E+37));
 
     // THPG patch: thresholded per sample in sample_input_13_tap.
     return vec4<f32>(sample, 1.0);

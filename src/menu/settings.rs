@@ -33,6 +33,7 @@ pub(crate) enum Setting {
     GiRays,
     Exposure,
     Bloom,
+    MinExposure,
     MotionBlur,
     SunAzimuth,
     SunElevation,
@@ -68,7 +69,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 17] = [
+    pub const ALL: [Setting; 18] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
@@ -79,6 +80,7 @@ impl Setting {
         Setting::GiRays,
         Setting::Exposure,
         Setting::Bloom,
+        Setting::MinExposure,
         Setting::MotionBlur,
         Setting::SunAzimuth,
         Setting::SunElevation,
@@ -125,6 +127,11 @@ impl Setting {
                 slider(-8.0, 8.0, 0.5, |v| format!("{v:+.1} EV")),
             ),
             Setting::Bloom => ("bloom", None, Toggle),
+            Setting::MinExposure => (
+                "darkness_exposure",
+                None,
+                slider(-12.0, 4.0, 0.5, |v| format!("{v:+.1} EV")),
+            ),
             Setting::MotionBlur => ("motion_blur", None, PERCENT),
             Setting::SunAzimuth => (
                 "sun_azimuth",
@@ -270,6 +277,7 @@ impl Settings<'_> {
             }),
             Setting::Exposure => Number(self.ev.0),
             Setting::Bloom => Bool(display.bloom),
+            Setting::MinExposure => Number(display.min_exposure),
             Setting::MotionBlur => Number(display.motion_blur),
             Setting::SunAzimuth => Number(self.sun.azimuth.rem_euclid(TAU).to_degrees()),
             Setting::SunElevation => Number(self.sun.elevation.to_degrees()),
@@ -308,6 +316,7 @@ impl Settings<'_> {
             }
             (Setting::Exposure, Number(v)) => put!(self.ev.0, v),
             (Setting::Bloom, Bool(on)) => put!(display.bloom, on),
+            (Setting::MinExposure, Number(v)) => put!(display.min_exposure, v),
             (Setting::MotionBlur, Number(v)) => put!(display.motion_blur, v),
             (Setting::SunAzimuth, Number(v)) => put!(self.sun.azimuth, v.to_radians()),
             (Setting::SunElevation, Number(v)) => put!(self.sun.elevation, v.to_radians()),

@@ -105,6 +105,8 @@ pub struct DisplaySettings {
     pub bloom: bool,
     /// Motion blur strength 0 to 1: the shutter angle, 0 off.
     pub motion_blur: f32,
+    /// Auto exposure's metering floor in log2 luminance: how far dark scenes are brightened (lower: more).
+    pub min_exposure: f32,
 }
 
 impl Default for DisplaySettings {
@@ -124,6 +126,7 @@ impl Default for DisplaySettings {
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
             bloom: true,
             motion_blur: 0.0,
+            min_exposure: -3.5,
         }
     }
 }
@@ -133,6 +136,7 @@ fn apply_display(
     mut window: Single<&mut Window, With<PrimaryWindow>>,
     mut framepace: ResMut<FramepaceSettings>,
     camera: Single<Entity, With<Camera3d>>,
+    mut exposures: Query<&mut AutoExposure>,
     mut commands: Commands,
 ) {
     let present_mode = if settings.vsync {
@@ -152,6 +156,11 @@ fn apply_display(
     };
     if window.mode != mode {
         window.mode = mode;
+    }
+    for mut exposure in &mut exposures {
+        if *exposure.range.start() != settings.min_exposure {
+            exposure.range = settings.min_exposure..=*exposure.range.end();
+        }
     }
     framepace.limiter = match settings.fps_cap {
         0 => Limiter::Off,
@@ -234,13 +243,13 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
             ..default()
         },
         // Metering range in log2 luminance of the (pre-exposed) HDR image. Its
-        // start caps how far dark scenes are brightened: lower lifts interiors
+        // start (DisplaySettings::min_exposure, set by apply_display) caps how far dark scenes are brightened: lower lifts interiors
         // and shadows more, but also turns twilight into day. The filter ignores
         // the darkest 5% and brightest 25% of pixels, so bright windows, sky and
         // sun patches don't hold dark scenes down.
         // Adaptation speed in stops per second; Bevy's defaults (3 up, 1 down) lag badly when flying in and out of shade.
         AutoExposure {
-            range: -4.0..=18.0,
+            range: -3.5..=18.0,
             filter: 0.05..=0.75,
             speed_brighten: 10.0,
             speed_darken: 8.0,
