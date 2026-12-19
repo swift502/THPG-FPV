@@ -11,6 +11,7 @@ import bevy_pbr::{
         mesh_bindings::mesh,
         pbr_bindings,
         pbr_functions,
+        pbr_prepass_functions,
         pbr_types,
     },
 };
@@ -161,6 +162,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     out.frag_depth = in.unclipped_depth;
 @if(NORMAL_PREPASS)
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
+@if(MOTION_VECTOR_PREPASS)
+    out.motion_vector = pbr_prepass_functions::calculate_motion_vector(in.world_position, in.previous_world_position);
     return out;
 }
 @else

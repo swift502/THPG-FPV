@@ -1,5 +1,5 @@
-//! Free-fly camera with auto exposure, tonemapping and bloom, and the display
-//! settings (vsync, frame cap, anti-aliasing). The cursor is hidden and locked
+//! Free-fly camera with auto exposure and tonemapping, and the display
+//! settings (vsync, frame cap, anti-aliasing, bloom, motion blur). The cursor is hidden and locked
 //! while the window is focused and nothing needs it (see [`cursor_free`]); the
 //! free camera then looks around with the mouse.
 
@@ -9,11 +9,18 @@ use bevy::{
         smaa::{Smaa, SmaaPreset},
     },
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
-    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
+    core_pipeline::{
+        prepass::{DepthPrepass, MotionVectorPrepass},
+        tonemapping::Tonemapping,
+    },
     input::{keyboard::NativeKeyCode, mouse::AccumulatedMouseMotion},
     light::AtmosphereEnvironmentMapLight,
     pbr::{AtmosphereSettings, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
-    post_process::{auto_exposure::AutoExposure, bloom::Bloom},
+    post_process::{
+        auto_exposure::AutoExposure,
+        bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
+        motion_blur::MotionBlur,
+    },
     prelude::*,
     render::view::ColorGrading,
     window::{
@@ -94,6 +101,10 @@ pub struct DisplaySettings {
     pub anti_aliasing: AntiAliasing,
     /// Sun shadow cascades, 1 to 4. Each draws the scene once more, the main CPU cost.
     pub shadow_cascades: u32,
+    /// Bloom on the brightest highlights only (the sun, its glints).
+    pub bloom: bool,
+    /// Motion blur strength 0 to 1: the shutter angle, 0 off.
+    pub motion_blur: f32,
 }
 
 impl Default for DisplaySettings {
@@ -111,6 +122,8 @@ impl Default for DisplaySettings {
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
+            bloom: true,
+            motion_blur: 0.0,
         }
     }
 }
@@ -161,7 +174,34 @@ fn apply_display(
     } else {
         camera.remove::<Smaa>();
     }
+    if settings.bloom {
+        camera.insert(BLOOM);
+    } else {
+        camera.remove::<Bloom>();
+    }
+    if settings.motion_blur > 0.0 {
+        camera.insert(MotionBlur {
+            shutter_angle: settings.motion_blur,
+            samples: 4,
+        });
+    } else {
+        camera.remove::<(MotionBlur, MotionVectorPrepass)>();
+    }
 }
+
+/// Bloom past a high threshold, added on top: only the sun and the brightest glints glow.
+/// The threshold is in the HDR image's values (camera exposure, before auto exposure).
+const BLOOM: Bloom = Bloom {
+    intensity: 1.0,
+    low_frequency_boost: 1.0,
+    low_frequency_boost_curvature: 0.95,
+    prefilter: BloomPrefilter {
+        threshold: 60_000.0,
+        threshold_softness: 0.1,
+    },
+    composite_mode: BloomCompositeMode::Additive,
+    ..Bloom::NATURAL
+};
 
 fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
     let spawn = spawn_point(&manifest);
@@ -207,7 +247,6 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
         },
         ColorGrading::default(),
         Tonemapping::AcesFitted,
-        Bloom::NATURAL,
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
         // the bed's depth under water, and its screen-space reflections (water.rs)

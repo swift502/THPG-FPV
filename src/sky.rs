@@ -30,6 +30,11 @@ pub struct SunAngles {
 }
 
 impl SunAngles {
+    pub const DEFAULT: Self = Self {
+        azimuth: 0.6,
+        elevation: 0.6,
+    };
+
     fn from_env() -> Self {
         let v: Vec<f32> = std::env::var("THPG_SUN")
             .ok()
@@ -37,10 +42,7 @@ impl SunAngles {
             .unwrap_or_default();
         match v[..] {
             [azimuth, elevation] => Self { azimuth, elevation },
-            _ => Self {
-                azimuth: 0.6,
-                elevation: 0.6,
-            },
+            _ => Self::DEFAULT,
         }
     }
 }

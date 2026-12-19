@@ -41,3 +41,6 @@ wgpu-core = { path = "patches/wgpu-core" }
 # bevy_pbr 0.20.1 whose irradiance volumes also occlude environment-map reflections
 # (see "THPG patch" in patches/bevy_pbr/src/render/pbr_functions.wesl).
 bevy_pbr = { path = "patches/bevy_pbr" }
+# bevy_post_process 0.20.1 whose bloom thresholds before its firefly reduction, so a high threshold keeps
+# only the sun and its glints (see "THPG patch" in patches/bevy_post_process/src/bloom/bloom.wesl).
+bevy_post_process = { path = "patches/bevy_post_process" }

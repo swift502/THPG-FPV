@@ -74,7 +74,7 @@ src/                  Bevy app
   layers.rs/.wesl     the game's layered materials (extension of StandardMaterial, bindless); layers_prepass.wesl: their cut-out in prepass / shadows
   water.rs/.wesl      still water: waves, Fresnel, refracted bed fading with depth, screen-space reflections
   sky.rs              atmosphere, sun, cascaded shadows
-  camera.rs           free camera, auto exposure, tonemapping, bloom, display settings (v-sync, frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
+  camera.rs           free camera, auto exposure, tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (v-sync, frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
   gi.rs               baked GI: CPU ray-traced irradiance volume, progress in GiProgress
   fpv.rs              libfpv bindings (loaded with libloading), init, keyboard / mouse forwarding, its overlay and OSD drawn as 2D meshes
   drone.rs            drone mode: world collision for libfpv, launch, respawn, camera from libfpv's frame
@@ -142,9 +142,10 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ### Patched crates
 
-`Cargo.toml` `[patch.crates-io]` vendors two crates; changes are marked "THPG patch". Drop them when Bevy moves on.
+`Cargo.toml` `[patch.crates-io]` vendors three crates; changes are marked "THPG patch". Drop them when Bevy moves on.
 - `patches/wgpu-core` (30.0.2): dedupes bind group merge / init per pass in `src/command/pass.rs`. Worth ~20% FPS; without it the render thread is the bottleneck.
 - `patches/bevy_pbr` (0.20.1): irradiance volumes also occlude environment-map reflections (`src/render/pbr_functions.wesl`); `StandardMaterial` draws both faces in directional shadow passes (`src/pbr_material.rs`).
+- `patches/bevy_post_process` (0.20.1): bloom applies its threshold per sample before the first downsample's firefly (Karis) average (`src/bloom/bloom.wesl`); otherwise the average caps the sun near the sky's brightness and no threshold separates them.
 
 ## Reports
 

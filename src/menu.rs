@@ -189,6 +189,8 @@ enum Setting {
     DrawDistance,
     GiRays,
     Exposure,
+    Bloom,
+    MotionBlur,
     SunAzimuth,
     SunElevation,
     ShowFps,
@@ -210,7 +212,7 @@ const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 impl Setting {
-    const ALL: [Setting; 15] = [
+    const ALL: [Setting; 17] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
@@ -220,6 +222,8 @@ impl Setting {
         Setting::DrawDistance,
         Setting::GiRays,
         Setting::Exposure,
+        Setting::Bloom,
+        Setting::MotionBlur,
         Setting::SunAzimuth,
         Setting::SunElevation,
         Setting::ShowFps,
@@ -240,6 +244,8 @@ impl Setting {
             Setting::DrawDistance => "draw_distance",
             Setting::GiRays => "global_illumination",
             Setting::Exposure => "exposure",
+            Setting::Bloom => "bloom",
+            Setting::MotionBlur => "motion_blur",
             Setting::SunAzimuth => "sun_azimuth",
             Setting::SunElevation => "sun_elevation",
             Setting::ShowFps => "show_fps",
@@ -263,7 +269,10 @@ impl Setting {
     }
 
     fn is_bool(self) -> bool {
-        matches!(self, Setting::Vsync | Setting::ShowFps | Setting::ShowBake)
+        matches!(
+            self,
+            Setting::Vsync | Setting::Bloom | Setting::ShowFps | Setting::ShowBake
+        )
     }
 
     /// Slider minimum, maximum and step.
@@ -323,6 +332,7 @@ impl Settings<'_> {
     fn get_bool(&self, s: Setting) -> bool {
         match s {
             Setting::Vsync => self.display.vsync,
+            Setting::Bloom => self.display.bloom,
             Setting::ShowFps => self.hud.fps,
             Setting::ShowBake => self.hud.bake,
             _ => false,
@@ -332,6 +342,7 @@ impl Settings<'_> {
     fn set_bool(&mut self, s: Setting, v: bool) {
         match s {
             Setting::Vsync => put!(self.display.vsync, v),
+            Setting::Bloom => put!(self.display.bloom, v),
             Setting::ShowFps => put!(self.hud.fps, v),
             Setting::ShowBake => put!(self.hud.bake, v),
             _ => {}
@@ -345,6 +356,7 @@ impl Settings<'_> {
             Setting::SunAzimuth => self.sun.azimuth.rem_euclid(TAU).to_degrees(),
             Setting::SunElevation => self.sun.elevation.to_degrees(),
             Setting::Volume => self.audio.volume,
+            Setting::MotionBlur => self.display.motion_blur,
             _ => 0.0,
         }
     }
@@ -358,6 +370,7 @@ impl Settings<'_> {
             Setting::SunAzimuth => put!(self.sun.azimuth, v.to_radians()),
             Setting::SunElevation => put!(self.sun.elevation, v.to_radians()),
             Setting::Volume => put!(self.audio.volume, v),
+            Setting::MotionBlur => put!(self.display.motion_blur, v),
             _ => {}
         }
     }
@@ -463,7 +476,7 @@ impl Settings<'_> {
             }
             Setting::Exposure => format!("{v:+.1} EV"),
             Setting::DrawDistance => format!("{v:.0} m"),
-            Setting::Volume => format!("{:.0} %", v * 100.0),
+            Setting::Volume | Setting::MotionBlur => format!("{:.0} %", v * 100.0),
             Setting::WindowMode
             | Setting::FpsCap
             | Setting::AntiAliasing
@@ -612,6 +625,8 @@ enum Action {
     Quit,
     /// Closes the menu and opens libfpv's overlay.
     OpenOverlay,
+    /// Puts the sun back at its default angles.
+    ResetSun,
 }
 
 /// Buttons that light up under the pointer.
@@ -1238,6 +1253,8 @@ fn display_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         toggle(p, f, Setting::Vsync, "V-sync");
         heading(p, f, "Image", None);
         slider(p, f, Setting::Exposure, "Exposure");
+        toggle(p, f, Setting::Bloom, "Bloom");
+        slider(p, f, Setting::MotionBlur, "Motion blur");
         dropdown(p, f, Setting::VideoEffect, "Video effect");
         heading(p, f, "Graphics", None);
         dropdown(p, f, Setting::ShadowCascades, "Shadows");
@@ -1257,6 +1274,7 @@ fn general_page(content: &mut ChildSpawnerCommands, f: &UiFonts) {
         heading(p, f, "World", None);
         slider(p, f, Setting::SunAzimuth, "Sun azimuth");
         slider(p, f, Setting::SunElevation, "Sun elevation");
+        button_row(p, f, Action::ResetSun, "Sun position", "Reset");
         heading(p, f, "Debug", None);
         toggle(p, f, Setting::ShowFps, "Show FPS");
         toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
@@ -1384,6 +1402,10 @@ fn on_activate(
                 if let Some(api) = crate::fpv::api() {
                     unsafe { (api.overlay_set_open)(1) };
                 }
+            }
+            Action::ResetSun => {
+                put!(settings.sun.azimuth, SunAngles::DEFAULT.azimuth);
+                put!(settings.sun.elevation, SunAngles::DEFAULT.elevation);
             }
         }
     } else if let Ok(t) = tabs.get(entity) {

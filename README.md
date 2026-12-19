@@ -19,9 +19,6 @@ AI-developed [libfpv](https://github.com/hammerill/libfpv) FPV drone simulator s
 
 ## ToDo
 
-- fix remaining graphics issues
-- fix water appearance
-- fix foliage appearance
+- fix shallow water and running water appearance
 - implement teleport triggers from the original game
-- optimize CPU rendering bottlenecks
-- mip-maps
+- improve performance
