@@ -81,7 +81,7 @@ static SIM: Mutex<()> = Mutex::new(());
 // --- collision
 
 /// Materials the drone flies through (foliage, grass...): `no_collision.json` (default in `data/`, see `paths`),
-/// toggled in report mode (3).
+/// toggled in collision mode (1, `inspect::collision`).
 #[derive(Resource, Default)]
 pub struct NoCollision(pub BTreeSet<String>);
 
@@ -359,7 +359,7 @@ fn ground_below(collision: &Collision, zones: &ZoneCollision, origin: Vec3) -> O
 /// instead.
 fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
     #[cfg(feature = "dev")]
-    if crate::report::starts_active() {
+    if crate::inspect::starts_in_report() {
         return;
     }
     if std::env::var_os("THPG_CAM").is_none() {

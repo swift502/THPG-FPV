@@ -18,12 +18,12 @@ mod fpv;
 mod gi;
 mod hud;
 mod icon;
+#[cfg(feature = "dev")]
+mod inspect;
 mod launcher;
 mod layers;
 mod menu;
 mod paths;
-#[cfg(feature = "dev")]
-mod report;
 mod screenshot;
 mod setup;
 mod sky;
@@ -137,7 +137,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         icon::plugin,
     ));
     #[cfg(feature = "dev")]
-    app.add_plugins(report::plugin);
+    app.add_plugins(inspect::plugin);
     if std::env::var("THPG_PROFILE").is_ok() {
         app.add_plugins((
             bevy::render::diagnostic::RenderDiagnosticsPlugin,

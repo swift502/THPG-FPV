@@ -11,7 +11,7 @@ The release is one exe on GitHub Releases, built from main and published by the 
 - Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\` and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
-- **The `dev` feature** (default) holds the dev tools: report mode and reading / saving the data files on disk. The release workflow builds with `--no-default-features`, so the published exe has neither and uses the built-in `data\` copies. Gate dev-only code with `#[cfg(feature = "dev")]`; other code asks `menu::Typing` whether a report note has the keyboard. After such changes, check both: `cargo check --release` and `cargo check --release --no-default-features` (only our crate rebuilds).
+- **The `dev` feature** (default) holds the dev tools: report, collision and zone mode and reading / saving the data files on disk. The release workflow builds with `--no-default-features`, so the published exe has neither and uses the built-in `data\` copies. Gate dev-only code with `#[cfg(feature = "dev")]`; other code asks `menu::Typing` whether a report note has the keyboard. After such changes, check both: `cargo check --release` and `cargo check --release --no-default-features` (only our crate rebuilds).
 - A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Play).
 
 ## Ground rules
@@ -84,7 +84,7 @@ src/                  Bevy app
   ui.rs               theme colours, fonts, icons and shared widgets (menu, launcher, HUD)
   icon.rs             window icon (title bar, taskbar) from the exe's icon resource
   menu.rs, menu/      Esc pause menu (tabs General, Display, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
-  report.rs           report mode (F in free camera, `THPG_REPORT=1`; `dev` feature only): surface inspection and bug reports
+  inspect.rs, inspect/ surface inspection in free camera (`dev` feature only): crosshair, target, outlines; report.rs: report mode (X, `THPG_REPORT=1`), bug reports; collision.rs: collision mode (C), no-collision materials
   zones.rs            which zone the camera is in (32 m cell grid, data/zone_cells.bin, hand-edited) and how every zone draws from there (data/zone_display.json: off / LOD / full / both; off also stops collision)
   screenshot.rs       --screenshot
   convert/            map converter (--convert, no Bevy): game files -> assets/
@@ -118,28 +118,29 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
-| F | free camera: report mode on / off (the drone turns it off; dev builds) |
+| X | free camera: report mode on / off (the drone turns it off; dev builds) |
+| C | free camera: collision mode on / off (the drone turns it off; dev builds) |
 | Z | free camera: zone mode on / off (the drone turns it off; dev builds) |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them; report mode's F and zone mode's Z only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so does zone mode (Z), see Zone mode.
+These are all; the menu's Shortcuts tab lists them; report mode's X, collision mode's C and zone mode's Z only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (X in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do collision mode (C), see Drone, and zone mode (Z), see Zone mode.
 
 ### Drone
 
 libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). Radio, gamepad and keyboard input, the quad preset, rates, camera FOV and uptilt are libfpv's, set in its F8 overlay; F8 also offers installing its runtime.
 
 - `fpv/ffi.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
-- World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Toggle a material with 3 in report mode; collision reloads on change. Each world segment is its own material (segment index + 1), switched to no-collision while `zones.rs` has it off.
+- World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Collision mode (C in free camera, dev builds) draws them red; 1 toggles the targeted material, and collision reloads on change. Each world segment is its own material (segment index + 1), switched to no-collision while `zones.rs` has it off.
 - `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
 - Our key bindings (Esc, Space, R) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
 - The OSD and video feed are libfpv's (`video.rs`); the menu's Video effect picks Off, TRYP Digital (default) or libfpv; F8's camera effects apply only in libfpv mode, its OSD style in all.
 
 ### Rendering
 
-- **GI** (`gi.rs`): probes in world-space bricks, ray traced on the CPU (rayon) against the world's triangles, fed to one `IrradianceVolume`. The volume is sparse: only 4?-probe bricks with a probe lighting some surface (full detail or LOD shell) are kept, packed into an atlas with a brick index in the same 3D texture (layout at `gi::volume::Volume`). Spacing is 5 m. A quick pass at 20 m, then full-detail bricks nearest the camera first, `bounces + 1` passes. A sun change marks bricks stale; they keep their old light until rebaked. Turning GI off, or report mode, hides the volume and keeps the bake. The HUD shows a progress bar while it runs (menu: Show lighting bake progress).
+- **GI** (`gi.rs`): probes in world-space bricks, ray traced on the CPU (rayon) against the world's triangles, fed to one `IrradianceVolume`. The volume is sparse: only 4?-probe bricks with a probe lighting some surface (full detail or LOD shell) are kept, packed into an atlas with a brick index in the same 3D texture (layout at `gi::volume::Volume`). Spacing is 5 m. A quick pass at 20 m, then full-detail bricks nearest the camera first, `bounces + 1` passes. A sun change marks bricks stale; they keep their old light until rebaked. Turning GI off, or report or collision mode, hides the volume and keeps the bake. The HUD shows a progress bar while it runs (menu: Show lighting bake progress).
 - **Video feed** (`video.rs`, `video.wesl`): post process after tonemapping, ported from libfpv's `fpv_video_gl3.h`. The signal is drawn into a ping-pong texture only on a new field / frame, then presented each frame. An analog OSD is built on the CPU into the signal; otherwise libfpv's OSD draw data goes on the overlay camera (hidden under the pause menu). TRYP Digital (`fs_tryp`, digital goggles after the game TRYP: smear, oversharpening, colour split, grain, round vignette) is a further pass after the lens, with libfpv's OSD rasterised by `fpv_osd_render_rgba` at half window size and baked in. The HUD still draws over the video. In WGSL, index arrays dynamically only as `var<private>`, not `const`.
 - **Layered materials:** see Conversion. Their textures (`*_l.ktx2`, `*_ln.ktx2`) are loaded linear by `layers.rs`. They must never be glTF textures: Bevy's glTF loader loads every glTF texture as sRGB (normal maps aside), and a path loaded twice keeps whichever settings came first.
 
@@ -152,11 +153,11 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ## Reports
 
-The user flags problems in the app: in report mode (dev builds only; F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. C shows / hides the red no-collision highlights.
+The user flags problems in the app: in report mode (dev builds only; X in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. Collision mode (C) shares the crosshair, readout and Tab (`src/inspect.rs`).
 
 ## Zone mode
 
-Z in free camera (dev builds only; the drone turns it off), separate from report mode: a panel with the row of `data/zone_display.json` for the zone the camera is in. Up / Down pick a zone, Left / Right set it off / LOD / full / both (full detail and the LOD shell together; LOD materials carry a depth bias, `LOD_DEPTH_BIAS` in `world.rs`, so full detail wins where they overlap). Enter gives the camera's cell (outlined) to the picked zone, growing the grid if needed (saved to `data/zone_cells.bin`).
+Z in free camera (dev builds only; the drone turns it off), separate from report and collision mode: a panel with the row of `data/zone_display.json` for the zone the camera is in. Up / Down pick a zone, Left / Right set it off / LOD / full / both (full detail and the LOD shell together; LOD materials carry a depth bias, `LOD_DEPTH_BIAS` in `world.rs`, so full detail wins where they overlap). Enter gives the camera's cell (outlined) to the picked zone, growing the grid if needed (saved to `data/zone_cells.bin`).
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 

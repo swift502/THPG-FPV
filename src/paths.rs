@@ -3,7 +3,7 @@
 //! It holds `assets\` (the converted map), `libfpv\`, `config.ini` (`config`) and, in dev builds, `reports\`.
 //!
 //! The data files (`no_collision.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe from `data\`.
-//! Dev builds (the `dev` feature) read and save them on disk, so report mode can edit them: in `THPG_DATA`, else the
+//! Dev builds (the `dev` feature) read and save them on disk, so collision and zone mode can edit them: in `THPG_DATA`, else the
 //! repo's `data\` when the exe is in `<repo>\target\<profile>\`, else the home folder.
 //!
 //! A dev build in the repo also uses `<repo>\thpg_fpv\` as its home, however it's started. `THPG_HOME` overrides it.

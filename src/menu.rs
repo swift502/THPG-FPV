@@ -82,7 +82,7 @@ pub fn controls_active(
 #[derive(SystemParam)]
 pub struct Typing<'w> {
     #[cfg(feature = "dev")]
-    report: Res<'w, crate::report::ReportMode>,
+    note: Res<'w, crate::inspect::Note>,
     #[cfg(not(feature = "dev"))]
     _none: std::marker::PhantomData<&'w ()>,
 }
@@ -91,7 +91,7 @@ impl Typing<'_> {
     pub fn active(&self) -> bool {
         #[cfg(feature = "dev")]
         {
-            self.report.typing()
+            self.note.typing()
         }
         #[cfg(not(feature = "dev"))]
         {
@@ -259,7 +259,8 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     #[cfg(feature = "dev")]
     {
         heading(p, f, "Debug");
-        shortcut(p, f, "Report mode (free camera)", "F");
+        shortcut(p, f, "Report mode (free camera)", "X");
+        shortcut(p, f, "Collision mode (free camera)", "C");
         shortcut(p, f, "Zone mode (free camera)", "Z");
     }
 }

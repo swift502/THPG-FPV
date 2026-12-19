@@ -1,0 +1,408 @@
+//! Surface inspection in free camera (dev builds only, the `dev` feature): a crosshair, and a readout of the surface
+//! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
+//! through transparent and cut-out ones. Two modes use it, each toggled by its key (the other's key switches over;
+//! the drone turns both off):
+//! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
+//! - collision mode (C): which materials the drone flies through, see [`collision`].
+//!
+//! GI is off in both ([`crate::gi::GiSuppressed`]), so reports and `--screenshot` match.
+
+mod collision;
+mod report;
+
+use bevy::{
+    camera::primitives::Aabb,
+    gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
+    gltf::GltfMaterialName,
+    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
+    prelude::*,
+    shape::Aabb3d,
+    text::FontSize,
+};
+
+use crate::{
+    drone::CamMode,
+    world::{ShadowProxy, ZoneMesh, ZoneName},
+};
+
+pub use report::Note;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Inspect>()
+        .init_gizmo_group::<InspectGizmos>()
+        .add_systems(Startup, setup)
+        .add_systems(OnEnter(CamMode::Drone), |mut i: ResMut<Inspect>| {
+            i.set_mode(None)
+        })
+        .add_systems(
+            Update,
+            (
+                toggle
+                    .run_if(crate::menu::controls_active)
+                    .run_if(in_state(CamMode::Free)),
+                show_ui.after(toggle),
+                (pick, probe)
+                    .chain()
+                    .in_set(Probe)
+                    .run_if(crate::menu::controls_active)
+                    .run_if(|i: Res<Inspect>| i.mode.is_some()),
+                highlight.run_if(|i: Res<Inspect>| i.mode.is_some()),
+                suppress_gi,
+            ),
+        )
+        .add_plugins((report::plugin, collision::plugin));
+}
+
+/// `THPG_REPORT=1`: start in report mode (and so in free camera).
+pub fn starts_in_report() -> bool {
+    std::env::var("THPG_REPORT").is_ok_and(|v| v == "1")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Report,
+    Collision,
+}
+
+impl Mode {
+    const ALL: [Mode; 2] = [Mode::Report, Mode::Collision];
+
+    fn key(self) -> KeyCode {
+        match self {
+            Mode::Report => KeyCode::KeyX,
+            Mode::Collision => KeyCode::KeyC,
+        }
+    }
+
+    /// The readout's first line.
+    fn header(self) -> &'static str {
+        match self {
+            Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
+            Mode::Collision => "COLLISION MODE  1 toggle collision  C close",
+        }
+    }
+}
+
+/// Run condition: the mode is on.
+fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
+    move |i: Res<Inspect>| i.mode == Some(mode)
+}
+
+/// The inspection state, shared by both modes.
+#[derive(Resource)]
+struct Inspect {
+    mode: Option<Mode>,
+    target: Option<Target>,
+    /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
+    pick: usize,
+    /// The last action's outcome, shown under the readout.
+    status: String,
+}
+
+impl Default for Inspect {
+    fn default() -> Self {
+        Self {
+            mode: starts_in_report().then_some(Mode::Report),
+            target: None,
+            pick: 0,
+            status: String::new(),
+        }
+    }
+}
+
+impl Inspect {
+    fn set_mode(&mut self, mode: Option<Mode>) {
+        if self.mode != mode {
+            *self = Self {
+                mode,
+                ..Self::default()
+            };
+        }
+    }
+}
+
+/// The surface under the crosshair.
+#[derive(Clone)]
+struct Target {
+    /// The mesh primitive hit, and the glTF node (scene object) it belongs to.
+    entity: Entity,
+    node: Entity,
+    /// Its position among the surfaces along the ray, and their count.
+    index: usize,
+    hits: usize,
+    zone: String,
+    lod: bool,
+    object: String,
+    material: String,
+    point: Vec3,
+    normal: Vec3,
+    uv: Option<Vec2>,
+    triangle: Option<usize>,
+    distance: f32,
+}
+
+/// Where the target and readout are updated; the modes' systems run after it.
+#[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+struct Probe;
+
+/// Outlines of the target, drawn over everything.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct InspectGizmos;
+
+/// Above this many triangles, the targeted mesh is outlined by its bounds instead of its wireframe.
+const WIREFRAME_MAX_TRIANGLES: usize = 20_000;
+
+/// The crosshair and the readout.
+#[derive(Component)]
+struct InspectUi;
+
+#[derive(Component)]
+struct Readout;
+
+fn setup(mut commands: Commands, mut gizmos: ResMut<GizmoConfigStore>) {
+    let (config, _) = gizmos.config_mut::<InspectGizmos>();
+    config.depth_bias = -1.0;
+    config.line.width = 1.5;
+    commands
+        .spawn((
+            InspectUi,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100.0),
+                height: percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|ui| {
+            ui.spawn((
+                Text::new("+"),
+                TextFont {
+                    font_size: FontSize::Px(28.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.2, 0.2)),
+            ));
+        });
+    commands.spawn((
+        InspectUi,
+        Readout,
+        Visibility::Hidden,
+        Text::default(),
+        TextFont {
+            font_size: FontSize::Px(15.0),
+            ..default()
+        },
+        TextColor(Color::srgb(1.0, 1.0, 0.6)),
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(10.0),
+            left: px(10.0),
+            padding: UiRect::all(px(6.0)),
+            ..default()
+        },
+    ));
+}
+
+/// Each mode's key turns it on, or off when it's the current one.
+fn toggle(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
+    if let Some(mode) = Mode::ALL.into_iter().find(|m| keys.just_pressed(m.key())) {
+        let next = (inspect.mode != Some(mode)).then_some(mode);
+        inspect.set_mode(next);
+    }
+}
+
+/// The crosshair and readout show while a mode is on.
+fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>>) {
+    let wanted = if inspect.mode.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in &mut ui {
+        v.set_if_neq(wanted);
+    }
+}
+
+/// Tab: target the next surface along the ray (through transparent and cut-out surfaces), wrapping to the front.
+fn pick(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
+    if keys.just_pressed(KeyCode::Tab) {
+        inspect.pick += 1;
+    }
+}
+
+/// Finds the target and writes the readout.
+fn probe(
+    mut inspect: ResMut<Inspect>,
+    mut ray_cast: MeshRayCast,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
+    parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
+    mut text: Single<&mut Text, With<Readout>>,
+    no_collision: Res<crate::drone::NoCollision>,
+) {
+    let Some(mode) = inspect.mode else { return };
+    let (camera, transform) = *camera;
+    let Some(size) = camera.logical_viewport_size() else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(transform, size / 2.0) else {
+        return;
+    };
+    let filter = |e: Entity| meshes.contains(e);
+    let settings = MeshRayCastSettings::default()
+        .with_filter(&filter)
+        .never_early_exit();
+    let hits = ray_cast.cast_ray(ray, &settings);
+    if !hits.is_empty() && inspect.pick >= hits.len() {
+        inspect.pick = 0;
+    }
+    let (index, count) = (inspect.pick, hits.len());
+    inspect.target = hits.get(index).and_then(|(entity, hit)| {
+        let (zone_mesh, material, child_of) = meshes.get(*entity).ok()?;
+        // primitive -> glTF node (named by the object's node checksum) -> ... -> zone scene root
+        let node = child_of.parent();
+        let object = parents
+            .get(node)
+            .ok()
+            .and_then(|(n, ..)| n)
+            .map_or("?".into(), |n| n.to_string());
+        let mut e = node;
+        let zone = loop {
+            let (_, up, zone) = parents.get(e).ok()?;
+            if let Some(z) = zone {
+                break z.0.clone();
+            }
+            e = up?.parent();
+        };
+        Some(Target {
+            entity: *entity,
+            node,
+            index,
+            hits: count,
+            zone,
+            lod: zone_mesh.lod,
+            object,
+            material: material.map_or("?".into(), |m| m.0.clone()),
+            point: hit.point,
+            normal: hit.normal.normalize_or_zero(),
+            uv: hit.uv,
+            triangle: hit.triangle_index,
+            distance: hit.distance,
+        })
+    });
+    let target = match &inspect.target {
+        Some(t) => format!(
+            "{} {}  object {}  material {}{}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
+            t.zone,
+            if t.lod { "(LOD)" } else { "" },
+            t.object,
+            t.material,
+            if mode == Mode::Collision && no_collision.0.contains(&t.material) {
+                " (no collision)"
+            } else {
+                ""
+            },
+            t.index + 1,
+            t.hits,
+            t.point.x,
+            t.point.y,
+            t.point.z,
+            t.distance
+        ),
+        None => "nothing under the crosshair".into(),
+    };
+    text.0 = format!("{}\n{target}", mode.header());
+    if !inspect.status.is_empty() {
+        text.0 += &format!("\n{}", inspect.status);
+    }
+}
+
+/// GI is off while a mode is on.
+fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::gi::GiSuppressed>) {
+    let on = inspect.mode.is_some();
+    if gi.0 != on {
+        gi.0 = on;
+    }
+}
+
+/// Outlines the target: the object's bounds in cyan, the hit mesh (its material) as a yellow wireframe, the hit
+/// triangle in red.
+fn highlight(
+    inspect: Res<Inspect>,
+    mut gizmos: Gizmos<InspectGizmos>,
+    primitives: Query<(&Mesh3d, &GlobalTransform, &Aabb)>,
+    children: Query<&Children>,
+    meshes: Res<Assets<Mesh>>,
+) {
+    let Some(t) = &inspect.target else { return };
+    let corners = |aabb: &Aabb, tf: &GlobalTransform| -> [Vec3; 8] {
+        let (lo, hi) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
+        std::array::from_fn(|i| {
+            tf.transform_point(Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            ))
+        })
+    };
+    // object bounds: all primitives of the glTF node, in world space
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for e in children.iter_descendants(t.node) {
+        if let Ok((_, tf, aabb)) = primitives.get(e) {
+            for p in corners(aabb, tf) {
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+        }
+    }
+    if lo.x <= hi.x {
+        let centre = (lo + hi) / 2.0;
+        gizmos.aabb_3d(
+            Aabb3d::new(centre, (hi - lo) / 2.0),
+            Transform::IDENTITY,
+            Color::srgb(0.2, 0.9, 1.0),
+        );
+    }
+    let Ok((mesh, tf, aabb)) = primitives.get(t.entity) else {
+        return;
+    };
+    let Some(mesh) = meshes.get(&mesh.0) else {
+        return;
+    };
+    let Some(positions) = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|a| a.as_float3())
+    else {
+        return;
+    };
+    let vertex = |i: usize| tf.transform_point(Vec3::from(positions[i]));
+    let indices: Vec<usize> = match mesh.indices() {
+        Some(idx) => idx.iter().collect(),
+        None => (0..positions.len()).collect(),
+    };
+    let yellow = Color::srgb(1.0, 0.85, 0.1);
+    if indices.len() / 3 <= WIREFRAME_MAX_TRIANGLES {
+        for &tri in indices.as_chunks().0 {
+            let [a, b, c] = tri.map(vertex);
+            gizmos.linestrip([a, b, c, a], yellow);
+        }
+    } else {
+        let (lo, hi) = corners(aabb, tf)
+            .iter()
+            .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| {
+                (l.min(*p), h.max(*p))
+            });
+        gizmos.aabb_3d(
+            Aabb3d::new((lo + hi) / 2.0, (hi - lo) / 2.0),
+            Transform::IDENTITY,
+            yellow,
+        );
+    }
+    if let Some(tri) = t.triangle.and_then(|k| indices.get(3 * k..3 * k + 3)) {
+        let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+        gizmos.linestrip([a, b, c, a], Color::srgb(1.0, 0.15, 0.15));
+    }
+}
