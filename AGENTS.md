@@ -26,10 +26,10 @@ The release is one exe on GitHub Releases, built from main and published by the 
 
 ## Commands
 
-All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo and sets the dev home folder; dot-source it first.
+All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-Cargo` (cargo on PATH, else rustup's default location); dot-source it first.
 
 ```powershell
-. .\scripts\cargo.ps1; cargo fmt; cargo check --release           # validate Rust changes (release: shares the build cache)
+. .\scripts\cargo.ps1; & (Get-Cargo) fmt; & (Get-Cargo) check --release   # validate Rust changes (release: shares the build cache)
 .\scripts\build.ps1                                                # cargo build --release
 .\scripts\install-libfpv.ps1                                       # latest libfpv release into thpg_fpv\libfpv\ (--install-libfpv; -Force reinstalls)
 .\scripts\run.ps1                                                  # build if needed and run the game (--play)
@@ -49,7 +49,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` finds cargo an
 | Variable | Effect |
 | --- | --- |
 | `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target), in free camera |
-| `THPG_EV=1.5` | start exposure compensation (default -1) |
+| `THPG_EV=1.5` | start exposure compensation (default -1.5) |
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
 | `THPG_REPORT=1` | start in report mode (in free camera; dev builds) |
@@ -75,14 +75,15 @@ src/                  Bevy app
   water.rs/.wesl      still water: waves, Fresnel, refracted bed fading with depth, screen-space reflections
   sky.rs              atmosphere, sun, cascaded shadows
   camera.rs           free camera, auto exposure, tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (v-sync, frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
-  gi.rs               baked GI: CPU ray-traced irradiance volume, progress in GiProgress
-  fpv.rs              libfpv bindings (loaded with libloading), init, keyboard / mouse forwarding, its overlay and OSD drawn as 2D meshes
+  gi.rs, gi/          baked GI: CPU ray-traced irradiance volume (geometry, albedo, trace, bake, schedule, volume), progress in GiProgress
+  fpv.rs, fpv/        libfpv loading and init; ffi.rs: bindings (loaded with libloading); input.rs: keyboard / mouse forwarding; draw.rs: its overlay and OSD drawn as 2D meshes
   drone.rs            drone mode: world collision for libfpv, launch, respawn, camera from libfpv's frame
   video.rs/.wesl      libfpv's video feed (lens, analog / digital link effects, OSD in the signal), a port of its fpv_video_gl3.h; the TRYP Digital look
   audio.rs            libfpv's sound as an endless Bevy audio source
-  hud.rs              FPS readout, free camera label
+  hud.rs              FPS readout, free camera label, GI bake progress bar
+  ui.rs               theme colours, fonts, icons and shared widgets (menu, launcher, HUD)
   icon.rs             window icon (title bar, taskbar) from the exe's icon resource
-  menu.rs             Esc pause menu (tabs General, Display, Shortcuts) and the GI progress bar
+  menu.rs, menu/      Esc pause menu (tabs General, Display, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
   report.rs           report mode (F in free camera, `THPG_REPORT=1`; `dev` feature only): surface inspection and bug reports
   tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
   screenshot.rs       --screenshot
@@ -96,8 +97,9 @@ src/                  Bevy app
     gltf.rs           .glb writer
     recipes.rs        the layered material recipes (data/shader_recipes.json, embedded at build time)
     rules.rs          which objects exist: world state, mission sets, breakables, placed props
-    export.rs         zone -> glTF export, material rules
+    export/           zone -> glTF export: mod.rs (objects, nodes, props), material.rs (plain materials), layered.rs (recipe materials), mesh.rs (meshes)
     foliage.rs        foliage normals: each plant's cards get an ellipsoid's normals
+    normals.rs        repairs stored normals that don't match their faces (turned objects, sideways meshes)
 data/                 committed data, embedded in the exe: no_collision.json, tunnel.json (hand-authored), shader_recipes.json (generated)
                       icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
@@ -128,7 +130,7 @@ These are all; the menu's Shortcuts tab lists them. Everything else (exposure, s
 
 libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). Radio, gamepad and keyboard input, the quad preset, rates, camera FOV and uptilt are libfpv's, set in its F8 overlay; F8 also offers installing its runtime.
 
-- `fpv.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
+- `fpv/ffi.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
 - World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Toggle a material with 3 in report mode; collision reloads on change. Tunnel-hidden zones are material 1, switched to no-collision inside the tunnel.
 - `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
 - Our key bindings (Esc, Space, R) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
@@ -136,7 +138,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ### Rendering
 
-- **GI** (`gi.rs`): probes in world-space bricks, ray traced on the CPU (rayon) against the world's triangles, fed to one `IrradianceVolume`. A quick low-detail pass, then full-detail bricks nearest the camera first, `bounces + 1` passes. A sun change marks bricks stale; they keep their old light until rebaked. Turning GI off, or report mode, hides the volume and keeps the bake. The menu shows a progress bar while it runs.
+- **GI** (`gi.rs`): probes in world-space bricks, ray traced on the CPU (rayon) against the world's triangles, fed to one `IrradianceVolume`. A quick low-detail pass, then full-detail bricks nearest the camera first, `bounces + 1` passes. A sun change marks bricks stale; they keep their old light until rebaked. Turning GI off, or report mode, hides the volume and keeps the bake. The HUD shows a progress bar while it runs (menu: Show lighting bake progress).
 - **Video feed** (`video.rs`, `video.wesl`): post process after tonemapping, ported from libfpv's `fpv_video_gl3.h`. The signal is drawn into a ping-pong texture only on a new field / frame, then presented each frame. An analog OSD is built on the CPU into the signal; otherwise libfpv's OSD draw data goes on the overlay camera (hidden under the pause menu). TRYP Digital (`fs_tryp`, digital goggles after the game TRYP: smear, oversharpening, colour split, grain, round vignette) is a further pass after the lens, with libfpv's OSD rasterised by `fpv_osd_render_rgba` at half window size and baked in. The HUD still draws over the video. In WGSL, index arrays dynamically only as `var<private>`, not `const`.
 - **Layered materials:** see Conversion. Their textures (`*_l.ktx2`, `*_ln.ktx2`) are loaded linear by `layers.rs`. They must never be glTF textures: Bevy's glTF loader loads every glTF texture as sRGB (normal maps aside), and a path loaded twice keeps whichever settings came first.
 
@@ -194,15 +196,16 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
   - 3: alpha blend.
   - A non-zero alpha-test reference (top byte of `+0xE8`) becomes glTF MASK.
   - Alpha blends with a low reference (up to `BLEND_TEST_MAX`) stay BLEND but write depth, as in the game: the test drops clear pixels, so a self-overlapping blended mesh (the Slums brick shells over glass) still draws in order. The converter marks them with the glTF extras `depth_write`; the app's blend wrapper (`Unbindless`) turns depth writes on, and the layered shader discards clear pixels.
-- **Turned normals:** some objects (billboards, ad panels, posters, lamp posts, news boxes, a few trees; about 80 map-wide) store every vertex normal turned a quarter about the vertical, so a billboard lies dark in full sun. Per object, the converter scores how well the stored normals agree with the faces, as stored and turned 90° either way, and applies the turn when only it fits (`normal_turn`).
-- **Sideways normals:** some meshes (billboards, ad panels, gates; about 160 map-wide) store vertex normals lying in their faces' plane, which darkens a panel while the wall around it is in the sun. When most of a mesh's triangles have such normals, the converter rebuilds them from the faces; normals pointing straight up (foliage-style) are kept.
+- **Faulty normals** (`normals.rs`, one pass per object after decoding), both lighting a panel as if it faced sideways (a billboard dark in full sun while the wall around it is lit):
+  - **Turned objects:** some objects (billboards, ad panels, posters, lamp posts, news boxes, a few trees; about 80 map-wide) store every vertex normal turned a quarter about the vertical. The converter scores how well the object's stored normals agree with its faces, as stored and turned 90° either way, and applies the turn when only it fits; this keeps their smoothing.
+  - **Sideways meshes:** after that, 31 meshes map-wide (ad panels, gates, signs) still have normals lying in their faces' plane, mostly zero or scrambled data no rotation explains, some quarter-turned meshes in objects whose other meshes are fine. When most of a mesh's triangles have such normals, they're rebuilt from the faces; normals pointing straight up (foliage-style) are kept.
 - **Texture addressing:** `+0xEA` holds one byte per texture slot (up to the slot count, zero after): bit 0 clamps U, bit 1 clamps V, bit 2 is probably W; 0 wraps. Decals (USA on the museum plane) clamp; road paint and crosswalks wrap, sometimes on one axis only. Plain materials get matching glTF samplers; the layered shader clamps half a texel inside the edge, since its samplers repeat. Neither the GCM texture header nor `MATERIALLIBRARY.BIN.PS3`'s per-shader sampler states carry this (the library's states clamp only a few units, unrelated to the decals).
 - **Cut-out masks:** many alpha-test and alpha-blend shaders take alpha from a separate greyscale layer, not from the diffuse.
   - The mask is the last layer before the world-map and env slots. Materials without a world map keep the slot filled, usually with a 32×32 white texture, so the per-shader world-slot count comes from the zone's other materials.
   - This was verified across all zones. Examples: `97aca7e4` LL+W → slot 1, `10ad1a74` LLL+W → slot 2, `e06b5bf4` LNLL+W → slot 3.
   - The mask is baked into the diffuse alpha (nearest sample, same UVs).
   - Except where the shader's recipe reads alpha from the diffuse itself: a diffuse without alpha then makes the plain export opaque (the last layer is a detail map, e.g. `7afef488`, a Boston City ledge).
-  - `OPAQUE_TEXTURES` (`export.rs`) lists diffuses whose alpha isn't transparency (the Air and Space Museum's marble floor, which shares its glass shader `6c12d228` with the windows).
+  - `OPAQUE_TEXTURES` (`export/layered.rs`) lists diffuses whose alpha isn't transparency (the Air and Space Museum's marble floor, which shares its glass shader `6c12d228` with the windows).
 - **Placed props** (benches, lamp posts, trees, bushes, planters): hidden "master" objects modelled around their own origin, placed by `levelgeometry` nodes with a `mastername`, `pos`, `angles` (yaw Y, pitch X, roll Z) and `scale`. Every placement created at start (or by a variable, see Which objects exist) becomes a glTF node sharing the master's mesh (`instances` in the stats). `levelobject` nodes (such as the harbour fountain globe) work the same way: their scene object of the same name is modelled around its own origin, even when flagged created, and is placed by the node. Placements are named by their node's name checksum (what object reports and `removed_by_hand` use).
 - **Car paint** (`PAINT_SHADERS`, shader `c03a5953`): the diffuse's alpha is the paint mask, not transparency. The plain export bakes `lerp(tint, texture, alpha)` into an opaque `<tex>_p<material>.ktx2` and drops the vertex colours (not a multiplier in this shader).
 - **Material constants** (`+0x100` up to the texture keys, f32×4): in most shaders `+0x110` is an RGBA tint and `+0x120` holds per-layer UV scales, the diffuse's first. The converter applies the tint as the base colour factor and scales UV0 by the diffuse scale, but only for shaders whose materials show that pattern (tints all within 0-1, some scales above 1).

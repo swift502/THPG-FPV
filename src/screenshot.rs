@@ -1,8 +1,8 @@
-//! `--screenshot <path>`: once the map has loaded, wait for the image to
-//! settle (pipeline compilation, auto exposure), save it, then exit. GI is off and the UI hidden, as in reports; the cursor is never grabbed. Auto exposure
-//! adapts much faster in this mode so the wait stays short. The layered materials' textures, loaded once the
-//! scenes spawn, are waited for before the delay ends. Assets that fail to load count as loaded, and every phase has a time limit,
-//! so it always exits.
+//! `--screenshot <path>`: once the map has loaded, wait for the image to settle (pipeline compilation, auto
+//! exposure), save it, then exit. GI is off and the UI hidden, as in reports; the cursor is never grabbed. Auto
+//! exposure adapts much faster in this mode so the wait stays short. The layered materials' textures, loaded once
+//! the scenes spawn, are waited for before the delay ends. Assets that fail to load count as loaded, and every
+//! phase has a time limit, so it always exits.
 
 use std::path::PathBuf;
 
@@ -21,11 +21,13 @@ const SAVE_TIMEOUT_SECS: f32 = 1.5;
 /// Hard limit for the whole run, from launch.
 const WATCHDOG_SECS: f32 = 20.0;
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct ScreenshotRequest {
     path: PathBuf,
+    /// Seconds spent waiting for the map.
     loading: f32,
     loaded: bool,
+    /// Seconds since the map loaded.
     elapsed: f32,
     taken: bool,
     taken_at: f32,
@@ -35,17 +37,13 @@ pub struct ScreenshotRequest {
 pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
     match args {
         [] => None,
-        [flag, path] if flag == "--screenshot" => Some({
+        [flag, path] if flag == "--screenshot" => {
             watchdog();
-            ScreenshotRequest {
+            Some(ScreenshotRequest {
                 path: path.into(),
-                loading: 0.0,
-                loaded: false,
-                elapsed: 0.0,
-                taken: false,
-                taken_at: 0.0,
-            }
-        }),
+                ..default()
+            })
+        }
         _ => panic!("usage: thpg_fpv [--play] [--screenshot out.png]"),
     }
 }
@@ -54,66 +52,78 @@ pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
 /// `take_screenshot` only help while the app loop runs; this also covers a
 /// stalled loop (e.g. a window that stops being redrawn).
 fn watchdog() {
-    let limit = WATCHDOG_SECS;
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs_f32(limit));
-        eprintln!("screenshot: no result after {limit} s, giving up");
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs_f32(WATCHDOG_SECS));
+        eprintln!("screenshot: no result after {WATCHDOG_SECS} s, giving up");
         crate::camera::release_cursor();
         std::process::exit(2);
     });
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, no_gi)
-        .add_systems(Update, (fast_exposure, take_screenshot));
+    app.add_systems(Startup, no_gi).add_systems(
+        Update,
+        (fast_exposure, (wait_for_map, take_screenshot).chain()),
+    );
 }
 
+/// Waits for the zones' scenes, logging progress every second, up to `LOAD_TIMEOUT_SECS`.
+fn wait_for_map(
+    mut request: ResMut<ScreenshotRequest>,
+    roots: Query<&WorldAssetRoot>,
+    asset_server: Res<AssetServer>,
+    time: Res<Time>,
+) {
+    if request.loaded {
+        return;
+    }
+    request.loading += time.delta_secs();
+    let done = roots.iter().all(|r| {
+        matches!(
+            asset_server.get_recursive_dependency_load_state(&r.0),
+            Some(RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_))
+        )
+    });
+    if !done && request.loading < LOAD_TIMEOUT_SECS {
+        let second = request.loading as u32;
+        if second > 0 && (request.loading - time.delta_secs()) as u32 != second {
+            let loaded = roots
+                .iter()
+                .filter(|r| asset_server.is_loaded_with_dependencies(&r.0))
+                .count();
+            info!(
+                "screenshot: {loaded} of {} scenes loaded after {second} s",
+                roots.iter().count()
+            );
+        }
+        return;
+    }
+    if !done {
+        for r in &roots {
+            if !asset_server.is_loaded_with_dependencies(&r.0) {
+                warn!(
+                    "screenshot: {:?} still {:?} after {LOAD_TIMEOUT_SECS} s, taking the screenshot anyway",
+                    r.0.path(),
+                    asset_server.get_recursive_dependency_load_state(&r.0)
+                );
+            }
+        }
+    }
+    request.loaded = true;
+}
+
+/// After `DELAY_SECS` and the layered textures, takes the shot, then exits once it is saved.
 fn take_screenshot(
     mut request: ResMut<ScreenshotRequest>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
-    roots: Query<&WorldAssetRoot>,
     asset_server: Res<AssetServer>,
     layered: Res<Assets<crate::layers::LayeredMaterial>>,
     mut ui: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>,
     time: Res<Time>,
 ) {
     if !request.loaded {
-        request.loading += time.delta_secs();
-        let done = roots.iter().all(|r| {
-            matches!(
-                asset_server.get_recursive_dependency_load_state(&r.0),
-                Some(
-                    RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_)
-                )
-            )
-        });
-        if !done && request.loading < LOAD_TIMEOUT_SECS {
-            let second = request.loading as u32;
-            if second > 0 && (request.loading - time.delta_secs()) as u32 != second {
-                let loaded = roots
-                    .iter()
-                    .filter(|r| asset_server.is_loaded_with_dependencies(&r.0))
-                    .count();
-                info!(
-                    "screenshot: {loaded} of {} scenes loaded after {second} s",
-                    roots.iter().count()
-                );
-            }
-            return;
-        }
-        if !done {
-            for r in &roots {
-                if !asset_server.is_loaded_with_dependencies(&r.0) {
-                    warn!(
-                        "screenshot: {:?} still {:?} after {LOAD_TIMEOUT_SECS} s, taking the screenshot anyway",
-                        r.0.path(),
-                        asset_server.get_recursive_dependency_load_state(&r.0)
-                    );
-                }
-            }
-        }
-        request.loaded = true;
+        return;
     }
     request.elapsed += time.delta_secs();
     // the layered materials are made as the scenes spawn; their textures load after that

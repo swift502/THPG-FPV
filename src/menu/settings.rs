@@ -1,0 +1,414 @@
+//! The menu's settings. [`Setting::spec`] describes each one (its `config.ini` key, `THPG_*` override and
+//! control); [`Settings`] reads and writes the resources behind them.
+//!
+//! They are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose `THPG_*`
+//! override is set keeps the override. Screenshot runs neither load nor save them.
+
+use std::f32::consts::TAU;
+
+use bevy::{ecs::system::SystemParam, prelude::*};
+
+use crate::{
+    audio::AudioSettings,
+    camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
+    gi::GiSettings,
+    hud::HudSettings,
+    screenshot::ScreenshotRequest,
+    sky::SunAngles,
+    video::VideoEffect,
+    world::{Anisotropy, DetailDistance},
+};
+
+/// Every value the menu edits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Setting {
+    WindowMode,
+    Vsync,
+    FpsCap,
+    AntiAliasing,
+    Anisotropy,
+    ShadowCascades,
+    DrawDistance,
+    GiRays,
+    Exposure,
+    Bloom,
+    MotionBlur,
+    SunAzimuth,
+    SunElevation,
+    ShowFps,
+    ShowBake,
+    Volume,
+    VideoEffect,
+}
+
+/// What a setting is.
+pub(crate) struct Spec {
+    /// Its key in `config.ini`.
+    pub key: &'static str,
+    /// The environment variable overriding it, which then wins over `config.ini`.
+    pub env: Option<&'static str>,
+    pub kind: Kind,
+}
+
+/// How a setting is edited, stored and shown.
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    /// On or off, stored as true / false.
+    Toggle,
+    /// A number, snapped to `step` within `min..=max`, shown by `show`.
+    Slider {
+        min: f32,
+        max: f32,
+        step: f32,
+        show: fn(f32) -> String,
+    },
+    /// One of these labels, stored by its label.
+    Choice(&'static [&'static str]),
+}
+
+impl Setting {
+    pub const ALL: [Setting; 17] = [
+        Setting::WindowMode,
+        Setting::Vsync,
+        Setting::FpsCap,
+        Setting::AntiAliasing,
+        Setting::Anisotropy,
+        Setting::ShadowCascades,
+        Setting::DrawDistance,
+        Setting::GiRays,
+        Setting::Exposure,
+        Setting::Bloom,
+        Setting::MotionBlur,
+        Setting::SunAzimuth,
+        Setting::SunElevation,
+        Setting::ShowFps,
+        Setting::ShowBake,
+        Setting::Volume,
+        Setting::VideoEffect,
+    ];
+
+    pub fn spec(self) -> Spec {
+        use Kind::{Choice, Toggle};
+        let (key, env, kind) = match self {
+            Setting::WindowMode => (
+                "window_mode",
+                None,
+                Choice(&["Windowed", "Windowed borderless", "Fullscreen"]),
+            ),
+            Setting::Vsync => ("vsync", None, Toggle),
+            Setting::FpsCap => (
+                "fps_cap",
+                Some("THPG_FPS_CAP"),
+                Choice(&["Off", "60", "120", "144", "165", "240"]),
+            ),
+            Setting::AntiAliasing => ("anti_aliasing", None, Choice(&["Off", "FXAA", "SMAA"])),
+            Setting::Anisotropy => (
+                "anisotropic_filtering",
+                None,
+                Choice(&["Off", "2x", "4x", "8x", "16x"]),
+            ),
+            Setting::ShadowCascades => (
+                "shadow_quality",
+                Some("THPG_CASCADES"),
+                Choice(&["Low", "Medium", "High"]),
+            ),
+            Setting::DrawDistance => (
+                "draw_distance",
+                Some("THPG_DETAIL"),
+                slider(0.0, 500.0, 10.0, |v| format!("{v:.0} m")),
+            ),
+            Setting::GiRays => (
+                "global_illumination",
+                Some("THPG_NO_GI"),
+                Choice(&["Off", "Low", "Medium", "High", "Ultra"]),
+            ),
+            Setting::Exposure => (
+                "exposure",
+                Some("THPG_EV"),
+                slider(-8.0, 8.0, 0.5, |v| format!("{v:+.1} EV")),
+            ),
+            Setting::Bloom => ("bloom", None, Toggle),
+            Setting::MotionBlur => ("motion_blur", None, PERCENT),
+            Setting::SunAzimuth => (
+                "sun_azimuth",
+                Some("THPG_SUN"),
+                slider(0.0, 359.0, 1.0, degrees),
+            ),
+            Setting::SunElevation => (
+                "sun_elevation",
+                Some("THPG_SUN"),
+                slider(-11.0, 89.0, 1.0, degrees),
+            ),
+            Setting::ShowFps => ("show_fps", None, Toggle),
+            Setting::ShowBake => ("show_bake", None, Toggle),
+            Setting::Volume => ("volume", None, PERCENT),
+            Setting::VideoEffect => (
+                "video_effect",
+                None,
+                Choice(&["Off", "TRYP Digital", "libfpv"]),
+            ),
+        };
+        Spec { key, env, kind }
+    }
+
+    /// Its choices' labels (none unless it is a [`Kind::Choice`]).
+    pub fn options(self) -> &'static [&'static str] {
+        match self.spec().kind {
+            Kind::Choice(options) => options,
+            _ => &[],
+        }
+    }
+}
+
+const fn slider(min: f32, max: f32, step: f32, show: fn(f32) -> String) -> Kind {
+    Kind::Slider {
+        min,
+        max,
+        step,
+        show,
+    }
+}
+
+/// A fraction from 0 to 1, shown in percent.
+const PERCENT: Kind = slider(0.0, 1.0, 0.01, |v| format!("{:.0} %", v * 100.0));
+
+fn degrees(v: f32) -> String {
+    format!("{v:.0}°")
+}
+
+// The values behind the choices, in the order of their labels.
+const WINDOW_MODES: [WindowChoice; 3] = [
+    WindowChoice::Windowed,
+    WindowChoice::Borderless,
+    WindowChoice::Fullscreen,
+];
+const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
+const ANTI_ALIASING: [AntiAliasing; 3] =
+    [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
+const ANISOTROPY: [u16; 5] = [1, 2, 4, 8, 16];
+const SHADOW_CASCADES: [u32; 3] = [2, 3, 4];
+/// Low to Ultra; Off turns GI off.
+const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
+const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
+
+/// `value`'s place in `values`, the first for a value not listed.
+fn index<T: PartialEq>(values: &[T], value: &T) -> usize {
+    values.iter().position(|v| v == value).unwrap_or(0)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Value {
+    Bool(bool),
+    Number(f32),
+    Choice(usize),
+}
+
+impl Value {
+    pub fn on(self) -> bool {
+        self == Value::Bool(true)
+    }
+
+    pub fn number(self) -> f32 {
+        match self {
+            Value::Number(v) => v,
+            _ => 0.0,
+        }
+    }
+
+    pub fn choice(self) -> usize {
+        match self {
+            Value::Choice(i) => i,
+            _ => 0,
+        }
+    }
+}
+
+/// The resources behind the settings.
+#[derive(SystemParam)]
+pub(crate) struct Settings<'w> {
+    display: ResMut<'w, DisplaySettings>,
+    hud: ResMut<'w, HudSettings>,
+    ev: ResMut<'w, ExposureCompensation>,
+    sun: ResMut<'w, SunAngles>,
+    gi: ResMut<'w, GiSettings>,
+    audio: ResMut<'w, AudioSettings>,
+    video: ResMut<'w, VideoEffect>,
+    detail: ResMut<'w, DetailDistance>,
+    anisotropy: ResMut<'w, Anisotropy>,
+}
+
+/// Writes through only on a change: a write flags the resource as changed, even an equal value.
+macro_rules! put {
+    ($place:expr, $value:expr) => {{
+        let value = $value;
+        if $place != value {
+            $place = value;
+        }
+    }};
+}
+
+impl Settings<'_> {
+    pub fn get(&self, s: Setting) -> Value {
+        use Value::*;
+        let display = &self.display;
+        match s {
+            Setting::WindowMode => Choice(index(&WINDOW_MODES, &display.window_mode)),
+            Setting::Vsync => Bool(display.vsync),
+            Setting::FpsCap => Choice(index(&FPS_CAPS, &display.fps_cap)),
+            Setting::AntiAliasing => Choice(index(&ANTI_ALIASING, &display.anti_aliasing)),
+            Setting::Anisotropy => Choice(index(&ANISOTROPY, &self.anisotropy.0)),
+            Setting::ShadowCascades => Choice(index(
+                &SHADOW_CASCADES,
+                &display.shadow_cascades.clamp(2, 4),
+            )),
+            Setting::DrawDistance => Number(self.detail.0),
+            Setting::GiRays => Choice(match GI_RAYS.iter().position(|&r| r == self.gi.rays) {
+                Some(i) if self.gi.enabled => i + 1,
+                _ => 0,
+            }),
+            Setting::Exposure => Number(self.ev.0),
+            Setting::Bloom => Bool(display.bloom),
+            Setting::MotionBlur => Number(display.motion_blur),
+            Setting::SunAzimuth => Number(self.sun.azimuth.rem_euclid(TAU).to_degrees()),
+            Setting::SunElevation => Number(self.sun.elevation.to_degrees()),
+            Setting::ShowFps => Bool(self.hud.fps),
+            Setting::ShowBake => Bool(self.hud.bake),
+            Setting::Volume => Number(self.audio.volume),
+            Setting::VideoEffect => Choice(index(&VIDEO_EFFECTS, &*self.video)),
+        }
+    }
+
+    /// Sets a value of the setting's kind; a slider's snaps to its step and range.
+    pub fn set(&mut self, s: Setting, value: Value) {
+        use Value::*;
+        let value = match (s.spec().kind, value) {
+            (Kind::Slider { min, max, step, .. }, Number(v)) => {
+                Number(((v / step).round() * step).clamp(min, max))
+            }
+            (_, value) => value,
+        };
+        let display = &mut self.display;
+        match (s, value) {
+            (Setting::WindowMode, Choice(i)) => put!(display.window_mode, WINDOW_MODES[i]),
+            (Setting::Vsync, Bool(on)) => put!(display.vsync, on),
+            (Setting::FpsCap, Choice(i)) => put!(display.fps_cap, FPS_CAPS[i]),
+            (Setting::AntiAliasing, Choice(i)) => put!(display.anti_aliasing, ANTI_ALIASING[i]),
+            (Setting::Anisotropy, Choice(i)) => put!(self.anisotropy.0, ANISOTROPY[i]),
+            (Setting::ShadowCascades, Choice(i)) => {
+                put!(display.shadow_cascades, SHADOW_CASCADES[i])
+            }
+            (Setting::DrawDistance, Number(v)) => put!(self.detail.0, v),
+            (Setting::GiRays, Choice(i)) => {
+                put!(self.gi.enabled, i > 0);
+                if i > 0 {
+                    put!(self.gi.rays, GI_RAYS[i - 1]);
+                }
+            }
+            (Setting::Exposure, Number(v)) => put!(self.ev.0, v),
+            (Setting::Bloom, Bool(on)) => put!(display.bloom, on),
+            (Setting::MotionBlur, Number(v)) => put!(display.motion_blur, v),
+            (Setting::SunAzimuth, Number(v)) => put!(self.sun.azimuth, v.to_radians()),
+            (Setting::SunElevation, Number(v)) => put!(self.sun.elevation, v.to_radians()),
+            (Setting::ShowFps, Bool(on)) => put!(self.hud.fps, on),
+            (Setting::ShowBake, Bool(on)) => put!(self.hud.bake, on),
+            (Setting::Volume, Number(v)) => put!(self.audio.volume, v),
+            (Setting::VideoEffect, Choice(i)) => put!(*self.video, VIDEO_EFFECTS[i]),
+            _ => {}
+        }
+    }
+
+    /// Puts the sun back at its default angles.
+    pub fn reset_sun(&mut self) {
+        put!(self.sun.azimuth, SunAngles::DEFAULT.azimuth);
+        put!(self.sun.elevation, SunAngles::DEFAULT.elevation);
+    }
+
+    /// The value as shown next to its control (nothing for a toggle).
+    pub fn shown(&self, s: Setting) -> String {
+        match (s.spec().kind, self.get(s)) {
+            (Kind::Slider { show, .. }, Value::Number(v)) => show(v),
+            (Kind::Choice(options), Value::Choice(i)) => options[i].into(),
+            _ => String::new(),
+        }
+    }
+
+    /// The value as written in `config.ini`: a choice by its label, a number, or true / false.
+    fn saved(&self, s: Setting) -> String {
+        match self.get(s) {
+            Value::Bool(on) => on.to_string(),
+            Value::Number(v) => v.to_string(),
+            Value::Choice(i) => s.options()[i].into(),
+        }
+    }
+
+    /// Sets a value read from `config.ini`; one that doesn't parse is ignored.
+    fn load(&mut self, s: Setting, text: &str) {
+        let value = match s.spec().kind {
+            Kind::Toggle => text.parse().ok().map(Value::Bool),
+            Kind::Slider { .. } => text.parse().ok().map(Value::Number),
+            Kind::Choice(options) => options
+                .iter()
+                .position(|o| o.eq_ignore_ascii_case(text))
+                .map(Value::Choice),
+        };
+        if let Some(value) = value {
+            self.set(s, value);
+        }
+    }
+
+    fn changed(&self) -> bool {
+        self.display.is_changed()
+            || self.hud.is_changed()
+            || self.ev.is_changed()
+            || self.sun.is_changed()
+            || self.gi.is_changed()
+            || self.audio.is_changed()
+            || self.video.is_changed()
+            || self.detail.is_changed()
+            || self.anisotropy.is_changed()
+    }
+}
+
+pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<ScreenshotRequest>>) {
+    if screenshot.is_some() {
+        return;
+    }
+    let saved = crate::config::section("settings");
+    for s in Setting::ALL {
+        let spec = s.spec();
+        if spec.env.is_some_and(|v| std::env::var_os(v).is_some()) {
+            continue;
+        }
+        if let Some(text) = saved.get(spec.key) {
+            settings.load(s, text);
+        }
+    }
+}
+
+/// Saves the settings half a second after a change (a dragged slider changes them every frame), and on exit.
+pub(super) fn save_settings(
+    settings: Settings,
+    screenshot: Option<Res<ScreenshotRequest>>,
+    time: Res<Time<Real>>,
+    mut exit: MessageReader<AppExit>,
+    mut dirty_since: Local<Option<f32>>,
+) {
+    if screenshot.is_some() {
+        return;
+    }
+    let now = time.elapsed_secs();
+    if settings.changed() && dirty_since.is_none() {
+        *dirty_since = Some(now);
+    }
+    let exiting = exit.read().next().is_some();
+    if dirty_since.is_some_and(|t| exiting || now - t >= 0.5) {
+        *dirty_since = None;
+        let entries: Vec<_> = Setting::ALL
+            .iter()
+            .map(|&s| (s.spec().key, settings.saved(s)))
+            .collect();
+        if let Err(e) = crate::config::set("settings", &entries) {
+            warn!("saving the settings: {e}");
+        }
+    }
+}

@@ -63,9 +63,9 @@ pub fn crown_normals(parts: &mut [Part]) {
     for (pi, p) in parts.iter().enumerate() {
         let n = p.pos.len() / 3;
         let mut parent: Vec<usize> = (0..n).collect();
-        for t in p.tris.chunks_exact(3) {
-            union(&mut parent, t[0] as usize, t[1] as usize);
-            union(&mut parent, t[0] as usize, t[2] as usize);
+        for &[a, b, c] in p.tris.as_chunks::<3>().0 {
+            union(&mut parent, a as usize, b as usize);
+            union(&mut parent, a as usize, c as usize);
         }
         let mut used = vec![false; n];
         for &i in p.tris {

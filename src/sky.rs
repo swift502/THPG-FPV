@@ -14,12 +14,14 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(SunAngles::from_env())
         .add_systems(Startup, setup)
-        .add_systems(Update, apply_sun.run_if(resource_changed::<SunAngles>))
         .add_systems(
             Update,
-            apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>),
-        )
-        .add_systems(Update, freeze_env_map);
+            (
+                apply_sun.run_if(resource_changed::<SunAngles>),
+                apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>),
+                freeze_env_map,
+            ),
+        );
 }
 
 /// The sun's direction, radians. THPG_SUN="azimuth,elevation" sets the start (default 0.6,0.6); reports record it.
@@ -34,6 +36,15 @@ impl SunAngles {
         azimuth: 0.6,
         elevation: 0.6,
     };
+
+    /// Unit vector towards the sun.
+    pub fn to_sun(self) -> Vec3 {
+        Vec3::new(
+            self.elevation.cos() * self.azimuth.cos(),
+            self.elevation.sin(),
+            self.elevation.cos() * self.azimuth.sin(),
+        )
+    }
 
     fn from_env() -> Self {
         let v: Vec<f32> = std::env::var("THPG_SUN")
@@ -67,7 +78,7 @@ fn setup(
         },
         SunDisk::EARTH,
         RenderLayers::from_layers(&[0, crate::world::SHADOW_LAYER]),
-        sun_transform(&angles),
+        sun_transform(*angles),
     ));
 }
 
@@ -88,17 +99,12 @@ fn apply_cascades(
     );
 }
 
-fn sun_transform(a: &SunAngles) -> Transform {
-    let to_sun = Vec3::new(
-        a.elevation.cos() * a.azimuth.cos(),
-        a.elevation.sin(),
-        a.elevation.cos() * a.azimuth.sin(),
-    );
-    Transform::default().looking_to(-to_sun, Vec3::Y)
+fn sun_transform(angles: SunAngles) -> Transform {
+    Transform::default().looking_to(-angles.to_sun(), Vec3::Y)
 }
 
 fn apply_sun(angles: Res<SunAngles>, mut sun: Single<&mut Transform, With<Sun>>) {
-    **sun = sun_transform(&angles);
+    **sun = sun_transform(*angles);
 }
 
 /// Bevy re-filters the atmosphere's environment cubemap every frame, which costs the render thread about a

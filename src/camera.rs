@@ -1,7 +1,7 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
-//! settings (vsync, frame cap, anti-aliasing, bloom, motion blur). The cursor is hidden and locked
-//! while the window is focused and nothing needs it (see [`cursor_free`]); the
-//! free camera then looks around with the mouse.
+//! settings (window mode, vsync, frame cap, anti-aliasing, bloom, motion blur; shadow cascades are applied by
+//! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
+//! [`cursor_free`]); the free camera then looks around with the mouse.
 
 use bevy::{
     anti_alias::{
@@ -158,21 +158,22 @@ fn apply_display(
         fps => Limiter::from_framerate(fps as f64),
     };
     let mut camera = commands.entity(*camera);
-    if settings.anti_aliasing == AntiAliasing::Fxaa {
-        camera.insert(Fxaa {
-            enabled: true,
-            edge_threshold: Sensitivity::High,
-            edge_threshold_min: Sensitivity::High,
-        });
-    } else {
-        camera.remove::<Fxaa>();
-    }
-    if settings.anti_aliasing == AntiAliasing::Smaa {
-        camera.insert(Smaa {
-            preset: SmaaPreset::High,
-        });
-    } else {
-        camera.remove::<Smaa>();
+    match settings.anti_aliasing {
+        AntiAliasing::Off => {
+            camera.remove::<(Fxaa, Smaa)>();
+        }
+        AntiAliasing::Fxaa => {
+            camera.remove::<Smaa>().insert(Fxaa {
+                enabled: true,
+                edge_threshold: Sensitivity::High,
+                edge_threshold_min: Sensitivity::High,
+            });
+        }
+        AntiAliasing::Smaa => {
+            camera.remove::<Fxaa>().insert(Smaa {
+                preset: SmaaPreset::High,
+            });
+        }
     }
     if settings.bloom {
         camera.insert(BLOOM);

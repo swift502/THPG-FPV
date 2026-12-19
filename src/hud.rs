@@ -1,85 +1,44 @@
-//! Frame rate readout and the free camera label.
+//! The HUD: frame rate readout, free camera label and the lighting bake progress bar, each on a translucent black
+//! box. The pause menu's Debug section turns the readout and the bar on.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
-    text::{FontSize, FontSource},
 };
 
-use crate::drone::CamMode;
-
-/// The menus' font.
-#[derive(Resource)]
-struct HudFont(Handle<Font>);
-
-impl FromWorld for HudFont {
-    fn from_world(world: &mut World) -> Self {
-        Self(
-            std::fs::read("C:/Windows/Fonts/segoeui.ttf")
-                .map(|bytes| {
-                    world
-                        .resource_mut::<Assets<Font>>()
-                        .add(Font::from_bytes(bytes))
-                })
-                .unwrap_or_default(),
-        )
-    }
-}
-
-/// The translucent black box behind HUD texts (FPS, free camera, lighting bake).
-pub fn hud_box() -> BackgroundColor {
-    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.8))
-}
-
-fn hud_text(content: impl Into<String>, font: &HudFont, size: f32) -> impl Bundle {
-    (
-        Text::new(content),
-        TextFont {
-            font: FontSource::Handle(font.0.clone()),
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-    )
-}
+use crate::{
+    drone::CamMode,
+    gi::GiProgress,
+    ui::{SLIDER_W, UiFonts, progress_bar, text},
+};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .init_resource::<HudSettings>()
-        .init_resource::<HudFont>()
+        .init_resource::<UiFonts>()
         .add_systems(Startup, setup)
         .add_systems(OnEnter(CamMode::Free), free_label)
         .add_systems(
             Update,
-            (fps, visibility.run_if(resource_changed::<HudSettings>)),
+            (
+                fps,
+                fps_visibility.run_if(resource_changed::<HudSettings>),
+                bake_progress,
+            ),
         );
 }
 
 /// Which overlays show; the pause menu edits them.
-#[derive(Resource, Clone, Copy)]
+#[derive(Resource, Clone, Copy, Default)]
 pub struct HudSettings {
     pub fps: bool,
-    /// The lighting bake progress bar (drawn by the menu module).
+    /// The lighting bake progress bar.
     pub bake: bool,
 }
 
-impl Default for HudSettings {
-    fn default() -> Self {
-        Self {
-            fps: false,
-            bake: false,
-        }
-    }
-}
-
-fn visibility(settings: Res<HudSettings>, mut fps: Single<&mut Visibility, With<FpsBox>>) {
-    let show = |on| {
-        if on {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        }
-    };
-    **fps = show(settings.fps);
+/// The translucent black box behind HUD texts.
+fn hud_box() -> BackgroundColor {
+    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.8))
 }
 
 #[derive(Component)]
@@ -88,7 +47,16 @@ struct FpsBox;
 #[derive(Component)]
 struct FpsText;
 
-fn setup(mut commands: Commands, font: Res<HudFont>) {
+#[derive(Component)]
+struct BakeBar;
+
+#[derive(Component)]
+struct BakeFill;
+
+#[derive(Component)]
+struct BakeText;
+
+fn setup(mut commands: Commands, f: Res<UiFonts>) {
     commands.spawn((
         FpsBox,
         Node {
@@ -100,12 +68,39 @@ fn setup(mut commands: Commands, font: Res<HudFont>) {
             ..default()
         },
         hud_box(),
-        children![(FpsText, hud_text("", &font, 16.0))],
+        children![(FpsText, text("", &f.regular, 16.0, Color::WHITE))],
+    ));
+    // bottom centre while the lighting bakes
+    commands.spawn((
+        BakeBar,
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(24.0),
+            width: percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![(
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8.0),
+                padding: UiRect::axes(px(12.0), px(8.0)),
+                border_radius: BorderRadius::all(px(4.0)),
+                ..default()
+            },
+            hud_box(),
+            children![
+                (BakeText, text("", &f.regular, 13.0, Color::WHITE)),
+                progress_bar(px(SLIDER_W), BakeFill),
+            ],
+        )],
     ));
 }
 
 /// "Free camera mode", top centre while in the free camera.
-fn free_label(mut commands: Commands, font: Res<HudFont>) {
+fn free_label(mut commands: Commands, f: Res<UiFonts>) {
     commands.spawn((
         DespawnOnExit(CamMode::Free),
         Pickable::IGNORE,
@@ -124,9 +119,21 @@ fn free_label(mut commands: Commands, font: Res<HudFont>) {
                 ..default()
             },
             hud_box(),
-            children![hud_text("Free camera mode", &font, 22.0)],
+            children![text("Free camera mode", &f.regular, 22.0, Color::WHITE)],
         )],
     ));
+}
+
+fn shown(on: bool) -> Visibility {
+    if on {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+fn fps_visibility(settings: Res<HudSettings>, mut fps: Single<&mut Visibility, With<FpsBox>>) {
+    **fps = shown(settings.fps);
 }
 
 /// Smoothed FPS and frame time, top right. `THPG_FPS_LOG=<seconds>` also logs it
@@ -159,4 +166,23 @@ fn fps(
             exit.write(AppExit::Success);
         }
     }
+}
+
+fn bake_progress(
+    progress: Res<GiProgress>,
+    settings: Res<HudSettings>,
+    mut bar: Single<&mut Visibility, With<BakeBar>>,
+    mut fill: Single<&mut Node, With<BakeFill>>,
+    mut label: Single<&mut Text, With<BakeText>>,
+) {
+    if !progress.is_changed() && !settings.is_changed() {
+        return;
+    }
+    let Some(p) = progress.0.filter(|_| settings.bake) else {
+        **bar = Visibility::Hidden;
+        return;
+    };
+    **bar = Visibility::Inherited;
+    fill.width = percent(p * 100.0);
+    label.0 = format!("Baking lighting  {:.0}%", p * 100.0);
 }

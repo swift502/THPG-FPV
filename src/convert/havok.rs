@@ -6,7 +6,10 @@
 
 use std::collections::HashMap;
 
-use super::pak::{be16, be32, bef32};
+use super::{
+    cross,
+    pak::{be16, be32, bef32},
+};
 
 /// World-space triangles as a flat list of floats (9 per triangle).
 pub fn world_collision(hk: &[u8]) -> Vec<f32> {
@@ -135,14 +138,6 @@ pub fn world_collision(hk: &[u8]) -> Vec<f32> {
         }
     }
     out.into_iter().map(|x| x as f32).collect()
-}
-
-fn cross(p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
-    [
-        p[1] * q[2] - p[2] * q[1],
-        p[2] * q[0] - p[0] * q[2],
-        p[0] * q[1] - p[1] * q[0],
-    ]
 }
 
 fn cylinder(a: [f64; 3], b: [f64; 3], r: f64, sides: usize) -> Vec<f64> {

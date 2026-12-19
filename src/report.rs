@@ -15,10 +15,11 @@
 //! camera pose, the lighting (exposure compensation, sun direction, unlit view) and whether it was the LOD shell.
 //! Reproduce a report with THPG_CAM, THPG_EV, THPG_SUN (and THPG_UNLIT) set from its fields.
 
-use std::io::Write;
+use std::{io::Write, path::PathBuf};
 
 use bevy::{
     camera::primitives::Aabb,
+    ecs::system::EntityCommands,
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     gltf::GltfMaterialName,
     input::{
@@ -77,8 +78,26 @@ enum Untinted {
     BlendLayered(Handle<BlendLayered>),
 }
 
+impl Untinted {
+    /// Puts the material back in place of the red one.
+    fn restore(&self, e: &mut EntityCommands) {
+        fn swap<M: Material>(e: &mut EntityCommands, material: &Handle<M>) {
+            e.remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(material.clone()));
+        }
+        match self {
+            Self::Standard(h) => {
+                e.insert(MeshMaterial3d(h.clone()));
+            }
+            Self::Layered(h) => swap(e, h),
+            Self::BlendStandard(h) => swap(e, h),
+            Self::BlendLayered(h) => swap(e, h),
+        }
+    }
+}
+
 /// In report mode, materials the drone flies through are drawn solid unlit red (unless hidden with C).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_no_collision(
     mut commands: Commands,
     mode: Res<ReportMode>,
@@ -133,23 +152,7 @@ fn show_no_collision(
             }
             (false, Some(original)) => {
                 e.remove::<Untinted>();
-                match original {
-                    Untinted::Standard(h) => {
-                        e.insert(MeshMaterial3d(h.clone()));
-                    }
-                    Untinted::Layered(h) => {
-                        e.remove::<MeshMaterial3d<StandardMaterial>>()
-                            .insert(MeshMaterial3d(h.clone()));
-                    }
-                    Untinted::BlendStandard(h) => {
-                        e.remove::<MeshMaterial3d<StandardMaterial>>()
-                            .insert(MeshMaterial3d(h.clone()));
-                    }
-                    Untinted::BlendLayered(h) => {
-                        e.remove::<MeshMaterial3d<StandardMaterial>>()
-                            .insert(MeshMaterial3d(h.clone()));
-                    }
-                }
+                original.restore(&mut e);
             }
             _ => {}
         }
@@ -175,11 +178,12 @@ pub struct ReportMode {
     target: Option<Target>,
     /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
     pick: usize,
-    last: String,
+    /// The last action's outcome, shown under the readout.
+    status: String,
     /// The reason and the description being typed for it, about `target` (frozen meanwhile).
     note: Option<(&'static str, String)>,
     /// A report's screenshot to take, and whether one is being taken (UI and outlines hidden).
-    capture: Option<std::path::PathBuf>,
+    capture: Option<PathBuf>,
     capturing: bool,
     /// C: hides the red no-collision highlights.
     hide_no_collision: bool,
@@ -227,7 +231,7 @@ impl Default for ReportMode {
             active: starts_active(),
             target: None,
             pick: 0,
-            last: String::new(),
+            status: String::new(),
             note: None,
             capture: None,
             capturing: false,
@@ -419,20 +423,22 @@ fn probe(
     };
     text.0 = format!(
         "REPORT MODE  1 texture/material  2 object  3 toggle collision  C red highlights\n{target}{}",
-        if mode.last.is_empty() {
+        if mode.status.is_empty() {
             String::new()
         } else {
-            format!("\n{}", mode.last)
+            format!("\n{}", mode.status)
         }
     );
 }
+
+type UiRoot = (With<Node>, Without<ChildOf>);
 
 /// Takes a report's screenshot with every UI root hidden (and no outlines, see [`highlight`]); they come
 /// back once it's captured.
 fn capture(
     mut mode: ResMut<ReportMode>,
     mut commands: Commands,
-    mut roots: Query<(Entity, &mut Visibility), (With<Node>, Without<ChildOf>)>,
+    mut roots: Query<(Entity, &mut Visibility), UiRoot>,
 ) {
     let Some(path) = mode.capture.take() else {
         return;
@@ -525,8 +531,8 @@ fn highlight(
     };
     let yellow = Color::srgb(1.0, 0.85, 0.1);
     if indices.len() / 3 <= WIREFRAME_MAX_TRIANGLES {
-        for tri in indices.chunks_exact(3) {
-            let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+        for &tri in indices.as_chunks().0 {
+            let [a, b, c] = tri.map(vertex);
             gizmos.linestrip([a, b, c, a], yellow);
         }
     } else {
@@ -569,28 +575,30 @@ fn text_entry(
     for e in events {
         match &e.logical_key {
             Key::Enter => {
-                let target = mode.target.clone();
                 mode.note = None;
-                let mut capture = None;
-                mode.last = match target {
-                    Some(t) => write_report(
-                        &t,
-                        reason,
-                        note.trim(),
-                        &mut capture,
-                        camera.translation(),
-                        ev.0,
-                        *sun,
-                        unlit.0,
-                    ),
-                    None => "nothing to report".into(),
+                let note = note.trim();
+                let Some(t) = mode.target.clone() else {
+                    mode.status = "nothing to report".into();
+                    return;
                 };
-                mode.capture = capture;
+                mode.status =
+                    match write_report(&t, reason, note, camera.translation(), ev.0, *sun, unlit.0)
+                    {
+                        Ok(screenshot) => {
+                            mode.capture = Some(screenshot);
+                            if note.is_empty() {
+                                format!("reported {} {}: {reason}", t.zone, t.material)
+                            } else {
+                                format!("reported {} {}: {reason}: {note}", t.zone, t.material)
+                            }
+                        }
+                        Err(e) => format!("report failed: {e}"),
+                    };
                 return;
             }
             Key::Escape => {
                 mode.note = None;
-                mode.last = "report cancelled".into();
+                mode.status = "report cancelled".into();
                 return;
             }
             Key::Backspace => {
@@ -621,7 +629,7 @@ fn report(
         return;
     }
     if keys.just_pressed(KeyCode::Digit3) {
-        mode.last = match mode.target.clone() {
+        mode.status = match mode.target.clone() {
             Some(t) if t.material != "?" => {
                 if no_collision.toggle(&t.material) {
                     format!("material {} collides again", t.material)
@@ -641,24 +649,22 @@ fn report(
         return;
     };
     if mode.target.is_none() {
-        mode.last = "nothing to report".into();
+        mode.status = "nothing to report".into();
         return;
     }
     mode.note = Some((reason, String::new()));
 }
 
-/// Appends the report line and asks for the screenshot; returns the status message.
-#[allow(clippy::too_many_arguments)]
+/// Appends the report line to `reports.jsonl`; returns the path for its screenshot.
 fn write_report(
     t: &Target,
     reason: &str,
     note: &str,
-    capture: &mut Option<std::path::PathBuf>,
     eye: Vec3,
     ev: f32,
     sun: SunAngles,
     unlit: bool,
-) -> String {
+) -> std::io::Result<PathBuf> {
     let dir = crate::paths::reports();
     let _ = std::fs::create_dir_all(&dir);
     let id = std::time::SystemTime::now()
@@ -681,20 +687,10 @@ fn write_report(
         "unlit": unlit,
         "camera": format!("{},{},{},{},{},{}", eye.x, eye.y, eye.z, t.point.x, t.point.y, t.point.z),
     });
-    let written = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("reports.jsonl"))
-        .and_then(|mut f| writeln!(f, "{line}"));
-    match written {
-        Ok(()) => {
-            *capture = Some(dir.join(format!("{id}.png")));
-            if note.is_empty() {
-                format!("reported {} {}: {reason}", t.zone, t.material)
-            } else {
-                format!("reported {} {}: {reason}: {note}", t.zone, t.material)
-            }
-        }
-        Err(e) => format!("report failed: {e}"),
-    }
+        .open(dir.join("reports.jsonl"))?;
+    writeln!(file, "{line}")?;
+    Ok(dir.join(format!("{id}.png")))
 }

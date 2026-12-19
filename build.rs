@@ -60,7 +60,7 @@ fn entry(res: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {
     res.extend_from_slice(&0u32.to_le_bytes()); // version
     res.extend_from_slice(&0u32.to_le_bytes()); // characteristics
     res.extend_from_slice(data);
-    while res.len() % 4 != 0 {
+    while !res.len().is_multiple_of(4) {
         res.push(0);
     }
 }

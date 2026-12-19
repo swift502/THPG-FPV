@@ -31,7 +31,7 @@ struct LayerParams {
     alpha: vec4<f32>,
     // mask channels: alpha mask, layer 0, 1, 2
     channels: vec4<f32>,
-    // per layer: uv set, scale, enabled (2: glaze, alpha ? (2 - weight): opaque frames around glass; 3: weight adds to alpha), clamp bits (colour + 4 * mask)
+    // per layer: uv set, scale, kind (1: colour; 2: glaze, alpha ? (2 - weight): opaque frames around glass; 3: weight adds to alpha), clamp bits (colour + 4 * mask)
     layer: array<vec4<f32>, 3>,
     // per layer: rgb tint, alpha value
     tint: array<vec4<f32>, 3>,

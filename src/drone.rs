@@ -9,20 +9,19 @@
 //! camera, and the camera rides on it with libfpv's FPV camera.
 
 use std::{
-    collections::HashMap,
-    ffi::CStr,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     thread::JoinHandle,
     time::Instant,
 };
 
 use bevy::{
-    camera_controller::free_camera::FreeCameraState, gltf::GltfMaterialName, prelude::*,
-    world_serialization::WorldInstanceReady,
+    camera_controller::free_camera::FreeCameraState, gltf::GltfMaterialName, math::Affine3A,
+    prelude::*, world_serialization::WorldInstanceReady,
 };
 
 use crate::{
-    fpv::{self, Fpv, FpvDrone, Frame, InputStatus},
+    fpv::{self, Api, Fpv, FpvDrone, Frame},
     menu::MenuState,
     tunnel::HIDDEN_ZONES,
     world::{ShadowProxy, ZoneMesh, ZoneName},
@@ -30,16 +29,9 @@ use crate::{
 
 pub fn plugin(app: &mut App) {
     app.init_state::<CamMode>()
-        .init_resource::<DroneStatus>()
         .init_resource::<Collision>()
         .init_resource::<Launch>()
-        .insert_resource(Sim {
-            drone: None,
-            frame: Frame::new(),
-            show_from: None,
-            shown: false,
-            paused: None,
-        })
+        .init_resource::<Sim>()
         .insert_resource(NoCollision::load())
         .add_systems(Startup, start_in_drone)
         .add_observer(zone_loaded)
@@ -59,7 +51,6 @@ pub fn plugin(app: &mut App) {
                     .chain()
                     .run_if(in_state(CamMode::Drone)),
                 pause,
-                input_status,
             )
                 .chain(),
         );
@@ -79,32 +70,22 @@ const TUNNEL_MATERIAL: u8 = 1;
 const RELOAD_DELAY: f64 = 1.0;
 /// How far below the camera the drone finds ground to launch from, metres.
 const LAUNCH_DROP: f32 = 300.0;
+/// After a respawn the drone is reset again every frame for this long, so it starts still.
+const HOLD_SECS: f64 = 0.1;
+/// After a launch the camera waits this long (simulation seconds) before following the drone:
+/// the first frames can still show the old pose.
+const SHOW_DELAY: f64 = 0.05;
 
 /// Held around host-thread libfpv calls that touch the drone or the world, so loading collision
 /// on its worker thread never overlaps them.
 static SIM: Mutex<()> = Mutex::new(());
 
-/// For the HUD.
-#[derive(Resource, Default)]
-pub struct DroneStatus {
-    /// Why there is no drone yet: libfpv missing, or collision still loading.
-    pub waiting: Option<String>,
-    pub armed: bool,
-    pub crashed: bool,
-    pub failsafe: bool,
-    pub speed_kmh: f32,
-    /// Betaflight's arming disable flags, as text.
-    pub arming_disabled: String,
-    /// 0 none, 1 radio, 2 gamepad, 3 keyboard.
-    pub input_source: i32,
-    pub input_device: String,
-    pub input_needs_setup: bool,
-}
+// --- collision
 
 /// Materials the drone flies through (foliage, grass...): `no_collision.json` (default in `data/`, see `paths`),
 /// toggled in report mode (3).
 #[derive(Resource, Default)]
-pub struct NoCollision(pub std::collections::BTreeSet<String>);
+pub struct NoCollision(pub BTreeSet<String>);
 
 impl NoCollision {
     fn load() -> Self {
@@ -120,9 +101,9 @@ impl NoCollision {
     /// Adds or removes `material`, saves the list, and returns whether it now collides.
     #[cfg(feature = "dev")]
     pub fn toggle(&mut self, material: &str) -> bool {
-        let collides = !self.0.insert(material.to_owned());
-        if collides {
-            self.0.remove(material);
+        let collides = self.0.remove(material);
+        if !collides {
+            self.0.insert(material.to_owned());
         }
         let list: Vec<String> = self.0.iter().map(|m| format!("  \"{m}\"")).collect();
         let json = if list.is_empty() {
@@ -166,10 +147,18 @@ pub struct Collision {
     changed: Option<f64>,
     job: Option<JoinHandle<()>>,
     /// libfpv has had the world at least once.
-    pub loaded: bool,
+    loaded: bool,
     /// Set by `tunnel.rs`: the tunnel's hidden zones don't collide.
     pub tunnel_hidden: bool,
 }
+
+/// A zone scene's node: its transform, parent, and mesh and material if it has them.
+type SceneNode = (
+    &'static Transform,
+    Option<&'static ChildOf>,
+    Option<&'static Mesh3d>,
+    Option<&'static GltfMaterialName>,
+);
 
 /// Full-detail zones collide; LOD shells and the [`NoCollision`] materials don't. Each zone
 /// becomes one triangle list, rebuilt when the material list changes.
@@ -182,12 +171,7 @@ fn gather_collision(
     loaded: Query<Entity, With<ZoneLoaded>>,
     names: Query<&ZoneName>,
     children: Query<&Children>,
-    nodes: Query<(
-        &Transform,
-        Option<&ChildOf>,
-        Option<&Mesh3d>,
-        Option<&GltfMaterialName>,
-    )>,
+    nodes: Query<SceneNode>,
     proxies: Query<(), With<ShadowProxy>>,
     meshes: Res<Assets<Mesh>>,
 ) {
@@ -220,7 +204,7 @@ fn gather_collision(
                 continue;
             };
             // transform into the zone root's space (the root sits at the origin)
-            let mut affine = bevy::math::Affine3A::IDENTITY;
+            let mut affine = Affine3A::IDENTITY;
             let mut node = Some(entity);
             while let Some(e) = node
                 && let Ok((transform, parent, ..)) = nodes.get(e)
@@ -323,12 +307,9 @@ fn tunnel_material(fpv: Res<Fpv>, collision: Res<Collision>, mut applied: Local<
             0
         },
     };
-    unsafe {
-        fpv::check(
-            "tunnel material",
-            (api.material_set)(TUNNEL_MATERIAL, &material),
-        )
-    };
+    fpv::check("tunnel material", unsafe {
+        (api.material_set)(TUNNEL_MATERIAL, &material)
+    });
 }
 
 /// The highest ground at most [`LAUNCH_DROP`] below `origin`.
@@ -343,8 +324,8 @@ fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
             let i = i as usize * 3;
             Vec3::from_slice(&zone.positions[i..i + 3])
         };
-        for t in zone.indices.chunks_exact(3) {
-            let [a, b, c] = [vertex(t[0]), vertex(t[1]), vertex(t[2])];
+        for &[a, b, c] in zone.indices.as_chunks().0 {
+            let [a, b, c] = [vertex(a), vertex(b), vertex(c)];
             let (a2, b2, c2) = (a.xz(), b.xz(), c.xz());
             if p.cmplt(a2.min(b2).min(c2)).any() || p.cmpgt(a2.max(b2).max(c2)).any() {
                 continue;
@@ -368,6 +349,8 @@ fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
     }
     best.map(|y| Vec3::new(origin.x, y, origin.z))
 }
+
+// --- camera modes
 
 /// Queued rather than the state's default, so entering runs once the camera exists. Report mode
 /// (`THPG_REPORT=1`, dev builds) and a given start view (`THPG_CAM`, e.g. reproducing a report) start in free camera
@@ -395,11 +378,75 @@ fn toggle_mode(
     }
 }
 
+fn enter_drone(mut free: Single<&mut FreeCameraState, With<Camera3d>>, mut launch: ResMut<Launch>) {
+    free.enabled = false;
+    launch.pending = true;
+}
+
+/// The free camera continues from the drone's view, levelled, at its default field of view.
+fn enter_free(
+    camera: Single<(&mut Transform, &mut FreeCameraState, &mut Projection), With<Camera3d>>,
+) {
+    let (mut transform, mut free, mut projection) = camera.into_inner();
+    let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
+    transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
+    free.yaw = yaw;
+    free.pitch = pitch;
+    free.velocity = Vec3::ZERO;
+    free.enabled = true;
+    if let Projection::Perspective(p) = &mut *projection {
+        let default = PerspectiveProjection::default();
+        p.fov = default.fov;
+        p.near = default.near;
+    }
+}
+
+// --- the drone
+
+/// Position and rotation.
+type Pose = (Vec3, Quat);
+
 /// libfpv's drone. Only touched on the main thread, under [`SIM`].
 struct DronePtr(*mut FpvDrone);
 // SAFETY: libfpv's drone functions are called from one thread at a time (the main thread)
 unsafe impl Send for DronePtr {}
 unsafe impl Sync for DronePtr {}
+
+// SAFETY (all): the drone is libfpv's; the pointers are to locals that outlive the calls
+impl DronePtr {
+    fn create(api: &Api, (position, rotation): Pose) -> Option<Self> {
+        let mut drone = std::ptr::null_mut();
+        let created = unsafe {
+            let mut desc: fpv::DroneDesc = std::mem::zeroed();
+            (api.drone_desc_defaults)(&mut desc);
+            desc.position = position.to_array();
+            desc.rotation = rotation.to_array();
+            desc.pilot_position = position.to_array();
+            fpv::check("creating the drone", (api.drone_create)(&desc, &mut drone))
+        };
+        created.then_some(Self(drone))
+    }
+
+    /// A fresh battery and props.
+    fn repair(&self, api: &Api) {
+        fpv::check("repair", unsafe { (api.drone_repair)(self.0) });
+    }
+
+    /// At `pose`, still.
+    fn reset(&self, api: &Api, (position, rotation): Pose) {
+        let (p, r) = (position.to_array(), rotation.to_array());
+        fpv::check("reset", unsafe {
+            (api.drone_reset)(self.0, p.as_ptr(), r.as_ptr())
+        });
+    }
+
+    fn set_pilot(&self, api: &Api, position: Vec3) {
+        let p = position.to_array();
+        fpv::check("pilot", unsafe {
+            (api.drone_set_pilot_position)(self.0, p.as_ptr())
+        });
+    }
+}
 
 #[derive(Resource)]
 pub struct Sim {
@@ -409,7 +456,17 @@ pub struct Sim {
     show_from: Option<f64>,
     /// The camera shows `frame`.
     shown: bool,
-    paused: Option<bool>,
+}
+
+impl Default for Sim {
+    fn default() -> Self {
+        Self {
+            drone: None,
+            frame: Frame::new(),
+            show_from: None,
+            shown: false,
+        }
+    }
 }
 
 impl Sim {
@@ -419,22 +476,14 @@ impl Sim {
     }
 }
 
-/// Where the drone last took off (position, rotation); R respawns it there.
+/// Where the drone last took off; R respawns it there.
 #[derive(Resource, Default)]
 struct Launch {
-    pose: Option<(Vec3, Quat)>,
+    pose: Option<Pose>,
     /// Launch from the camera as soon as the world collides.
     pending: bool,
     /// Real time until which a respawned drone is pinned at its launch pose.
     hold_until: f64,
-}
-
-/// After a respawn the drone is reset again every frame for this long, so it starts still.
-const HOLD_SECS: f64 = 0.1;
-
-fn enter_drone(mut free: Single<&mut FreeCameraState, With<Camera3d>>, mut launch: ResMut<Launch>) {
-    free.enabled = false;
-    launch.pending = true;
 }
 
 /// Puts the drone on the ground under the camera, facing the same way, with a fresh battery and
@@ -458,28 +507,17 @@ fn launch(
     launch.pending = false;
     let (yaw, _, _) = camera.rotation.to_euler(EulerRot::YXZ);
     let position = ground_below(&collision, camera.translation).unwrap_or(camera.translation);
-    let rotation = Quat::from_rotation_y(yaw);
-    launch.pose = Some((position, rotation));
-    let (p, r) = (position.to_array(), rotation.to_array());
+    let pose = (position, Quat::from_rotation_y(yaw));
+    launch.pose = Some(pose);
     sim.show_from = None;
     sim.shown = false;
-    // SAFETY: the pointers are to locals that outlive the calls
-    unsafe {
-        if let Some(drone) = &sim.drone {
-            fpv::check("repair", (api.drone_repair)(drone.0));
-            fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
-            fpv::check("pilot", (api.drone_set_pilot_position)(drone.0, p.as_ptr()));
-            return;
+    match &sim.drone {
+        Some(drone) => {
+            drone.repair(api);
+            drone.reset(api, pose);
+            drone.set_pilot(api, position);
         }
-        let mut desc: fpv::DroneDesc = std::mem::zeroed();
-        (api.drone_desc_defaults)(&mut desc);
-        desc.position = p;
-        desc.rotation = r;
-        desc.pilot_position = p;
-        let mut drone = std::ptr::null_mut();
-        if fpv::check("creating the drone", (api.drone_create)(&desc, &mut drone)) {
-            sim.drone = Some(DronePtr(drone));
-        }
+        None => sim.drone = DronePtr::create(api, pose),
     }
 }
 
@@ -493,19 +531,14 @@ fn respawn(
     if !keys.just_pressed(KeyCode::KeyR) {
         return;
     }
-    let (Some(api), Some(drone), Some((position, rotation))) =
-        (fpv::api(), &sim.drone, launch.pose)
-    else {
+    let (Some(api), Some(drone), Some(pose)) = (fpv::api(), &sim.drone, launch.pose) else {
         return;
     };
     let Ok(_lock) = SIM.try_lock() else {
         return;
     };
-    let (p, r) = (position.to_array(), rotation.to_array());
-    unsafe {
-        fpv::check("repair", (api.drone_repair)(drone.0));
-        fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
-    }
+    drone.repair(api);
+    drone.reset(api, pose);
     launch.hold_until = time.elapsed_secs_f64() + HOLD_SECS;
 }
 
@@ -514,26 +547,19 @@ fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
     if time.elapsed_secs_f64() >= launch.hold_until {
         return;
     }
-    let (Some(api), Some(drone), Some((position, rotation))) =
-        (fpv::api(), &sim.drone, launch.pose)
-    else {
+    let (Some(api), Some(drone), Some(pose)) = (fpv::api(), &sim.drone, launch.pose) else {
         return;
     };
     let Ok(_lock) = SIM.try_lock() else {
         return;
     };
-    let (p, r) = (position.to_array(), rotation.to_array());
-    // SAFETY: the pointers are to locals that outlive the call
-    unsafe {
-        fpv::check("reset", (api.drone_reset)(drone.0, p.as_ptr(), r.as_ptr()));
-    }
+    drone.reset(api, pose);
 }
 
 /// Advances the drone and puts the camera on it.
 fn tick(
     time: Res<Time<Real>>,
     mut sim: ResMut<Sim>,
-    mut status: ResMut<DroneStatus>,
     camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     let Some(api) = fpv::api() else { return };
@@ -550,16 +576,7 @@ fn tick(
     }) {
         return;
     }
-    status.armed = frame.flags & fpv::DRONE_ARMED != 0;
-    status.crashed = frame.flags & fpv::DRONE_CRASHED != 0;
-    status.failsafe = frame.flags & fpv::DRONE_FAILSAFE != 0;
-    status.speed_kmh = frame.speed_kmh;
-    status.arming_disabled = unsafe { CStr::from_ptr(frame.arming_disable_text.as_ptr()) }
-        .to_string_lossy()
-        .into_owned();
-
-    // the first frames after a launch can still show the old pose
-    let show_from = *sim.show_from.get_or_insert(frame.sim_time + 0.05);
+    let show_from = *sim.show_from.get_or_insert(frame.sim_time + SHOW_DELAY);
     if frame.sim_time < show_from {
         return;
     }
@@ -579,61 +596,14 @@ fn pause(
     fpv: Res<Fpv>,
     mode: Res<State<CamMode>>,
     menu: Res<State<MenuState>>,
-    mut sim: ResMut<Sim>,
+    mut applied: Local<Option<bool>>,
 ) {
     let Some(api) = fpv::api().filter(|_| fpv.ready) else {
         return;
     };
     let paused = *mode.get() != CamMode::Drone || *menu.get() != MenuState::Closed;
-    if sim.paused != Some(paused) {
-        sim.paused = Some(paused);
+    if *applied != Some(paused) {
+        *applied = Some(paused);
         unsafe { (api.set_paused)(paused as i32) };
-    }
-}
-
-fn input_status(
-    fpv: Res<Fpv>,
-    collision: Res<Collision>,
-    sim: Res<Sim>,
-    mut status: ResMut<DroneStatus>,
-) {
-    status.waiting = if !fpv.ready {
-        Some(fpv.error.clone().unwrap_or_default())
-    } else if !collision.loaded {
-        Some("loading collision".into())
-    } else if sim.drone.is_none() {
-        Some("starting".into())
-    } else {
-        None
-    };
-    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
-        return;
-    };
-    let mut input: InputStatus = unsafe { std::mem::zeroed() };
-    input.struct_size = size_of::<InputStatus>() as u32;
-    if unsafe { (api.input_get_status)(&mut input) } == 0 {
-        status.input_source = input.source;
-        status.input_device = unsafe { CStr::from_ptr(input.device_name.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
-        status.input_needs_setup = input.needs_setup != 0;
-    }
-}
-
-/// The free camera continues from the drone's view, levelled, at its default field of view.
-fn enter_free(
-    camera: Single<(&mut Transform, &mut FreeCameraState, &mut Projection), With<Camera3d>>,
-) {
-    let (mut transform, mut free, mut projection) = camera.into_inner();
-    let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
-    transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
-    free.yaw = yaw;
-    free.pitch = pitch;
-    free.velocity = Vec3::ZERO;
-    free.enabled = true;
-    if let Projection::Perspective(p) = &mut *projection {
-        let default = PerspectiveProjection::default();
-        p.fov = default.fov;
-        p.near = default.near;
     }
 }

@@ -1,0 +1,275 @@
+//! Mesh decoding for export (UV sets per material kind, foliage normals) and the glTF meshes.
+
+use serde_json::{Map, json};
+
+use super::{SceneExport, Stats, material::MeshUvs};
+use crate::convert::{
+    cross, foliage,
+    gltf::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, Gltf, USHORT, f32_bytes},
+    normals,
+    scene::{self, SceneObject},
+};
+
+/// Car paint (Pass0 is the paint colour, the tint, with reflections; Pass1Diffuse lays decals, lights and tyres over
+/// it by its alpha). Exported opaque, the paint baked under the decals.
+pub const PAINT_SHADERS: [u32; 1] = [0xC03A5953];
+/// Water normal maps repeat about this often (metres), whatever the mesh's UVs.
+const WATER_TILE_METRES: f64 = 4.0;
+
+/// A decoded mesh ready for glTF: material, positions, normals, colours, UV sets 0 and 1, triangles, and the raw UV
+/// sets 2 and 3 of layered materials (in TANGENT).
+pub struct MeshData {
+    index: Option<usize>,
+    pub p: Vec<f64>,
+    nrm: Vec<f32>,
+    col: Vec<f32>,
+    t0: Vec<f32>,
+    t1: Option<Vec<f32>>,
+    idx: Vec<u32>,
+    tan: Option<Vec<f32>>,
+}
+
+/// World distance per UV unit of a mesh's UV set (area-weighted).
+pub fn metres_per_uv(p: &[f64], uv: &[f32], idx: &[u32]) -> f64 {
+    let (mut wa, mut ua) = (0.0, 0.0);
+    for &[a, b, c] in idx.as_chunks::<3>().0 {
+        let (a, b, c) = (a as usize, b as usize, c as usize);
+        let e1: [f64; 3] = std::array::from_fn(|i| p[3 * b + i] - p[3 * a + i]);
+        let e2: [f64; 3] = std::array::from_fn(|i| p[3 * c + i] - p[3 * a + i]);
+        let cx = cross(e1, e2);
+        wa += (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
+        let u = |i: usize| uv[i] as f64;
+        ua += ((u(2 * b) - u(2 * a)) * (u(2 * c + 1) - u(2 * a + 1))
+            - (u(2 * c) - u(2 * a)) * (u(2 * b + 1) - u(2 * a + 1)))
+        .abs();
+    }
+    if ua > 0.0 { (wa / ua).sqrt() } else { 1.0 }
+}
+
+impl SceneExport<'_> {
+    /// Vertex UV input In.UVk, the UV set index recipes use. Meshes store only the inputs their shader's vertex
+    /// program reads (`uv_inputs`), packed; an input it doesn't read is zero.
+    pub(super) fn input_uv(&self, rec: &[u8], shader: Option<u32>, k: usize) -> Vec<f32> {
+        let inputs = shader
+            .and_then(|s| self.r.uv_inputs.get(&s))
+            .filter(|i| !i.is_empty());
+        match inputs {
+            Some(inputs) if scene::uv_set_count(rec) == inputs.len() => {
+                match inputs.iter().position(|&i| i == k) {
+                    Some(i) => scene::uv_set(rec, self.scv, i),
+                    None => vec![0.0; 2 * scene::vertex_count(rec)],
+                }
+            }
+            _ => scene::uv_set(rec, self.scv, k),
+        }
+    }
+
+    /// An object's meshes, minus those of skipped materials, with faulty normals repaired; foliage gets its plants'
+    /// normals.
+    pub(super) fn decode_object(&mut self, obj: &SceneObject, stats: &mut Stats) -> Vec<MeshData> {
+        let mut meshes = Vec::new();
+        for rec in &obj.meshes {
+            if scene::vertex_count(rec) == 0 {
+                continue;
+            }
+            let mk = scene::mesh_material(rec);
+            let Some(mat) = self.material(mk) else {
+                stats["unsupported_skipped"] += 1;
+                continue;
+            };
+            let mesh = match mat.uvs {
+                MeshUvs::Raw => self.raw_uv_mesh(rec, mk),
+                MeshUvs::Plain {
+                    diffuse_slot,
+                    scale,
+                    world_maps,
+                } => self.plain_mesh(rec, mk, diffuse_slot, world_maps, Some(scale)),
+                MeshUvs::Water => self.plain_mesh(rec, mk, 0, None, None),
+            };
+            if let Some(mut mesh) = mesh {
+                mesh.index = mat.index;
+                meshes.push(mesh);
+            }
+        }
+        let mut repair: Vec<normals::Mesh> = meshes
+            .iter_mut()
+            .map(|m| normals::Mesh {
+                pos: &m.p,
+                tris: &m.idx,
+                nrm: &mut m.nrm,
+            })
+            .collect();
+        normals::repair(&mut repair);
+        let is_foliage: Vec<bool> = meshes
+            .iter()
+            .map(|m| m.index.is_some_and(|i| self.foliage(i)))
+            .collect();
+        if is_foliage.contains(&true) {
+            let mut parts: Vec<foliage::Part> = meshes
+                .iter_mut()
+                .zip(&is_foliage)
+                .filter(|(_, f)| **f)
+                .map(|(m, _)| foliage::Part {
+                    pos: &m.p,
+                    tris: &m.idx,
+                    nrm: &mut m.nrm,
+                })
+                .collect();
+            foliage::crown_normals(&mut parts);
+        }
+        meshes
+    }
+
+    /// A layered material's mesh: the recipe's UV sets In.UV0-3 as stored, 2 and 3 packed in TANGENT.
+    fn raw_uv_mesh(&self, rec: &[u8], mk: u32) -> Option<MeshData> {
+        let d = scene::decode_mesh(rec, self.scv, 0, None);
+        if d.tris.is_empty() {
+            return None;
+        }
+        let shader = self.materials[&mk].shader;
+        let [t0, t1, t2, t3] = std::array::from_fn(|k| self.input_uv(rec, Some(shader), k));
+        let tan = (0..scene::vertex_count(rec))
+            .flat_map(|v| [t2[2 * v], t2[2 * v + 1], t3[2 * v], t3[2 * v + 1]])
+            .collect();
+        Some(MeshData {
+            index: None,
+            p: d.pos,
+            nrm: d.nrm,
+            col: d.col,
+            t0,
+            t1: Some(t1),
+            idx: d.tris,
+            tan: Some(tan),
+        })
+    }
+
+    /// A plain material's mesh: UV 0 from the diffuse's set, scaled by `scale` (None: tiled as water), and UV 1 from
+    /// the first of the `world_maps` last sets.
+    fn plain_mesh(
+        &self,
+        rec: &[u8],
+        mk: u32,
+        diffuse_slot: usize,
+        world_maps: Option<usize>,
+        scale: Option<f64>,
+    ) -> Option<MeshData> {
+        let nuv = scene::uv_set_count(rec);
+        let second = world_maps.filter(|&w| w > 0 && nuv >= w).map(|w| nuv - w);
+        // meshes with a UV set per texture slot give each slot its own; the diffuse then isn't always on set 0
+        let first = if diffuse_slot != 0 && nuv == self.materials[&mk].textures.len() {
+            diffuse_slot
+        } else {
+            0
+        };
+        let mut d = scene::decode_mesh(rec, self.scv, first, second);
+        if d.tris.is_empty() {
+            return None;
+        }
+        if self
+            .materials
+            .get(&mk)
+            .is_some_and(|m| PAINT_SHADERS.contains(&m.shader))
+        {
+            // car paint doesn't multiply by the vertex colours (rainbow data)
+            d.col.fill(1.0);
+        }
+        let scale =
+            scale.unwrap_or_else(|| metres_per_uv(&d.pos, &d.t0, &d.tris) / WATER_TILE_METRES);
+        let t0 = if scale != 1.0 {
+            d.t0.iter().map(|&x| (x as f64 * scale) as f32).collect()
+        } else {
+            d.t0
+        };
+        Some(MeshData {
+            index: None,
+            p: d.pos,
+            nrm: d.nrm,
+            col: d.col,
+            t0,
+            t1: d.t1,
+            idx: d.tris,
+            tan: None,
+        })
+    }
+
+    /// Whether glTF material `i` is foliage (a no-collision cut-out); marks it so (extras `foliage`) for the app.
+    fn foliage(&mut self, i: usize) -> bool {
+        let m = &mut self.g.list("materials")[i];
+        let yes = m["alphaMode"] == "MASK"
+            && m["name"]
+                .as_str()
+                .is_some_and(|n| self.no_collision.contains(n));
+        if yes {
+            m["extras"]["foliage"] = json!(true);
+        }
+        yes
+    }
+
+    /// glTF mesh of decoded meshes, positions relative to `origin`.
+    pub(super) fn mesh(
+        &mut self,
+        meshes: &[MeshData],
+        origin: [f64; 3],
+        stats: &mut Stats,
+    ) -> usize {
+        let g = &mut self.g;
+        let mut prims = Vec::new();
+        for m in meshes {
+            let vc = m.p.len() / 3;
+            let pos = f32_bytes(
+                m.p.iter()
+                    .enumerate()
+                    .map(|(i, v)| (v - origin[i % 3]) as f32),
+            );
+            let mut attrs = Map::new();
+            let position = g.accessor(&pos, FLOAT, vc, "VEC3", ARRAY_BUFFER, 3);
+            attrs.insert("POSITION".into(), json!(position));
+            attrs.insert("NORMAL".into(), json!(attribute(g, &m.nrm, vc, "VEC3")));
+            attrs.insert("COLOR_0".into(), json!(attribute(g, &m.col, vc, "VEC4")));
+            let t0 = attribute(g, &m.t0, vc, "VEC2");
+            attrs.insert("TEXCOORD_0".into(), json!(t0));
+            if let Some(t1) = &m.t1 {
+                attrs.insert("TEXCOORD_1".into(), json!(attribute(g, t1, vc, "VEC2")));
+            } else if let Some(i) = m.index {
+                let mat = &g.j["materials"][i];
+                let uses_uv1 = mat.get("occlusionTexture").is_some()
+                    || mat["pbrMetallicRoughness"]
+                        .get("baseColorTexture")
+                        .and_then(|t| t.get("texCoord"))
+                        == Some(&json!(1));
+                if uses_uv1 {
+                    attrs.insert("TEXCOORD_1".into(), json!(t0));
+                }
+            }
+            if let Some(tan) = &m.tan {
+                // UV sets 2 and 3, packed
+                attrs.insert("TANGENT".into(), json!(attribute(g, tan, vc, "VEC4")));
+            }
+            let idx: Vec<u8> = m
+                .idx
+                .iter()
+                .flat_map(|&i| (i as u16).to_le_bytes())
+                .collect();
+            let indices = g.accessor(&idx, USHORT, m.idx.len(), "SCALAR", ELEMENT_ARRAY_BUFFER, 0);
+            let mut prim = json!({"attributes": attrs, "indices": indices});
+            if let Some(i) = m.index {
+                prim["material"] = json!(i);
+            }
+            prims.push(prim);
+            stats["triangles"] += m.idx.len() / 3;
+        }
+        g.add("meshes", json!({"primitives": prims}))
+    }
+}
+
+/// The accessor of a float vertex attribute of `count` vertices; `ty`: its glTF type (VEC2, ...).
+fn attribute(g: &mut Gltf, v: &[f32], count: usize, ty: &str) -> usize {
+    g.accessor(
+        &f32_bytes(v.iter().copied()),
+        FLOAT,
+        count,
+        ty,
+        ARRAY_BUFFER,
+        0,
+    )
+}

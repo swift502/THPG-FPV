@@ -10,6 +10,7 @@ mod export;
 mod foliage;
 mod gltf;
 mod havok;
+mod normals;
 mod pak;
 mod qb;
 mod recipes;
@@ -18,16 +19,18 @@ mod scene;
 mod textures;
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
 };
 
+use indexmap::IndexMap;
 use rayon::prelude::*;
-use serde_json::{Map, Value, json};
+use serde::Serialize;
 
-use export::{SceneExport, Textures};
+use export::{SceneExport, Stats, Textures};
 use pak::{pak_files, qbkey};
+use rules::{WorldState, ZoneObjects};
 
 pub const START_ZONE: &str = "Z_LANSDOWNE";
 
@@ -44,6 +47,33 @@ pub fn round(x: f64, digits: usize) -> f64 {
     format!("{x:.digits$}").parse().unwrap_or(x)
 }
 
+/// A gamma-space colour factor (the game's shaders multiply textures, tints and vertex colours as stored) as the
+/// linear factor that gives the same result on linear colours; above 1 (overbright tints) by the 2.2 power.
+fn srgb_to_linear(x: f64) -> f64 {
+    if x <= 0.0 {
+        0.0
+    } else if x > 1.0 {
+        x.powf(2.2)
+    } else if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// For `map_err`: an IO error prefixed with the path it concerns.
+fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |e| format!("{}: {e}", path.display())
+}
+
 /// The game's DATA folder (the one holding ZONES and PAK) under any of the usual starting points.
 pub fn find_data_dir(game: &Path) -> Option<PathBuf> {
     ["", "DATA", "USRDIR/DATA", "PS3_GAME/USRDIR/DATA"]
@@ -52,11 +82,18 @@ pub fn find_data_dir(game: &Path) -> Option<PathBuf> {
         .find(|d| d.join("ZONES").is_dir() && d.join("PAK").is_dir())
 }
 
+fn no_data_dir(game: &Path) -> String {
+    format!(
+        "no THPG DATA folder (with ZONES and PAK) found under {}",
+        game.display()
+    )
+}
+
 /// The open world: the segments (zones with a distant LOD shell), then the zones that are part of one.
 fn world_zones(data_dir: &Path) -> Result<Vec<String>, String> {
     let zones = data_dir.join("ZONES");
     let mut segments: Vec<String> = std::fs::read_dir(&zones)
-        .map_err(|e| format!("{}: {e}", zones.display()))?
+        .map_err(io_error(&zones))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| n.to_uppercase().ends_with("_LOD.PAK.PS3"))
         .map(|n| n[..n.len() - "_LOD.PAK.PS3".len()].to_string())
@@ -83,96 +120,100 @@ struct Shared {
     data_dir: PathBuf,
     out: PathBuf,
     global_tex: Textures,
-    missions: Vec<u8>,
-    state: HashMap<rules::Var, bool>,
+    world: WorldState,
+}
+
+/// `assets/world.json`.
+#[derive(Serialize)]
+struct World {
+    format: &'static str,
+    units: &'static str,
+    up: &'static str,
+    start_zone: String,
+    zones: IndexMap<String, ZoneEntry>,
+}
+
+/// A zone in world.json.
+#[derive(Serialize)]
+struct ZoneEntry {
+    spawn: [f64; 3],
+    glb: String,
+    occluders: Vec<Vec<[f64; 3]>>,
+    /// `<zone>.col`: little-endian f32, 9 per triangle, world space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collision: Option<String>,
+    /// The segment a zone without a LOD shell is part of (see PART_OF).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lod_parent: Option<&'static str>,
+    /// The scene's origin: the centre of the segment's full-detail bounds.
+    center: [f64; 3],
+    /// Horizontal half-diagonal of the full-detail bounds: the app keeps full detail within this distance (+ margin).
+    radius: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lod_glb: Option<String>,
+    stats: Stats,
 }
 
 /// Write `<out>/<zone>/<zone>.glb`, `<zone>_LOD.glb` (when the zone has one), `<zone>.col` and `textures/`. Returns
-/// the world.json entry. `parent`: the world.json entry of the segment this zone belongs to (see PART_OF); the zone
-/// then shares its origin and LOD switching.
-fn export_zone(s: &Shared, zone: &str, parent: Option<&Value>) -> Result<Value, String> {
+/// the world.json entry. `parent`: the entry of the segment this zone is part of (see PART_OF); the zone then shares
+/// its origin and LOD switching.
+fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<ZoneEntry, String> {
     let zones = s.data_dir.join("ZONES");
     let zdir = s.out.join(zone);
     let _ = std::fs::remove_dir_all(&zdir);
     let tex_dir = zdir.join("textures");
-    std::fs::create_dir_all(&tex_dir).map_err(|e| format!("{}: {e}", tex_dir.display()))?;
+    std::fs::create_dir_all(&tex_dir).map_err(io_error(&tex_dir))?;
     let pak = zones.join(format!("{zone}.PAK.PS3"));
     let files = pak_files(&pak);
     if !files.contains_key(&qbkey(".scn")) {
         return Err(format!("{zone}: no scene in {}", pak.display()));
     }
     let vram = pak_files(&zones.join(format!("{zone}_VRAM.PAK.PS3")));
-    let nodes = match files.get(&qbkey(".nqb")).filter(|d| !d.is_empty()) {
-        Some(nqb) => match qb::Qb::parse(nqb)?
-            .globals
-            .remove(&qbkey(&format!("{zone}_nodearray")))
-        {
-            Some(qb::Value::Array(a)) => a,
-            _ => vec![],
-        },
-        None => vec![],
-    };
-    let mut entry = Map::new();
-    entry.insert("spawn".into(), json!(rules::spawn_point(&nodes)));
-    entry.insert("glb".into(), json!(format!("{zone}/{zone}.glb")));
-    entry.insert("occluders".into(), json!(rules::occluders(&nodes)));
+    let nodes = rules::node_array(&files, zone)?;
+    let objects = ZoneObjects::new(zone, &files, &nodes, &s.world)?;
 
-    let mut scene = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir)?;
-    let scn = &files[&qbkey(".scn")];
-    let mut removed = rules::breakables(&files, zone);
-    removed.extend(rules::ambient_objects(zone));
-    removed.extend(rules::chalk_objects(
-        &scene::materials(scn)?,
-        &scene::objects(scn),
-    ));
-    removed.extend(rules::trains());
-    let center = parent.map(|p| serde_json::from_value::<[f64; 3]>(p["center"].clone()).unwrap());
-    let (stats, center, lo, hi) = scene.export(
-        &s.out.join(format!("{zone}/{zone}.glb")),
-        false,
-        center,
-        &rules::node_instances(&nodes, &s.missions, &s.state, &removed),
-        &rules::gated_objects(&nodes, &s.missions, &s.state),
-        &removed,
-        &rules::level_objects(&nodes),
-    )?;
-    drop(scene);
-    let tris = havok::world_collision(files.get(&qbkey(".hkc")).map(Vec::as_slice).unwrap_or(&[]));
-    if !tris.is_empty() {
+    let glb = format!("{zone}/{zone}.glb");
+    let (stats, center, (lo, hi)) = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir)?
+        .export(&s.out.join(&glb), parent.map(|p| p.center), Some(&objects))?;
+    let tris = havok::world_collision(files.get(&qbkey(".hkc")).map_or(&[], Vec::as_slice));
+    let collision = if tris.is_empty() {
+        None
+    } else {
         let col = format!("{zone}/{zone}.col");
-        // little-endian f32, 9 per triangle, world space
         std::fs::write(s.out.join(&col), gltf::f32_bytes(tris))
             .map_err(|e| format!("{col}: {e}"))?;
-        entry.insert("collision".into(), json!(col));
-    }
+        Some(col)
+    };
+    let mut entry = ZoneEntry {
+        spawn: rules::spawn_point(&nodes),
+        glb,
+        occluders: rules::occluders(&nodes),
+        collision,
+        lod_parent: None,
+        center,
+        radius: 0.0,
+        lod_glb: None,
+        stats,
+    };
     if let Some(parent) = parent {
-        entry.insert("lod_parent".into(), json!(part_of(zone).unwrap()));
-        entry.insert("center".into(), json!(center));
-        entry.insert("radius".into(), parent["radius"].clone());
-        entry.insert("stats".into(), json!(stats));
-        return Ok(Value::Object(entry));
+        entry.lod_parent = part_of(zone);
+        entry.radius = parent.radius;
+        return Ok(entry);
     }
-    // horizontal half-diagonal of the full-detail bounds: the app keeps full detail within this distance (+ margin)
-    entry.insert("center".into(), json!(center));
     let diag = ((hi[0] - lo[0]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-    entry.insert("radius".into(), json!(round(diag / 2.0, 1)));
+    entry.radius = round(diag / 2.0, 1);
     let lod = pak_files(&zones.join(format!("{zone}_LOD.PAK.PS3")));
     if lod.contains_key(&qbkey(".scn")) {
         let lod_glb = format!("{zone}/{zone}_LOD.glb");
         let lod_vram = pak_files(&zones.join(format!("{zone}_LOD_VRAM.PAK.PS3")));
         SceneExport::new(&lod, &lod_vram, &s.global_tex, &tex_dir)?.export(
             &s.out.join(&lod_glb),
-            true,
             Some(center),
-            &[],
-            &HashMap::new(),
-            &Default::default(),
-            &Default::default(),
+            None,
         )?;
-        entry.insert("lod_glb".into(), json!(lod_glb));
+        entry.lod_glb = Some(lod_glb);
     }
-    entry.insert("stats".into(), json!(stats));
-    Ok(Value::Object(entry))
+    Ok(entry)
 }
 
 /// Converts the zones into `opts.out` and writes `world.json`. `progress(done, total, line)` reports each finished
@@ -181,75 +222,66 @@ pub fn convert(
     opts: &Options,
     progress: &(dyn Fn(usize, usize, &str) + Sync),
 ) -> Result<(), String> {
-    let data_dir = find_data_dir(&opts.game).ok_or_else(|| {
-        format!(
-            "no THPG DATA folder (with ZONES and PAK) found under {}",
-            opts.game.display()
-        )
-    })?;
+    let data_dir = find_data_dir(&opts.game).ok_or_else(|| no_data_dir(&opts.game))?;
     let start = Instant::now();
-    std::fs::create_dir_all(&opts.out).map_err(|e| format!("{}: {e}", opts.out.display()))?;
-    let zones = world_zones(&data_dir)?;
-    let (segments, parts): (Vec<String>, Vec<String>) =
-        zones.into_iter().partition(|z| part_of(z).is_none());
+    std::fs::create_dir_all(&opts.out).map_err(io_error(&opts.out))?;
+    let (segments, parts): (Vec<String>, Vec<String>) = world_zones(&data_dir)?
+        .into_iter()
+        .partition(|z| part_of(z).is_none());
     let total = segments.len() + parts.len();
     let shared = Shared {
         global_tex: export::global_textures(&data_dir),
-        missions: rules::mission_scripts(&data_dir),
-        state: rules::world_state(&data_dir)?,
+        world: WorldState::load(&data_dir)?,
         data_dir,
         out: opts.out.clone(),
     };
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    let run = |zone: &String, parent: Option<&Value>| -> Result<Value, String> {
+    let done = AtomicUsize::new(0);
+    let run = |zone: &String, parent: Option<&ZoneEntry>| -> Result<ZoneEntry, String> {
         let t = Instant::now();
         let entry = export_zone(&shared, zone, parent)?;
-        let stats: Vec<String> = entry["stats"]
-            .as_object()
-            .unwrap()
+        let stats: Vec<String> = entry
+            .stats
             .iter()
             .map(|(k, v)| format!("{v} {}", k.replace('_', " ")))
             .collect();
-        let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+        let secs = t.elapsed().as_secs_f64();
         progress(
             n,
             total,
-            &format!(
-                "{zone}: {} ({:.0} s)",
-                stats.join(", "),
-                t.elapsed().as_secs_f64()
-            ),
+            &format!("{zone}: {} ({secs:.0} s)", stats.join(", ")),
         );
         Ok(entry)
     };
-    let mut entries: Map<String, Value> = Map::new();
-    let results: Vec<Result<Value, String>> = segments.par_iter().map(|z| run(z, None)).collect();
+    let mut zones = IndexMap::new();
+    let results: Vec<_> = segments.par_iter().map(|z| run(z, None)).collect();
     for (z, r) in segments.iter().zip(results) {
-        entries.insert(z.clone(), r?);
+        zones.insert(z.clone(), r?);
     }
     for z in &parts {
-        let parent = entries.get(part_of(z).unwrap()).cloned();
-        let entry = run(z, parent.as_ref())?;
-        entries.insert(z.clone(), entry);
+        let entry = run(z, zones.get(part_of(z).unwrap()))?;
+        zones.insert(z.clone(), entry);
     }
-    let start_zone = if entries.contains_key(START_ZONE) {
+    let start_zone = if zones.contains_key(START_ZONE) {
         START_ZONE.to_string()
     } else {
-        entries.keys().next().cloned().unwrap_or_default()
+        zones.keys().next().cloned().unwrap_or_default()
     };
-    let world = json!({"format": "thpg-world/2", "units": "metres", "up": "+Y", "start_zone": start_zone,
-                       "zones": entries});
+    let world = World {
+        format: "thpg-world/2",
+        units: "metres",
+        up: "+Y",
+        start_zone,
+        zones,
+    };
     let path = opts.out.join("world.json");
     std::fs::write(&path, serde_json::to_string_pretty(&world).unwrap())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(io_error(&path))?;
+    let secs = start.elapsed().as_secs_f64();
     progress(
         total,
         total,
-        &format!(
-            "Done in {:.0} s -> {}",
-            start.elapsed().as_secs_f64(),
-            opts.out.display()
-        ),
+        &format!("Done in {secs:.0} s -> {}", opts.out.display()),
     );
     Ok(())
 }
@@ -275,10 +307,7 @@ pub fn cli(args: &[String]) -> i32 {
         return 2;
     };
     let Some(data_dir) = find_data_dir(&game) else {
-        eprintln!(
-            "no THPG DATA folder (with ZONES and PAK) found under {}",
-            game.display()
-        );
+        eprintln!("{}", no_data_dir(&game));
         return 2;
     };
     crate::setup::remember_game(&game);

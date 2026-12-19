@@ -11,7 +11,7 @@ use bevy::{
 
 use crate::{drone::CamMode, fpv, menu::MenuState};
 
-/// What `fpv::init` configures libfpv's audio to.
+/// The format libfpv's audio is configured to.
 const RATE: u32 = 44100;
 const CHANNELS: u16 = 2;
 /// Frames read from libfpv at a time.
@@ -65,8 +65,8 @@ impl Iterator for FpvVoice {
             self.at = 0;
             self.len = self.buffer.len();
             match fpv::api() {
-                // SAFETY: the buffer holds CHUNK interleaved frames
                 Some(api) => {
+                    // SAFETY: the buffer holds CHUNK interleaved frames
                     let frames =
                         unsafe { (api.audio_read)(self.buffer.as_mut_ptr(), CHUNK as u32) };
                     // fewer frames when libfpv has nothing yet: the rest is silence
@@ -97,9 +97,13 @@ impl Source for FpvVoice {
 }
 
 fn start(mut commands: Commands, mut sounds: ResMut<Assets<FpvSound>>, fpv: Res<fpv::Fpv>) {
-    if fpv.ready {
-        commands.spawn(AudioPlayer(sounds.add(FpvSound)));
-    }
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    fpv::check("audio", unsafe {
+        (api.audio_configure)(RATE, CHANNELS as u32)
+    });
+    commands.spawn(AudioPlayer(sounds.add(FpvSound)));
 }
 
 /// Our volume and muting go on the player, leaving libfpv's own mix (motors, beeps, wind; set in F8) alone.

@@ -23,9 +23,9 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, RenderApp, RenderStartup,
         render_resource::{
-            BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
-            BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-            Extent3d, FilterMode, FragmentState, Operations, Origin3d, PipelineCache,
+            BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+            Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState,
+            ColorWrites, Extent3d, FilterMode, FragmentState, Operations, Origin3d, PipelineCache,
             RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
             RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
             ShaderType, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
@@ -43,8 +43,8 @@ use bevy::{
 use crate::{
     drone::{CamMode, Sim},
     fpv::{
-        self, DrawLayer, OsdLayer, TEXTURE_OSD_FONT, VIDEO_DIGITAL, VIDEO_FEED_NOISE,
-        VIDEO_FEED_OSD_IN_SIGNAL, VIDEO_FEED_RESOLUTION, VIDEO_PAL, VideoFeed,
+        self, Api, DrawAssets, DrawLayer, Frame, OsdLayer, TEXTURE_OSD_FONT, VIDEO_DIGITAL,
+        VIDEO_FEED_NOISE, VIDEO_FEED_OSD_IN_SIGNAL, VIDEO_FEED_RESOLUTION, VIDEO_PAL, VideoFeed,
     },
     menu::MenuState,
 };
@@ -52,7 +52,6 @@ use crate::{
 const SHADER: &str = "embedded://thpg_fpv/video.wesl";
 /// Analog with the resolution effect: the signal's pixels per sample and field line, each way.
 const UP: u32 = 2;
-const OSD_COLS: usize = 30;
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "video.wesl");
@@ -75,12 +74,6 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// What the render world needs of this frame; `frame` is `None` outside drone mode.
-#[derive(Resource, Clone, Default)]
-struct VideoInput {
-    frame: Option<VideoFrame>,
-}
-
 /// The drone camera's look, chosen in the menu. Every one keeps libfpv's fisheye lens (F8 >
 /// Camera), which the camera's field of view is widened for.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -95,6 +88,14 @@ pub enum VideoEffect {
     Libfpv,
 }
 
+// --- the feed's description (main world)
+
+/// What the render world needs of this frame; `frame` is `None` outside drone mode.
+#[derive(Resource, Clone, Default)]
+struct VideoInput {
+    frame: Option<VideoFrame>,
+}
+
 #[derive(Clone)]
 struct VideoFrame {
     feed: VideoFeed,
@@ -105,34 +106,6 @@ struct VideoFrame {
     chip: Option<Arc<OsdChip>>,
     /// TRYP Digital: the OSD at half the window's size, and the time for the grain.
     tryp: Option<(Arc<OsdImage>, f32)>,
-}
-
-/// The OSD rasterised by libfpv, RGBA.
-struct OsdImage {
-    size: UVec2,
-    pixels: Vec<u8>,
-}
-
-/// What the current TRYP Digital OSD was drawn from: grid, size, style, rows, font revision.
-#[derive(Default)]
-struct OsdImageSource {
-    key: (Vec<u8>, UVec2, u32, u32, u32),
-    image: Option<Arc<OsdImage>>,
-}
-
-/// 360 font pixels by `lines` (18 a row), RGBA.
-struct OsdChip {
-    lines: u32,
-    pixels: Vec<u8>,
-}
-
-/// Which grid, row count and font revision the current chip picture was built from.
-#[derive(Default)]
-struct ChipSource {
-    grid: Vec<u8>,
-    rows: u32,
-    font: u32,
-    chip: Option<Arc<OsdChip>>,
 }
 
 fn active_lines(feed: &VideoFeed) -> u32 {
@@ -154,26 +127,120 @@ fn osd_in_signal(feed: &VideoFeed) -> bool {
     feed.flags != 0 && feed.system != VIDEO_DIGITAL && feed.flags & VIDEO_FEED_OSD_IN_SIGNAL != 0
 }
 
-/// The OSD chip's picture (MAX7456): Betaflight's grid of 12 x 18 font pixels.
-fn build_chip(grid: &[u8], rows: u32, font_width: u32, font: &[u8]) -> OsdChip {
-    let lines = rows * 18;
-    let mut pixels = vec![0; 360 * lines as usize * 4];
-    for r in 0..rows as usize {
-        for c in 0..OSD_COLS {
-            let g = grid[r * OSD_COLS + c] as usize;
-            if g == 0 || g == b' ' as usize {
-                continue;
-            }
-            for y in 0..18 {
-                let src = (((g / 16) * 18 + y) * font_width as usize + (g % 16) * 12) * 4;
-                let dst = ((r * 18 + y) * 360 + c * 12) * 4;
-                if let Some(row) = font.get(src..src + 48) {
-                    pixels[dst..dst + 48].copy_from_slice(row);
+/// The OSD grid's columns.
+const OSD_COLS: usize = 30;
+/// A character of the OSD font, in font pixels; the font holds 16 a row.
+const CHAR_WIDTH: usize = 12;
+const CHAR_HEIGHT: usize = 18;
+/// The OSD chip's picture width, in font pixels.
+const CHIP_WIDTH: usize = OSD_COLS * CHAR_WIDTH;
+
+/// The OSD chip's picture (MAX7456): Betaflight's grid in font pixels, [`CHIP_WIDTH`] by
+/// `lines`, RGBA.
+struct OsdChip {
+    lines: u32,
+    pixels: Vec<u8>,
+}
+
+impl OsdChip {
+    fn new(grid: &[u8], rows: u32, font_width: u32, font: &[u8]) -> Self {
+        let lines = rows * CHAR_HEIGHT as u32;
+        let mut pixels = vec![0; CHIP_WIDTH * lines as usize * 4];
+        let row_bytes = CHAR_WIDTH * 4;
+        for r in 0..rows as usize {
+            for c in 0..OSD_COLS {
+                let g = grid[r * OSD_COLS + c] as usize;
+                if g == 0 || g == b' ' as usize {
+                    continue;
+                }
+                for y in 0..CHAR_HEIGHT {
+                    let src = (((g / 16) * CHAR_HEIGHT + y) * font_width as usize
+                        + (g % 16) * CHAR_WIDTH)
+                        * 4;
+                    let dst = ((r * CHAR_HEIGHT + y) * CHIP_WIDTH + c * CHAR_WIDTH) * 4;
+                    if let Some(row) = font.get(src..src + row_bytes) {
+                        pixels[dst..dst + row_bytes].copy_from_slice(row);
+                    }
                 }
             }
         }
+        Self { lines, pixels }
     }
-    OsdChip { lines, pixels }
+}
+
+/// The current chip picture and what it was built from: grid, row count, font revision.
+#[derive(Default)]
+struct ChipCache {
+    grid: Vec<u8>,
+    rows: u32,
+    font: u32,
+    chip: Option<Arc<OsdChip>>,
+}
+
+impl ChipCache {
+    fn get(&mut self, api: &Api, grid: &[u8], rows: u32) -> Option<Arc<OsdChip>> {
+        if let Some(font) = fpv::texture(api, TEXTURE_OSD_FONT)
+            && (self.chip.is_none()
+                || self.rows != rows
+                || self.font != font.revision
+                || self.grid[..] != grid[..])
+        {
+            self.chip = Some(Arc::new(OsdChip::new(grid, rows, font.width, font.rgba)));
+            self.grid = grid.to_vec();
+            self.rows = rows;
+            self.font = font.revision;
+        }
+        self.chip.clone()
+    }
+}
+
+/// The OSD rasterised by libfpv, RGBA.
+struct OsdImage {
+    size: UVec2,
+    pixels: Vec<u8>,
+}
+
+/// The current TRYP Digital OSD and what it was drawn from: grid, size, style, rows, font
+/// revision.
+#[derive(Default)]
+struct OsdImageCache {
+    key: (Vec<u8>, UVec2, u32, u32, u32),
+    image: Option<Arc<OsdImage>>,
+}
+
+impl OsdImageCache {
+    fn get(&mut self, api: &Api, frame: &Frame, size: UVec2, style: u32) -> Arc<OsdImage> {
+        let font = fpv::texture(api, TEXTURE_OSD_FONT).map_or(0, |t| t.revision);
+        let key = (
+            frame.osd.to_vec(),
+            size,
+            style,
+            frame.video_feed.osd_rows,
+            font,
+        );
+        if let Some(image) = &self.image
+            && self.key == key
+        {
+            return image.clone();
+        }
+        let mut pixels = vec![0; (size.x * size.y * 4) as usize];
+        // SAFETY: the buffer holds size.y rows of size.x * 4 bytes
+        let result = unsafe {
+            (api.osd_render_rgba)(
+                frame,
+                pixels.as_mut_ptr(),
+                size.x,
+                size.y,
+                size.x * 4,
+                style as i32,
+            )
+        };
+        fpv::check("osd_render_rgba", result);
+        let image = Arc::new(OsdImage { size, pixels });
+        self.image = Some(image.clone());
+        self.key = key;
+        image
+    }
 }
 
 /// Fills [`VideoInput`] from the drone's frame and draws the OSD over the picture when it isn't
@@ -186,11 +253,9 @@ fn update(
     mut input: ResMut<VideoInput>,
     effect: Res<VideoEffect>,
     time: Res<Time<Real>>,
-    mut source: Local<ChipSource>,
-    mut osd_source: Local<OsdImageSource>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    mut chips: Local<ChipCache>,
+    mut osd_images: Local<OsdImageCache>,
+    mut assets: DrawAssets,
     window: Single<&Window, With<PrimaryWindow>>,
     layer: Single<(&mut DrawLayer, &mut Visibility), With<OsdLayer>>,
 ) {
@@ -208,63 +273,19 @@ fn update(
     if *effect != VideoEffect::Libfpv {
         feed.flags = 0;
     }
-
-    let chip = if osd_in_signal(&feed) {
-        let rows = osd_rows(&feed);
-        if let Some((width, _, revision, font)) = fpv::texture(api, TEXTURE_OSD_FONT) {
-            if source.chip.is_none()
-                || source.rows != rows
-                || source.font != revision
-                || source.grid[..] != frame.osd[..]
-            {
-                source.chip = Some(Arc::new(build_chip(&frame.osd, rows, width, font)));
-                source.grid = frame.osd.to_vec();
-                source.rows = rows;
-                source.font = revision;
-            }
-        }
-        source.chip.clone()
-    } else {
-        None
-    };
-
+    let chip = osd_in_signal(&feed)
+        .then(|| chips.get(api, &frame.osd, osd_rows(&feed)))
+        .flatten();
     let style = match *effect {
         VideoEffect::Libfpv if feed.flags == 0 => 0,
         _ => feed.osd_style,
     };
     let tryp = (*effect == VideoEffect::Tryp).then(|| {
         let size = (window.physical_size() / 2).max(UVec2::ONE);
-        let font = fpv::texture(api, TEXTURE_OSD_FONT).map_or(0, |t| t.2);
-        let key = (frame.osd.to_vec(), size, style, feed.osd_rows, font);
-        if osd_source.image.is_none() || osd_source.key != key {
-            let mut pixels = vec![0; (size.x * size.y * 4) as usize];
-            // SAFETY: the buffer holds size.y rows of size.x * 4 bytes
-            let result = unsafe {
-                (api.osd_render_rgba)(
-                    frame,
-                    pixels.as_mut_ptr(),
-                    size.x,
-                    size.y,
-                    size.x * 4,
-                    style as i32,
-                )
-            };
-            fpv::check("osd_render_rgba", result);
-            osd_source.image = Some(Arc::new(OsdImage { size, pixels }));
-            osd_source.key = key;
-        }
         (
-            osd_source.image.clone().expect("osd image"),
+            osd_images.get(api, frame, size, style),
             time.elapsed_secs_wrapped(),
         )
-    });
-
-    input.frame = Some(VideoFrame {
-        feed,
-        k: Vec2::new(frame.camera.distortion_k1, frame.camera.distortion_k2),
-        zoom: frame.camera.distortion_zoom,
-        chip: chip.clone(),
-        tryp: tryp.clone(),
     });
 
     // the OSD over the picture: digital (the goggles draw it) or effects off; not over the menu
@@ -275,16 +296,15 @@ fn update(
     } else {
         None
     };
-    fpv::draw_layer(
-        api,
-        data,
-        window.size(),
-        &mut layer,
-        &mut visibility,
-        &mut meshes,
-        &mut images,
-        &mut materials,
-    );
+    assets.draw(api, data, window.size(), &mut layer, &mut visibility);
+
+    input.frame = Some(VideoFrame {
+        feed,
+        k: Vec2::new(frame.camera.distortion_k1, frame.camera.distortion_k2),
+        zoom: frame.camera.distortion_zoom,
+        chip,
+        tryp,
+    });
 }
 
 fn extract(mut commands: Commands, input: Extract<Option<Res<VideoInput>>>) {
@@ -292,6 +312,8 @@ fn extract(mut commands: Commands, input: Extract<Option<Res<VideoInput>>>) {
         commands.insert_resource(input.clone());
     }
 }
+
+// --- rendering (render world)
 
 /// The shader's uniforms; the same order as `Params` in `video.wesl`.
 #[derive(ShaderType, Default, Clone, Copy)]
@@ -359,25 +381,33 @@ impl Target {
         }
     }
 
-    /// Keeps `slot` at `size`, recreating it otherwise; returns whether it was recreated.
-    fn ensure(
-        slot: &mut Option<Self>,
+    /// The target in `slot`, (re)created at `size` unless it has that size.
+    fn ensure<'a>(
+        slot: &'a mut Option<Self>,
         device: &RenderDevice,
         label: &'static str,
         size: UVec2,
         usage: TextureUsages,
-    ) -> bool {
-        if slot.as_ref().is_some_and(|t| t.size == size) {
-            return false;
+    ) -> &'a Self {
+        if slot.as_ref().is_none_or(|t| t.size != size) {
+            *slot = Some(Self::new(device, label, size, usage));
         }
-        *slot = Some(Self::new(device, label, size, usage));
-        true
+        slot.as_ref().expect("target")
     }
 
-    fn upload(&self, queue: &RenderQueue, pixels: &[u8]) {
+    /// An uploaded texture in `slot`, sized to `size` and filled with `pixels` (RGBA).
+    fn upload<'a>(
+        slot: &'a mut Option<Self>,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        label: &'static str,
+        size: UVec2,
+        pixels: &[u8],
+    ) -> &'a Self {
+        let target = Self::ensure(slot, device, label, size, TextureUsages::COPY_DST);
         queue.write_texture(
             TexelCopyTextureInfo {
-                texture: &self.texture,
+                texture: &target.texture,
                 mip_level: 0,
                 origin: Origin3d::ZERO,
                 aspect: TextureAspect::All,
@@ -385,29 +415,42 @@ impl Target {
             pixels,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(self.size.x * 4),
+                bytes_per_row: Some(size.x * 4),
                 rows_per_image: None,
             },
             Extent3d {
-                width: self.size.x,
-                height: self.size.y,
+                width: size.x,
+                height: size.y,
                 depth_or_array_layers: 1,
             },
         );
+        target
     }
 }
 
-/// Signal pipelines, by mode: lens only, analog, digital, the camera's sensor, the link's noise.
-const LENS: usize = 0;
-const SENSOR: usize = 3;
-const NOISE: usize = 4;
-const ENTRY_POINTS: [&str; 5] = [
+/// The signal's pipelines ([`Video::signal_pipelines`]), by entry point: the lens only, an analog
+/// field, a digital frame, the camera's sensor, the link's noise.
+const SIGNAL_ENTRY_POINTS: [&str; 5] = [
     "fs_lens",
     "fs_analog",
     "fs_digital",
     "fs_sensor",
     "fs_noise",
 ];
+const LENS: usize = 0;
+const ANALOG: usize = 1;
+const DIGITAL: usize = 2;
+const SENSOR: usize = 3;
+const NOISE: usize = 4;
+
+/// Uniforms, one buffer a pass.
+struct ParamBuffers {
+    noise: Buffer,
+    sensor: Buffer,
+    signal: Buffer,
+    present: Buffer,
+    tryp: Buffer,
+}
 
 #[derive(Resource)]
 struct Video {
@@ -416,22 +459,27 @@ struct Video {
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
     signal_pipelines: [CachedRenderPipelineId; 5],
+    /// `fs_present` and `fs_tryp`, which draw onto the view, by its format.
     present_pipelines: HashMap<TextureFormat, CachedRenderPipelineId>,
     tryp_pipelines: HashMap<TextureFormat, CachedRenderPipelineId>,
-    /// Uniforms per pass: noise, sensor, signal, present, TRYP Digital.
-    buffers: [Buffer; 5],
+    buffers: ParamBuffers,
+    /// Bound in place of the textures a pass doesn't read.
     dummy: Target,
-    /// The signal, ping-pong: `signal[cur]` is the latest.
+    /// The signal, ping-pong: `signal[cur]` is the latest, if `have`.
     signal: [Option<Target>; 2],
     cur: usize,
     have: bool,
+    /// The field and flags `signal[cur]` was drawn for.
     field: u32,
     flags: u32,
     sensor: Option<Target>,
     noise: Option<Target>,
+    /// The feed's per-line data (`VideoFeed::lines`).
     lines: Option<Target>,
+    /// The OSD chip's picture, uploaded from `chip`.
     osd: Option<Target>,
     chip: Option<Arc<OsdChip>>,
+    /// TRYP Digital's OSD, uploaded from `tryp_image`.
     tryp_osd: Option<Target>,
     tryp_image: Option<Arc<OsdImage>>,
 }
@@ -465,7 +513,7 @@ fn setup(
         ..default()
     });
     let shader: Handle<Shader> = asset_server.load(SHADER);
-    let signal_pipelines = ENTRY_POINTS.map(|entry| {
+    let signal_pipelines = SIGNAL_ENTRY_POINTS.map(|entry| {
         pipeline_cache.queue_render_pipeline(pipeline_descriptor(
             &layout,
             &shader,
@@ -474,14 +522,14 @@ fn setup(
             TextureFormat::Rgba8Unorm,
         ))
     });
-    let buffers = std::array::from_fn(|_| {
+    let buffer = || {
         device.create_buffer(&BufferDescriptor {
             label: Some("video_params"),
             size: Params::min_size().get(),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
-    });
+    };
     commands.insert_resource(Video {
         layout,
         sampler,
@@ -490,7 +538,13 @@ fn setup(
         signal_pipelines,
         present_pipelines: HashMap::default(),
         tryp_pipelines: HashMap::default(),
-        buffers,
+        buffers: ParamBuffers {
+            noise: buffer(),
+            sensor: buffer(),
+            signal: buffer(),
+            present: buffer(),
+            tryp: buffer(),
+        },
         dummy: Target::new(&device, "video_dummy", UVec2::ONE, TextureUsages::empty()),
         signal: [None, None],
         cur: 0,
@@ -532,55 +586,110 @@ fn pipeline_descriptor(
     }
 }
 
-/// One fullscreen pass: writes `params` to `buffer`, binds `textures` (scene, osd, lines,
-/// history, noise) and draws into `target`.
-#[allow(clippy::too_many_arguments)]
-fn pass(
-    ctx: &mut RenderContext,
-    device: &RenderDevice,
-    queue: &RenderQueue,
-    video: &Video,
-    layout: &bevy::render::render_resource::BindGroupLayout,
-    pipeline: &RenderPipeline,
-    buffer: &Buffer,
-    params: &Params,
-    textures: [&TextureView; 5],
-    target: &TextureView,
-) {
-    let mut bytes = UniformBuffer::new(Vec::<u8>::new());
-    bytes.write(params).expect("video params");
-    queue.write_buffer(buffer, 0, bytes.as_ref());
-    let bind_group = device.create_bind_group(
-        "video_bind_group",
-        layout,
-        &BindGroupEntries::sequential((
-            textures[0],
-            textures[1],
-            textures[2],
-            textures[3],
-            textures[4],
-            &video.sampler,
-            buffer.as_entire_binding(),
-        )),
-    );
-    let mut pass = ctx
-        .command_encoder()
-        .begin_render_pass(&RenderPassDescriptor {
-            label: Some("video"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &*bind_group, &[]);
-    pass.draw(0..3, 0..1);
+/// The textures a pass reads, in `video.wesl`'s bindings; the dummy for the others.
+#[derive(Default)]
+struct Inputs<'a> {
+    scene: Option<&'a TextureView>,
+    osd: Option<&'a TextureView>,
+    lines: Option<&'a TextureView>,
+    history: Option<&'a TextureView>,
+    noise: Option<&'a TextureView>,
+}
+
+/// What every fullscreen pass binds.
+struct Passes<'a> {
+    device: &'a RenderDevice,
+    queue: &'a RenderQueue,
+    layout: &'a BindGroupLayout,
+    sampler: &'a Sampler,
+    dummy: &'a TextureView,
+}
+
+impl Passes<'_> {
+    /// One fullscreen pass: writes `params` to `buffer`, binds `inputs` and draws into `target`.
+    fn draw(
+        &self,
+        ctx: &mut RenderContext,
+        pipeline: &RenderPipeline,
+        buffer: &Buffer,
+        params: &Params,
+        inputs: Inputs,
+        target: &TextureView,
+    ) {
+        let mut bytes = UniformBuffer::new(Vec::<u8>::new());
+        bytes.write(params).expect("video params");
+        self.queue.write_buffer(buffer, 0, bytes.as_ref());
+        let [scene, osd, lines, history, noise] = [
+            inputs.scene,
+            inputs.osd,
+            inputs.lines,
+            inputs.history,
+            inputs.noise,
+        ]
+        .map(|v| v.unwrap_or(self.dummy));
+        let bind_group = self.device.create_bind_group(
+            "video_bind_group",
+            self.layout,
+            &BindGroupEntries::sequential((
+                scene,
+                osd,
+                lines,
+                history,
+                noise,
+                self.sampler,
+                buffer.as_entire_binding(),
+            )),
+        );
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("video"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations::default(),
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &*bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Where the picture goes on a `screen`-sized view: the camera's aspect with black bars (the
+/// resolution effect), or all of it. Returns the rectangle (x, y, width, height; y up), the
+/// picture's aspect, and the aspect it is shown at.
+fn picture_rect(feed: &VideoFeed, res: bool, screen: Vec2) -> (Vec4, f32, f32) {
+    let mut rect = Vec4::new(0.0, 0.0, screen.x, screen.y);
+    let mut pic_aspect = screen.x / screen.y;
+    let shown = if feed.display_aspect > 0.1 {
+        feed.display_aspect
+    } else if feed.picture_aspect > 0.1 {
+        feed.picture_aspect
+    } else {
+        4.0 / 3.0
+    };
+    if res && feed.picture_aspect > 0.1 {
+        pic_aspect = feed.picture_aspect;
+        if screen.x / screen.y > shown {
+            rect.z = screen.y * shown;
+            rect.x = (screen.x - rect.z) * 0.5;
+        } else {
+            rect.w = screen.x / shown;
+            rect.y = (screen.y - rect.w) * 0.5;
+        }
+    }
+    (rect, pic_aspect, shown)
+}
+
+/// `value` unless it is at most `min`, else `default`.
+fn above(value: f32, min: f32, default: f32) -> f32 {
+    if value > min { value } else { default }
 }
 
 fn render(
@@ -627,6 +736,13 @@ fn render(
         return;
     };
     let layout = pipeline_cache.get_bind_group_layout(&video.layout);
+    let passes = Passes {
+        device: &device,
+        queue: &queue,
+        layout: &layout,
+        sampler: &video.sampler,
+        dummy: &video.dummy.view,
+    };
 
     let vf = &frame.feed;
     let flags = vf.flags;
@@ -634,10 +750,10 @@ fn render(
     let res = flags & VIDEO_FEED_RESOLUTION != 0;
     let mode = match (flags, vf.system == VIDEO_DIGITAL) {
         (0, _) => LENS,
-        (_, false) => 1,
-        (_, true) => 2,
+        (_, false) => ANALOG,
+        (_, true) => DIGITAL,
     };
-    let osd_in = mode == 1 && frame.chip.is_some();
+    let osd_in = mode == ANALOG && frame.chip.is_some();
     let active = active_lines(vf);
     let total = if vf.system == VIDEO_PAL { 313 } else { 263 };
     let samples = if (1..=4096).contains(&vf.raster_width) {
@@ -646,91 +762,64 @@ fn render(
         720
     };
 
-    // the picture on the screen: the camera's aspect with black bars, or all of it
     let size = view_target.main_texture().size();
-    let fb = Vec2::new(size.width as f32, size.height as f32);
-    let mut rect = Vec4::new(0.0, 0.0, fb.x, fb.y);
-    let mut pic_aspect = fb.x / fb.y;
-    let shown = if vf.display_aspect > 0.1 {
-        vf.display_aspect
-    } else if vf.picture_aspect > 0.1 {
-        vf.picture_aspect
-    } else {
-        4.0 / 3.0
-    };
-    if res && vf.picture_aspect > 0.1 {
-        pic_aspect = vf.picture_aspect;
-        if fb.x / fb.y > shown {
-            rect.z = fb.y * shown;
-            rect.x = (fb.x - rect.z) * 0.5;
-        } else {
-            rect.w = fb.x / shown;
-            rect.y = (fb.y - rect.w) * 0.5;
-        }
-    }
+    let screen = Vec2::new(size.width as f32, size.height as f32);
+    let (rect, pic_aspect, shown) = picture_rect(vf, res, screen);
     // the signal's raster: an analog field, a digital frame, or the screen's pixels
     let raster = match (res, mode) {
-        (true, 1) => UVec2::new(vf.raster_width * UP, active * UP),
-        (true, 2) => UVec2::new(vf.raster_width, vf.raster_height),
+        (true, ANALOG) => UVec2::new(vf.raster_width * UP, active * UP),
+        (true, DIGITAL) => UVec2::new(vf.raster_width, vf.raster_height),
         _ => UVec2::new(rect.z as u32, rect.w as u32),
     }
     .max(UVec2::ONE);
 
     let usage = TextureUsages::RENDER_ATTACHMENT;
-    let mut resized = false;
-    for slot in &mut video.signal {
-        resized |= Target::ensure(slot, &device, "video_signal", raster, usage);
-    }
-    if resized {
+    if video
+        .signal
+        .iter()
+        .any(|t| t.as_ref().is_none_or(|t| t.size != raster))
+    {
+        video.signal = [(); 2].map(|_| Some(Target::new(&device, "video_signal", raster, usage)));
         video.have = false;
     }
 
     let post_process = view_target.post_process_write();
     let fresh = !video.have || flags == 0 || vf.field != video.field || flags != video.flags;
-    let hold = mode == 2 && noise && vf.frozen != 0 && video.have;
-    let lens = Vec2::new(frame.k.x, frame.k.y);
+    let hold = mode == DIGITAL && noise && vf.frozen != 0 && video.have;
     let zoom = if frame.zoom > 0.0 { frame.zoom } else { 1.0 };
-    let scene_aspect = fb.x / fb.y;
-    let luma_cycles = if vf.luma_cycles > 1.0 {
-        vf.luma_cycles
-    } else {
-        250.0
-    };
+    let scene_aspect = screen.x / screen.y;
+    let luma_cycles = above(vf.luma_cycles, 1.0, 250.0);
 
     if fresh && !hold {
         if osd_in {
-            let chip = frame.chip.clone().expect("osd_in");
-            if !video.chip.as_ref().is_some_and(|c| Arc::ptr_eq(c, &chip)) {
-                let size = UVec2::new(360, chip.lines);
-                Target::ensure(
+            let chip = frame.chip.as_ref().expect("osd_in");
+            if !video.chip.as_ref().is_some_and(|c| Arc::ptr_eq(c, chip)) {
+                let size = UVec2::new(CHIP_WIDTH as u32, chip.lines);
+                Target::upload(
                     &mut video.osd,
                     &device,
+                    &queue,
                     "video_osd",
                     size,
-                    TextureUsages::COPY_DST,
+                    &chip.pixels,
                 );
-                video.osd.as_ref().unwrap().upload(&queue, &chip.pixels);
-                video.chip = Some(chip);
+                video.chip = Some(chip.clone());
             }
         }
-        if noise && mode == 1 {
+        let line_noise = noise && mode == ANALOG;
+        if line_noise {
             let count = vf.line_count.clamp(1, 320);
-            let size = UVec2::new(2, count);
-            Target::ensure(
+            let lines = Target::upload(
                 &mut video.lines,
                 &device,
+                &queue,
                 "video_lines",
-                size,
-                TextureUsages::COPY_DST,
+                UVec2::new(2, count),
+                &vf.lines[..count as usize * 8],
             );
-            video
-                .lines
-                .as_ref()
-                .unwrap()
-                .upload(&queue, &vf.lines[..count as usize * 8]);
             // the link's noise at the signal's own samples and lines, once a field
             let size = UVec2::new(2 * samples, total);
-            Target::ensure(&mut video.noise, &device, "video_noise", size, usage);
+            let target = Target::ensure(&mut video.noise, &device, "video_noise", size, usage);
             let params = Params {
                 raster: size.as_vec2(),
                 samples: samples as f32,
@@ -738,47 +827,46 @@ fn render(
                 luma_cycles,
                 ..default()
             };
-            let d = &video.dummy.view;
-            pass(
+            passes.draw(
                 &mut ctx,
-                &device,
-                &queue,
-                video,
-                &layout,
                 signal_pipelines[NOISE],
-                &video.buffers[0],
+                &video.buffers.noise,
                 &params,
-                [d, d, &video.lines.as_ref().unwrap().view, d, d],
-                &video.noise.as_ref().unwrap().view,
+                Inputs {
+                    lines: Some(&lines.view),
+                    ..default()
+                },
+                &target.view,
             );
         }
         // the camera's sensor: the scene through the lens at the camera's own pixels
-        let sensor = res && mode == 1;
-        if sensor {
+        let sensor = res && mode == ANALOG;
+        let sensor_view = if sensor {
             let size = UVec2::new(raster.x * 4 / 3, 2 * active * UP);
-            Target::ensure(&mut video.sensor, &device, "video_sensor", size, usage);
+            let target = Target::ensure(&mut video.sensor, &device, "video_sensor", size, usage);
             let params = Params {
                 raster: size.as_vec2(),
                 pic_aspect,
                 scene_aspect,
-                k: lens,
+                k: frame.k,
                 zoom,
                 ..default()
             };
-            let d = &video.dummy.view;
-            pass(
+            passes.draw(
                 &mut ctx,
-                &device,
-                &queue,
-                video,
-                &layout,
                 signal_pipelines[SENSOR],
-                &video.buffers[1],
+                &video.buffers.sensor,
                 &params,
-                [post_process.source, d, d, d, d],
-                &video.sensor.as_ref().unwrap().view,
+                Inputs {
+                    scene: Some(post_process.source),
+                    ..default()
+                },
+                &target.view,
             );
-        }
+            Some(&target.view)
+        } else {
+            None
+        };
         let next = if video.have { 1 - video.cur } else { video.cur };
         let params = Params {
             rect,
@@ -794,7 +882,7 @@ fn render(
                 Vec4::ZERO
             },
             raster: raster.as_vec2(),
-            k: lens,
+            k: frame.k,
             digital: Vec2::new(
                 if vf.raster_width > 0 {
                     vf.raster_width
@@ -815,16 +903,8 @@ fn render(
             zoom,
             direct: sensor as u32 as f32,
             luma_cycles,
-            chroma_cycles: if vf.chroma_cycles > 1.0 {
-                vf.chroma_cycles
-            } else {
-                53.0
-            },
-            subcarrier: if vf.subcarrier_cycles > 1.0 {
-                vf.subcarrier_cycles
-            } else {
-                188.5
-            },
+            chroma_cycles: above(vf.chroma_cycles, 1.0, 53.0),
+            subcarrier: above(vf.subcarrier_cycles, 1.0, 188.5),
             sharpen: vf.sharpening,
             parity: (vf.field_parity & 1) as f32,
             roll: vf.roll,
@@ -833,44 +913,30 @@ fn render(
             total_lines: total as f32,
             blocks: vf.block_errors,
             softness: if noise { vf.softness } else { 0.0 },
-            osd_lines: (18 * osd_rows(vf)) as f32,
+            osd_lines: (CHAR_HEIGHT as u32 * osd_rows(vf)) as f32,
             osd_aspect: shown,
             samples: samples as f32,
             ..default()
         };
-        let d = &video.dummy.view;
-        let scene = if sensor {
-            &video.sensor.as_ref().unwrap().view
-        } else {
-            post_process.source
-        };
-        let osd = match (osd_in, &video.osd) {
-            (true, Some(t)) => &t.view,
-            _ => d,
-        };
-        let (lines, noise_view) = match (noise && mode == 1, &video.lines, &video.noise) {
-            (true, Some(l), Some(n)) => (&l.view, &n.view),
-            _ => (d, d),
+        let (lines, noise_view) = match (line_noise, &video.lines, &video.noise) {
+            (true, Some(l), Some(n)) => (Some(&l.view), Some(&n.view)),
+            _ => (None, None),
         };
         let [a, b] = &video.signal;
         let (target, history) = if next == 0 { (a, b) } else { (b, a) };
-        pass(
+        passes.draw(
             &mut ctx,
-            &device,
-            &queue,
-            video,
-            &layout,
             signal_pipelines[mode],
-            &video.buffers[2],
+            &video.buffers.signal,
             &params,
-            [
-                scene,
-                osd,
+            Inputs {
+                scene: Some(sensor_view.unwrap_or(post_process.source)),
+                osd: video.osd.as_ref().filter(|_| osd_in).map(|t| &t.view),
                 lines,
-                &history.as_ref().unwrap().view,
-                noise_view,
-            ],
-            &target.as_ref().unwrap().view,
+                history: history.as_ref().map(|t| &t.view),
+                noise: noise_view,
+            },
+            &target.as_ref().expect("signal").view,
         );
         video.cur = next;
         video.have = true;
@@ -882,24 +948,26 @@ fn render(
     let params = Params {
         rect,
         rows: Vec2::new(
-            if res && mode == 1 { active as f32 } else { 0.0 },
+            if res && mode == ANALOG {
+                active as f32
+            } else {
+                0.0
+            },
             (vf.field_parity & 1) as f32,
         ),
         tex_size: raster.as_vec2(),
-        target_size: fb,
+        target_size: screen,
         ..default()
     };
-    let d = &video.dummy.view;
-    pass(
+    passes.draw(
         &mut ctx,
-        &device,
-        &queue,
-        video,
-        &layout,
         present,
-        &video.buffers[3],
+        &video.buffers.present,
         &params,
-        [&video.signal[video.cur].as_ref().unwrap().view, d, d, d, d],
+        Inputs {
+            scene: video.signal[video.cur].as_ref().map(|t| &t.view),
+            ..default()
+        },
         post_process.destination,
     );
 
@@ -912,18 +980,14 @@ fn render(
         .as_ref()
         .is_some_and(|i| Arc::ptr_eq(i, image))
     {
-        Target::ensure(
+        Target::upload(
             &mut video.tryp_osd,
             &device,
+            &queue,
             "video_tryp_osd",
             image.size,
-            TextureUsages::COPY_DST,
+            &image.pixels,
         );
-        video
-            .tryp_osd
-            .as_ref()
-            .unwrap()
-            .upload(&queue, &image.pixels);
         video.tryp_image = Some(image.clone());
     }
     let post_process = view_target.post_process_write();
@@ -931,22 +995,16 @@ fn render(
         seed: *time,
         ..default()
     };
-    pass(
+    passes.draw(
         &mut ctx,
-        &device,
-        &queue,
-        video,
-        &layout,
         tryp,
-        &video.buffers[4],
+        &video.buffers.tryp,
         &params,
-        [
-            post_process.source,
-            &video.tryp_osd.as_ref().unwrap().view,
-            d,
-            d,
-            d,
-        ],
+        Inputs {
+            scene: Some(post_process.source),
+            osd: video.tryp_osd.as_ref().map(|t| &t.view),
+            ..default()
+        },
         post_process.destination,
     );
 }

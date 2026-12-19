@@ -1,6 +1,9 @@
 //! Minimal glTF 2.0 binary (.glb) writer.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
 
 use serde_json::{Map, Value, json};
 
@@ -60,7 +63,7 @@ impl Gltf {
         target: u32,
         components: usize,
     ) -> usize {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         let view = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": data.len(), "target": target});
@@ -71,8 +74,10 @@ impl Gltf {
         });
         if components > 0 {
             let v: Vec<f64> = data
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64)
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&c| f32::from_le_bytes(c) as f64)
                 .collect();
             let min: Vec<f64> = (0..components)
                 .map(|k| {
@@ -122,70 +127,43 @@ impl Gltf {
     /// their images: Bevy's glTF loader loads every texture, as sRGB unless a material uses it as a normal map, so
     /// an orphaned normal map could win the load of a path another file uses as linear data.
     fn prune_textures(&mut self) {
-        const SLOTS: [(Option<&str>, &str); 5] = [
-            (Some("pbrMetallicRoughness"), "baseColorTexture"),
-            (Some("pbrMetallicRoughness"), "metallicRoughnessTexture"),
-            (None, "normalTexture"),
-            (None, "occlusionTexture"),
-            (None, "emissiveTexture"),
-        ];
-        let mut keep = std::collections::BTreeSet::new();
-        for m in self.j["materials"].as_array().unwrap() {
-            for (parent, slot) in SLOTS {
-                let holder = match parent {
-                    Some(p) => m.get(p),
-                    None => Some(m),
-                };
-                if let Some(t) = holder.and_then(|h| h.get(slot)) {
-                    keep.insert(t["index"].as_u64().unwrap() as usize);
-                }
-            }
-        }
-        let tex_map: HashMap<usize, usize> = keep
+        let index = |v: &Value| v.as_u64().unwrap() as usize;
+        let mut keep = BTreeSet::new();
+        texture_refs(self.list("materials"), |t| {
+            keep.insert(index(&t["index"]));
+        });
+        let textures = std::mem::take(self.list("textures"));
+        let images = std::mem::take(self.list("images"));
+        let sources: BTreeSet<usize> = keep
             .iter()
-            .enumerate()
-            .map(|(new, &old)| (old, new))
+            .map(|&i| index(&textures[i]["source"]))
             .collect();
-        let textures = self.j["textures"].as_array().unwrap().clone();
-        let imgs: std::collections::BTreeSet<usize> = keep
-            .iter()
-            .map(|&i| textures[i]["source"].as_u64().unwrap() as usize)
-            .collect();
-        let img_map: HashMap<usize, usize> = imgs
-            .iter()
-            .enumerate()
-            .map(|(new, &old)| (old, new))
-            .collect();
-        let new_textures: Vec<Value> = keep
+        let renumber = |set: &BTreeSet<usize>| -> HashMap<usize, usize> {
+            set.iter()
+                .enumerate()
+                .map(|(new, &old)| (old, new))
+                .collect()
+        };
+        let (tex_map, img_map) = (renumber(&keep), renumber(&sources));
+        *self.list("images") = sources.iter().map(|&i| images[i].clone()).collect();
+        *self.list("textures") = keep
             .iter()
             .map(|&i| {
                 let mut t = textures[i].clone();
-                t["source"] = json!(img_map[&(t["source"].as_u64().unwrap() as usize)]);
+                t["source"] = json!(img_map[&index(&t["source"])]);
                 t
             })
             .collect();
-        let images = self.j["images"].as_array().unwrap().clone();
-        self.j["images"] = Value::Array(imgs.iter().map(|&i| images[i].clone()).collect());
-        self.j["textures"] = Value::Array(new_textures);
-        for m in self.list("materials") {
-            for (parent, slot) in SLOTS {
-                let holder = match parent {
-                    Some(p) => m.get_mut(p),
-                    None => Some(&mut *m),
-                };
-                if let Some(t) = holder.and_then(|h| h.get_mut(slot)) {
-                    let old = t["index"].as_u64().unwrap() as usize;
-                    t["index"] = json!(tex_map[&old]);
-                }
-            }
-        }
+        texture_refs(self.list("materials"), |t| {
+            t["index"] = json!(tex_map[&index(&t["index"])]);
+        });
         self.images.clear();
         self.textures.clear();
     }
 
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
         self.prune_textures();
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         self.j["buffers"][0]["byteLength"] = json!(self.bin.len());
@@ -196,7 +174,7 @@ impl Gltf {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut js = serde_json::to_vec(&out).unwrap();
-        while js.len() % 4 != 0 {
+        while !js.len().is_multiple_of(4) {
             js.push(b' ');
         }
         let mut f = Vec::with_capacity(28 + js.len() + self.bin.len());
@@ -210,6 +188,24 @@ impl Gltf {
         f.extend(0x004E4942u32.to_le_bytes());
         f.extend(&self.bin);
         std::fs::write(path, f)
+    }
+}
+
+/// Calls `f` with every texture reference (`{"index": ..}`) of the materials.
+fn texture_refs(materials: &mut [Value], mut f: impl FnMut(&mut Value)) {
+    for m in materials {
+        if let Some(pbr) = m.get_mut("pbrMetallicRoughness") {
+            for slot in ["baseColorTexture", "metallicRoughnessTexture"] {
+                if let Some(t) = pbr.get_mut(slot) {
+                    f(t);
+                }
+            }
+        }
+        for slot in ["normalTexture", "occlusionTexture", "emissiveTexture"] {
+            if let Some(t) = m.get_mut(slot) {
+                f(t);
+            }
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 //! (`[settings]`, see `menu`). Plain `key = value` lines under `[section]` headers; values are taken as written,
 //! without quoting or escapes. Writing a section keeps the others.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write};
 
 use crate::paths;
 
@@ -43,24 +43,25 @@ pub fn get(section_name: &str, key: &str) -> Option<String> {
 /// Sets entries of a section and writes the file.
 pub fn set(section_name: &str, entries: &[(&str, String)]) -> std::io::Result<()> {
     let mut sections = read();
-    let index = match sections.iter().position(|(n, _)| n == section_name) {
-        Some(i) => i,
-        None => {
+    let index = sections
+        .iter()
+        .position(|(n, _)| n == section_name)
+        .unwrap_or_else(|| {
             sections.push((section_name.to_owned(), BTreeMap::new()));
             sections.len() - 1
-        }
-    };
+        });
+    let section = &mut sections[index].1;
     for (key, value) in entries {
-        sections[index].1.insert((*key).to_owned(), value.clone());
+        section.insert((*key).to_owned(), value.clone());
     }
     let mut text = String::new();
     for (name, entries) in &sections {
         if !text.is_empty() {
             text.push('\n');
         }
-        text.push_str(&format!("[{name}]\n"));
+        let _ = writeln!(text, "[{name}]");
         for (key, value) in entries {
-            text.push_str(&format!("{key} = {value}\n"));
+            let _ = writeln!(text, "{key} = {value}");
         }
     }
     std::fs::create_dir_all(paths::home())?;

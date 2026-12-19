@@ -32,52 +32,58 @@ impl Texture {
             .get_or_init(|| dxt_decode(&self.data, self.w, self.h, self.dxt5))
     }
 
+    fn pixels(&self) -> &[[u8; 4]] {
+        self.rgba().as_chunks().0
+    }
+
+    /// Mean of channel `c`, 0-255.
+    fn channel_mean(&self, c: usize) -> f64 {
+        let sum: u64 = self.pixels().iter().map(|px| px[c] as u64).sum();
+        sum as f64 / (self.w * self.h) as f64
+    }
+
     pub fn has_alpha(&self) -> bool {
-        self.rgba().chunks_exact(4).any(|p| p[3] < 255)
+        self.pixels().iter().any(|p| p[3] < 255)
     }
 
     /// Translucent rather than a cut-out: a quarter of the pixels or more with partial alpha (glass, gauze), or
     /// partial values in another channel used as a mask.
     pub fn soft_alpha(&self, channel: usize) -> bool {
-        let p = self.rgba();
-        let n = p.len() / 4;
-        p.chunks_exact(4)
+        let p = self.pixels();
+        p.iter()
             .filter(|px| 24 < px[channel] && px[channel] < 232)
             .count()
             * 4
-            >= n
+            >= p.len()
     }
 
     /// An RGB tangent-space normal map: bluish violet, red and green around mid grey, blue high.
     pub fn looks_normal(&self) -> bool {
         *self.normal.get_or_init(|| {
-            let p = self.rgba();
-            let n = (self.w * self.h) as f64;
-            let sum = |c: usize| p.chunks_exact(4).map(|px| px[c] as u64).sum::<u64>() as f64 / n;
-            let (r, g, b) = (sum(0), sum(1), sum(2));
-            let min_b = p.chunks_exact(4).map(|px| px[2]).min().unwrap_or(0);
+            let (r, g, b) = (
+                self.channel_mean(0),
+                self.channel_mean(1),
+                self.channel_mean(2),
+            );
+            let min_b = self.pixels().iter().map(|px| px[2]).min().unwrap_or(0);
             (r - 128.0).abs() < 24.0 && (g - 128.0).abs() < 24.0 && b > 200.0 && min_b > 100
         })
     }
 
     /// Mean RGBA, 0-1.
     pub fn mean(&self) -> [f64; 4] {
-        let p = self.rgba();
-        let n = (self.w * self.h) as f64;
-        std::array::from_fn(|c| {
-            p.chunks_exact(4).map(|px| px[c] as u64).sum::<u64>() as f64 / n / 255.0
-        })
+        std::array::from_fn(|c| self.channel_mean(c) / 255.0)
     }
 
-    /// A small flat-colour texture (32×32 white or grey) that fills a slot without adding detail.
+    /// A small flat-colour texture (32?32 white or grey) that fills a slot without adding detail.
     pub fn placeholder(&self) -> bool {
         if self.w.max(self.h) > 64 {
             return false;
         }
-        let p = self.rgba();
+        let p = self.pixels();
         (0..3).all(|c| {
             let (lo, hi) = p
-                .chunks_exact(4)
+                .iter()
                 .fold((255u8, 0u8), |(lo, hi), px| (lo.min(px[c]), hi.max(px[c])));
             (hi as i32 - lo as i32) < 24
         })
@@ -87,17 +93,16 @@ impl Texture {
     pub fn cutout_mask(&self) -> Option<&Mask> {
         self.mask
             .get_or_init(|| {
-                let p = self.rgba();
-                let n = self.w * self.h;
-                let grey = p.chunks_exact(4).all(|px| {
+                let p = self.pixels();
+                let grey = p.iter().all(|px| {
                     (px[0] as i32 - px[1] as i32).abs() < 16
                         && (px[0] as i32 - px[2] as i32).abs() < 16
                         && px[3] == 255
                 });
-                let dark = p.chunks_exact(4).filter(|px| px[0] < 40).count();
-                let light = p.chunks_exact(4).filter(|px| px[0] >= 128).count();
-                (grey && dark.min(light) > n / 20)
-                    .then(|| (self.w, self.h, p.chunks_exact(4).map(|px| px[0]).collect()))
+                let dark = p.iter().filter(|px| px[0] < 40).count();
+                let light = p.iter().filter(|px| px[0] >= 128).count();
+                (grey && dark.min(light) > self.w * self.h / 20)
+                    .then(|| (self.w, self.h, p.iter().map(|px| px[0]).collect()))
             })
             .as_ref()
     }
@@ -161,7 +166,8 @@ fn dxt_decode(data: &[u8], w: usize, h: usize, dxt5: bool) -> Vec<u8> {
         for bx in 0..bw {
             let mut al = [0u32; 8];
             let mut abits = 0u64;
-            let co;
+            // DXT5: an alpha block, then the colour block
+            let co = if dxt5 { o + 8 } else { o };
             if dxt5 {
                 let (a0, a1) = (byte(o) as u32, byte(o + 1) as u32);
                 abits = (0..6).map(|k| (byte(o + 2 + k) as u64) << (8 * k)).sum();
@@ -178,9 +184,6 @@ fn dxt_decode(data: &[u8], w: usize, h: usize, dxt5: bool) -> Vec<u8> {
                     al[6] = 0;
                     al[7] = 255;
                 }
-                co = o + 8;
-            } else {
-                co = o;
             }
             let c0 = u16::from_le_bytes([byte(co), byte(co + 1)]);
             let c1 = u16::from_le_bytes([byte(co + 2), byte(co + 3)]);
@@ -267,16 +270,14 @@ pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
             _ => v as f32 / 255.0,
         }
     };
-    let mut level: Vec<[f32; 4]> = rgba
-        .chunks_exact(4)
+    let pixels: &[[u8; 4]] = rgba.as_chunks().0;
+    let mut level: Vec<[f32; 4]> = pixels
+        .iter()
         .map(|p| std::array::from_fn(|c| decode(c, p[c])))
         .collect();
     // cut-outs: some alpha, mostly hard edges
-    let alpha_n = rgba.chunks_exact(4).filter(|p| p[3] < 128).count();
-    let partial = rgba
-        .chunks_exact(4)
-        .filter(|p| 24 < p[3] && p[3] < 232)
-        .count();
+    let alpha_n = pixels.iter().filter(|p| p[3] < 128).count();
+    let partial = pixels.iter().filter(|p| 24 < p[3] && p[3] < 232).count();
     let n0 = w * h;
     let coverage = (0 < alpha_n && alpha_n < n0 && partial * 4 < n0)
         .then(|| (n0 - alpha_n) as f32 / n0 as f32);
@@ -364,12 +365,12 @@ fn write_ktx2(w: usize, h: usize, levels: &[Vec<u8>]) -> Vec<u8> {
     let mut dfd = Vec::with_capacity(92);
     dfd.extend(92u32.to_le_bytes());
     dfd.extend(0u32.to_le_bytes()); // vendor Khronos, type basic
-    dfd.extend((2u32 | 88 << 16).to_le_bytes()); // version 2, block size
+    dfd.extend((2u32 | (88 << 16)).to_le_bytes()); // version 2, block size
     dfd.extend([1, 1, 1, 0]); // RGBSDA, BT.709, linear, straight alpha
     dfd.extend([0u8; 4]); // 1x1x1x1 texel block
     dfd.extend([4u8, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
     for (i, channel) in [0u32, 1, 2, 15].into_iter().enumerate() {
-        dfd.extend((i as u32 * 8 | 7 << 16 | channel << 24).to_le_bytes());
+        dfd.extend(((i as u32 * 8) | (7 << 16) | (channel << 24)).to_le_bytes());
         dfd.extend(0u32.to_le_bytes());
         dfd.extend(0u32.to_le_bytes());
         dfd.extend(255u32.to_le_bytes());
@@ -427,7 +428,7 @@ pub fn normal_map(tex: &Texture) -> Vec<u8> {
     if tex.looks_normal() {
         return p;
     }
-    for px in p.chunks_exact_mut(4) {
+    for px in p.as_chunks_mut::<4>().0 {
         let (x, y) = (px[3] as f64 / 127.5 - 1.0, px[1] as f64 / 127.5 - 1.0);
         let z = (1.0 - x * x - y * y).max(0.0).sqrt();
         px[0] = px[3];
@@ -440,7 +441,7 @@ pub fn normal_map(tex: &Texture) -> Vec<u8> {
 /// Car paint: `tint` (gamma, 0-1) under the texture, lerped by its alpha; opaque.
 pub fn painted(tex: &Texture, tint: [f64; 4]) -> Vec<u8> {
     let mut p = tex.rgba().to_vec();
-    for px in p.chunks_exact_mut(4) {
+    for px in p.as_chunks_mut::<4>().0 {
         let a = px[3] as f64 / 255.0;
         for c in 0..3 {
             let paint = tint[c].clamp(0.0, 1.0) * 255.0;

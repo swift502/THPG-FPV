@@ -2,8 +2,8 @@
 //! neighbouring bridges poke into the Washington Park bridge tunnel. Inside the
 //! tunnel (the boxes in `tunnel.json`, default in `data/`, see `paths`) they're hidden.
 //!
-//! In report mode (dev builds), B starts a box at the camera, which then grows to wherever the camera flies;
-//! B again saves it. Backspace cancels the box being drawn, or removes the last
+//! In report mode (dev builds), B starts a box at the camera, which then grows to wherever the
+//! camera flies; B again saves it. Backspace cancels the box being drawn, or removes the last
 //! saved one.
 
 use bevy::prelude::*;
@@ -93,11 +93,10 @@ fn edit(
             }
         }
     }
-    if keys.just_pressed(KeyCode::Backspace) {
-        if start.0.take().is_none() && boxes.0.pop().is_some() {
-            save(&boxes);
-            info!("tunnel box removed, {} left", boxes.0.len());
-        }
+    if keys.just_pressed(KeyCode::Backspace) && start.0.take().is_none() && boxes.0.pop().is_some()
+    {
+        save(&boxes);
+        info!("tunnel box removed, {} left", boxes.0.len());
     }
 }
 

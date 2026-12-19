@@ -1,8 +1,11 @@
 //! The game's layered materials: a base texture plus up to three layers lerped
 //! over it through mask textures and vertex alpha, each on its own UV set,
 //! scale and tint. The converter writes the recipe into the glTF material
-//! extras (`thpg_layers`); [`swap_in`] replaces such meshes' `StandardMaterial`
-//! with this extension of it, drawn by `layers.wesl`.
+//! extras (`thpg_layers`); `world.rs` replaces such meshes' `StandardMaterial`
+//! with this extension of it ([`LayeredCache::material`]), drawn by `layers.wesl`.
+//!
+//! Also the non-bindless wrapper blended materials draw through ([`Unbindless`], [`BlendCache`]), and the glTF
+//! extras flags.
 
 use std::collections::HashMap;
 
@@ -22,7 +25,38 @@ use bevy::{
 };
 use serde::Deserialize;
 
+use crate::world::Anisotropy;
+
 pub type LayeredMaterial = ExtendedMaterial<StandardMaterial, Layers>;
+pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
+pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
+
+const SHADER: &str = "embedded://thpg_fpv/layers.wesl";
+const PREPASS_SHADER: &str = "embedded://thpg_fpv/layers_prepass.wesl";
+
+pub fn plugin(app: &mut App) {
+    embedded_asset!(app, "layers.wesl");
+    embedded_asset!(app, "layers_prepass.wesl");
+    app.add_plugins((
+        MaterialPlugin::<LayeredMaterial>::default(),
+        MaterialPlugin::<BlendLayered>::default(),
+        MaterialPlugin::<BlendStandard>::default(),
+    ))
+    .init_resource::<LayeredCache>()
+    .init_resource::<BlendCache>();
+}
+
+/// Whether a glTF material's extras set `name` to true.
+pub fn flag(extras: Option<&str>, name: &str) -> bool {
+    extras
+        .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
+        .is_some_and(|v| v[name] == true)
+}
+
+/// Whether a glTF material's extras ask for depth writes.
+pub fn depth_write(extras: Option<&str>) -> bool {
+    flag(extras, "depth_write")
+}
 
 /// Blended surfaces draw one at a time, sorted by depth, so consecutive draws
 /// rarely share a material. Each switch to a bindless material's bind group
@@ -67,27 +101,14 @@ impl MaterialExtension for Unbindless {
     }
 }
 
-/// Whether a glTF material's extras ask for depth writes.
-pub fn depth_write(extras: Option<&str>) -> bool {
-    flag(extras, "depth_write")
-}
-
-/// Whether a glTF material's extras set `name` to true.
-pub fn flag(extras: Option<&str>, name: &str) -> bool {
-    extras
-        .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
-        .is_some_and(|v| v[name] == true)
-}
-
-pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
-pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
-
 /// The non-bindless copy of each blended material, so meshes sharing one still share its copy.
 #[derive(Resource, Default)]
 pub struct BlendCache {
     layered: HashMap<AssetId<LayeredMaterial>, Handle<BlendLayered>>,
     standard: HashMap<AssetId<StandardMaterial>, Handle<BlendStandard>>,
 }
+
+type Blend<M> = ExtendedMaterial<M, Unbindless>;
 
 impl BlendCache {
     pub fn layered(
@@ -97,15 +118,7 @@ impl BlendCache {
         depth_write: bool,
         assets: &mut Assets<BlendLayered>,
     ) -> Handle<BlendLayered> {
-        self.layered
-            .entry(handle.id())
-            .or_insert_with(|| {
-                assets.add(ExtendedMaterial {
-                    base: material.clone(),
-                    extension: Unbindless { depth_write },
-                })
-            })
-            .clone()
+        unbindless(&mut self.layered, handle, material, depth_write, assets)
     }
 
     pub fn standard(
@@ -115,44 +128,57 @@ impl BlendCache {
         depth_write: bool,
         assets: &mut Assets<BlendStandard>,
     ) -> Handle<BlendStandard> {
-        self.standard
-            .entry(handle.id())
-            .or_insert_with(|| {
-                assets.add(ExtendedMaterial {
-                    base: material.clone(),
-                    extension: Unbindless { depth_write },
-                })
-            })
-            .clone()
+        unbindless(&mut self.standard, handle, material, depth_write, assets)
     }
 }
 
-const SHADER: &str = "embedded://thpg_fpv/layers.wesl";
-const PREPASS_SHADER: &str = "embedded://thpg_fpv/layers_prepass.wesl";
-
-pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "layers.wesl");
-    embedded_asset!(app, "layers_prepass.wesl");
-    app.add_plugins((
-        MaterialPlugin::<LayeredMaterial>::default(),
-        MaterialPlugin::<BlendLayered>::default(),
-        MaterialPlugin::<BlendStandard>::default(),
-    ))
-    .init_resource::<LayeredCache>()
-    .init_resource::<BlendCache>();
+fn unbindless<M: Material + Clone>(
+    cache: &mut HashMap<AssetId<M>, Handle<Blend<M>>>,
+    handle: &Handle<M>,
+    material: &M,
+    depth_write: bool,
+    assets: &mut Assets<Blend<M>>,
+) -> Handle<Blend<M>> {
+    cache
+        .entry(handle.id())
+        .or_insert_with(|| {
+            assets.add(ExtendedMaterial {
+                base: material.clone(),
+                extension: Unbindless { depth_write },
+            })
+        })
+        .clone()
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, Reflect)]
 pub struct LayerParams {
+    /// uv set, scale, clamp bits, alpha mask clamp bits
     base: Vec4,
+    /// rgb tint, alpha value
     base_tint: Vec4,
+    /// texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
     alpha: Vec4,
+    /// mask channels: alpha mask, layer 0, 1, 2
     channels: Vec4,
+    /// per layer: uv set, scale, kind ([`LayerKind`]), clamp bits (colour + 4 * mask)
     layer: [Vec4; 3],
+    /// per layer: rgb tint, alpha value
     tint: [Vec4; 3],
+    /// per layer: as `alpha`
     layer_alpha: [Vec4; 3],
     /// normal map: uv set, scale, enabled
     normal: Vec4,
+}
+
+/// How a layer combines, as `layers.wesl` reads it (0: unused).
+#[derive(Clone, Copy)]
+enum LayerKind {
+    /// lerped over the colour by its weight
+    Colour = 1,
+    /// a glazing shader's reflection (see [`Layer::glaze`])
+    Glaze = 2,
+    /// a colour layer whose weight also adds to alpha (see [`Layer::solid`])
+    Solid = 3,
 }
 
 /// Bindless, like `StandardMaterial`, so the many layered materials batch
@@ -302,6 +328,25 @@ struct Alpha {
     mask: Option<Mask>,
 }
 
+impl Alpha {
+    /// texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
+    fn params(&self) -> Vec4 {
+        let (uv, scale) = self
+            .mask
+            .as_ref()
+            .map_or((-1.0, 1.0), |m| (m.uv as f32, m.scale));
+        Vec4::new(self.tex as u32 as f32, self.vc as u32 as f32, uv, scale)
+    }
+
+    fn mask_clamp(&self) -> u32 {
+        self.mask.as_ref().map_or(0, |m| m.clamp)
+    }
+
+    fn mask_channel(&self) -> f32 {
+        self.mask.as_ref().map_or(0, |m| m.channel) as f32
+    }
+}
+
 #[derive(Deserialize)]
 struct Layer {
     #[serde(flatten)]
@@ -324,81 +369,72 @@ fn white() -> [f32; 3] {
     [1.0; 3]
 }
 
+/// Loads a zone's layer textures: linear (masks must stay linear; the shader decodes colours), with the map's
+/// sampler.
+pub struct TextureLoader<'a> {
+    pub asset_server: &'a AssetServer,
+    /// The folder the zone's glTF files are in, which texture paths are relative to.
+    pub dir: &'a str,
+    pub anisotropy: Anisotropy,
+}
+
+impl TextureLoader<'_> {
+    fn load(&self, tex: &str) -> Handle<Image> {
+        let anisotropy = self.anisotropy;
+        self.asset_server
+            .load_builder()
+            .with_settings(move |s: &mut ImageLoaderSettings| {
+                s.is_srgb = false;
+                s.sampler = ImageSampler::Descriptor(crate::world::sampler(anisotropy));
+            })
+            .load(format!("{}/{tex}", self.dir))
+    }
+}
+
 /// Layered materials already built, keyed by zone folder, glTF material name and
 /// recipe, so every instance of a glTF scene (and every mesh using the
 /// material) shares one material asset and batches with the others.
 #[derive(Resource, Default)]
 pub struct LayeredCache(HashMap<(String, String, String), Option<Handle<LayeredMaterial>>>);
 
-/// The layered material for a mesh whose glTF material carries a recipe, or
-/// None. `zone_dir` is the folder the zone's glTF files are in.
-pub fn layered(
-    standard: &Handle<StandardMaterial>,
-    name: &str,
-    extras: &str,
-    zone_dir: &str,
-    cache: &mut LayeredCache,
-    standards: &Assets<StandardMaterial>,
-    layered: &mut Assets<LayeredMaterial>,
-    asset_server: &AssetServer,
-    anisotropy: crate::world::Anisotropy,
-) -> Option<Handle<LayeredMaterial>> {
-    let key = (zone_dir.to_string(), name.to_string(), extras.to_string());
-    if let Some(done) = cache.0.get(&key) {
-        return done.clone();
+impl LayeredCache {
+    /// The layered material for a glTF material (`base`, named `name`) whose extras carry a recipe, or None.
+    pub fn material(
+        &mut self,
+        textures: &TextureLoader,
+        name: &str,
+        extras: &str,
+        base: Option<&StandardMaterial>,
+        assets: &mut Assets<LayeredMaterial>,
+    ) -> Option<Handle<LayeredMaterial>> {
+        let key = (
+            textures.dir.to_string(),
+            name.to_string(),
+            extras.to_string(),
+        );
+        self.0
+            .entry(key)
+            .or_insert_with(|| {
+                let recipe = serde_json::from_str::<Extras>(extras).ok()?.thpg_layers;
+                Some(assets.add(build(base?.clone(), recipe, textures)))
+            })
+            .clone()
     }
-    let built = serde_json::from_str::<Extras>(extras).ok().and_then(|e| {
-        let base = standards.get(standard)?.clone();
-        Some(layered.add(build(
-            base,
-            e.thpg_layers,
-            zone_dir,
-            asset_server,
-            anisotropy,
-        )))
-    });
-    cache.0.insert(key, built.clone());
-    built
 }
 
-fn build(
-    mut base: StandardMaterial,
-    r: Recipe,
-    zone_dir: &str,
-    asset_server: &AssetServer,
-    anisotropy: crate::world::Anisotropy,
-) -> LayeredMaterial {
-    let load = |tex: &str| -> Handle<Image> {
-        asset_server
-            .load_builder()
-            .with_settings(move |s: &mut ImageLoaderSettings| {
-                s.is_srgb = false;
-                s.sampler = ImageSampler::Descriptor(crate::world::sampler(anisotropy));
-            })
-            .load(format!("{zone_dir}/{tex}"))
-    };
-    let alpha_vec = |a: &Alpha| {
-        let (uv, scale) = a
-            .mask
-            .as_ref()
-            .map_or((-1.0, 1.0), |m| (m.uv as f32, m.scale));
-        Vec4::new(a.tex as u32 as f32, a.vc as u32 as f32, uv, scale)
-    };
+/// The layered material: `base` with the recipe's textures and parameters.
+fn build(mut base: StandardMaterial, r: Recipe, textures: &TextureLoader) -> LayeredMaterial {
+    let load = |tex: &str| textures.load(tex);
     let mut params = LayerParams {
         base: Vec4::new(
             r.base.uv as f32,
             r.base.scale,
             r.base.clamp as f32,
-            r.alpha.mask.as_ref().map_or(0, |m| m.clamp) as f32,
+            r.alpha.mask_clamp() as f32,
         ),
         base_tint: Vec3::from(r.base.tint).extend(r.alpha.value),
-        alpha: alpha_vec(&r.alpha),
-        channels: Vec4::new(
-            r.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32,
-            0.0,
-            0.0,
-            0.0,
-        ),
+        alpha: r.alpha.params(),
+        channels: Vec4::new(r.alpha.mask_channel(), 0.0, 0.0, 0.0),
         ..default()
     };
     let mut ext = Layers {
@@ -411,22 +447,22 @@ fn build(
         params.normal = Vec4::new(n.uv as f32, n.scale, 1.0, 0.0);
     }
     for (i, l) in r.layers.iter().take(3).enumerate() {
-        let mask_clamp = l.alpha.mask.as_ref().map_or(0, |m| m.clamp);
+        let kind = if l.glaze {
+            LayerKind::Glaze
+        } else if l.solid {
+            LayerKind::Solid
+        } else {
+            LayerKind::Colour
+        };
         params.layer[i] = Vec4::new(
             l.source.uv as f32,
             l.source.scale,
-            if l.glaze {
-                2.0
-            } else if l.solid {
-                3.0
-            } else {
-                1.0
-            },
-            (l.source.clamp + 4 * mask_clamp) as f32,
+            kind as u32 as f32,
+            (l.source.clamp + 4 * l.alpha.mask_clamp()) as f32,
         );
         params.tint[i] = Vec3::from(l.source.tint).extend(l.alpha.value);
-        params.layer_alpha[i] = alpha_vec(&l.alpha);
-        params.channels[i + 1] = l.alpha.mask.as_ref().map_or(0, |m| m.channel) as f32;
+        params.layer_alpha[i] = l.alpha.params();
+        params.channels[i + 1] = l.alpha.mask_channel();
         let tex = Some(load(&l.source.tex));
         let mask = l.alpha.mask.as_ref().map(|m| load(&m.tex));
         match i {

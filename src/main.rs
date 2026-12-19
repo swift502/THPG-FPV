@@ -1,5 +1,5 @@
-//! Drone demo over Tony Hawk's Proving Ground's open world, rendered with stock
-//! Bevy PBR. The map comes from `assets/` in the home folder (`paths`), written by the converter (`convert`).
+//! FPV drone simulator over Tony Hawk's Proving Ground's open world. libfpv flies the drone (`fpv`, `drone`); the
+//! map comes from `assets/` in the home folder (`paths`), written by the converter (`convert`).
 //!
 //! `thpg_fpv` opens the launcher (`launcher`); `--play` (or `--screenshot`) starts the game, falling back to the
 //! launcher while setup is incomplete. `--convert` and `--install-libfpv` are command-line setup steps.
@@ -28,6 +28,7 @@ mod screenshot;
 mod setup;
 mod sky;
 mod tunnel;
+mod ui;
 mod video;
 mod water;
 mod world;
@@ -74,17 +75,14 @@ fn main() {
     let play = args.iter().any(|a| a == "--play");
     args.retain(|a| a != "--play");
     let screenshot = screenshot::from_args(&args);
-    if !setup::ready() {
-        if screenshot.is_some() {
-            eprintln!(
-                "not set up: no current map or libfpv in {}",
-                paths::home().display()
-            );
-            std::process::exit(1);
-        }
-        launcher::run();
-    } else if play || screenshot.is_some() {
+    if (play || screenshot.is_some()) && setup::ready() {
         game(screenshot);
+    } else if screenshot.is_some() {
+        eprintln!(
+            "not set up: no current map or libfpv in {}",
+            paths::home().display()
+        );
+        std::process::exit(1);
     } else {
         launcher::run();
     }
@@ -98,7 +96,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
                 file_path: paths::assets().to_string_lossy().into_owned(),
                 ..default()
             })
-            // Vulkan: the backend the app is tuned on (and the one Solari needs)
+            // Vulkan: the backend the app is tuned on
             .set(RenderPlugin {
                 render_creation: WgpuSettings {
                     backends: Some(Backends::VULKAN),

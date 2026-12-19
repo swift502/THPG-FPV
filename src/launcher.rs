@@ -1,40 +1,34 @@
 //! The launcher, what the exe shows unless started with `--play`: the game folder, the state of the map and
 //! libfpv, and one button: Build (both again from scratch, `setup`) until everything is ready, then Play. It is a
-//! small app of its own in the pause menu's style. The checks are re-read every second and again on Play, so files
-//! removed meanwhile bring back Build with a message; otherwise Play starts the exe again with `--play` and closes.
-//! The window has no system title bar: a strip of our own drags it and holds minimise and close, and DWM rounds its
-//! corners (Windows 11). Create desktop shortcut puts a `--play` shortcut to this exe on the desktop.
+//! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Play,
+//! so files removed meanwhile bring back Build with a message; otherwise Play starts the exe again with `--play`
+//! and closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and
+//! DWM rounds its corners (Windows 11). Create desktop shortcut puts a `--play` shortcut to this exe on the desktop.
 
 use std::{
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
+    time::common_conditions::on_timer,
     ui::InteractionDisabled,
     ui_widgets::{Activate, Button as WButton},
     window::{PresentMode, PrimaryWindow, RawHandleWrapper},
 };
 
 use crate::{
-    menu::{
-        ACCENT, BUTTON_BORDER, BUTTON_HOVER, CONTROL, DIVIDER, HEADING_GAP, HoverBg, MUTED, PANEL,
-        TEXT, TRACK, UiFonts, row, text,
-    },
     setup::{self, MapState},
+    ui::{
+        ACCENT, ACCENT_HOVER, BUTTON_BORDER, BUTTON_HOVER, CLOSE_HOVER, CONTROL, DIVIDER, GOOD,
+        HoverBg, MUTED, PANEL, TEXT, UiFonts, WARN, heading, icon, progress_bar, row, text,
+    },
 };
 
-const WARN: Color = Color::srgb_u8(0xe0, 0x6c, 0x6c);
-const GOOD: Color = Color::srgb_u8(0x6e, 0xc0, 0x8a);
-const ICON_CHECK: &str = "\u{E73E}";
-const ICON_CROSS: &str = "\u{E711}";
-const PRIMARY_HOVER: Color = Color::srgb_u8(0x9c, 0xc2, 0xde);
-const ICON_MINIMIZE: &str = "\u{E921}";
-const ICON_CHROME_CLOSE: &str = "\u{E8BB}";
-const CLOSE_HOVER: Color = Color::srgb_u8(0xc4, 0x2b, 0x1c);
 const TITLE_BAR: f32 = 32.0;
 
 pub fn run() {
@@ -53,17 +47,28 @@ pub fn run() {
         .add_plugins(crate::icon::plugin)
         .insert_resource(ClearColor(PANEL))
         .insert_resource(Launcher::new())
+        .init_resource::<UiFonts>()
         .add_systems(Startup, (setup_ui, check_latest))
         .add_systems(
             Update,
-            ((poll, refresh, hover).chain(), chrome_hover, round_corners),
+            (
+                (
+                    recheck.run_if(on_timer(Duration::from_secs(1))),
+                    poll,
+                    (show_items, show_hint, show_message, show_buttons),
+                    hover,
+                )
+                    .chain(),
+                chrome_hover,
+                round_corners,
+            ),
         )
         .add_observer(on_activate)
         .add_observer(on_chrome)
         .run();
 }
 
-/// Work done on other threads: the folder dialog, the release check, and setup.
+/// Work done on other threads: the folder dialog, the release check, setup and the desktop shortcut.
 #[derive(Default)]
 struct Shared {
     picked: Option<PathBuf>,
@@ -75,6 +80,7 @@ struct Shared {
     shortcut: Option<Result<(), String>>,
 }
 
+/// Setup's progress.
 struct Job {
     fraction: f32,
     line: String,
@@ -88,6 +94,9 @@ struct Launcher {
     game: Option<PathBuf>,
     map: MapState,
     libfpv: Option<String>,
+    latest: Option<String>,
+    /// Setup's progress while it runs.
+    fraction: Option<f32>,
     /// Setup's progress or outcome, shown above the buttons.
     message: Option<(String, Color)>,
     busy: bool,
@@ -100,6 +109,8 @@ impl Launcher {
             game: setup::remembered_game(),
             map: setup::map_state(),
             libfpv: setup::libfpv_version(),
+            latest: None,
+            fraction: None,
             message: None,
             busy: false,
         }
@@ -120,7 +131,63 @@ impl Launcher {
             .as_deref()
             .is_some_and(|g| crate::convert::find_data_dir(g).is_some())
     }
+
+    fn ok(&self, item: Item) -> bool {
+        match item {
+            Item::Game => self.game_valid(),
+            Item::Map => self.map == MapState::Ready,
+            Item::Libfpv => self.libfpv.is_some(),
+        }
+    }
+
+    fn describe(&self, item: Item) -> String {
+        match item {
+            Item::Game => match &self.game {
+                Some(g) => g.display().to_string(),
+                None => "Not selected".into(),
+            },
+            Item::Map => match self.map {
+                MapState::Ready => "Converted",
+                MapState::Outdated => "Outdated, build again",
+                MapState::Missing => "Not built",
+            }
+            .into(),
+            Item::Libfpv => match (&self.libfpv, &self.latest) {
+                (None, _) => "Not installed".into(),
+                (Some(v), Some(l)) if v != l => format!("{v}, update {l} available"),
+                (Some(v), _) => v.clone(),
+            },
+        }
+    }
+
+    /// What Play found missing.
+    fn missing(&self) -> String {
+        let mut parts = Vec::new();
+        match self.map {
+            MapState::Missing => parts.push("the map is missing"),
+            MapState::Outdated => parts.push("the map is outdated"),
+            MapState::Ready => {}
+        }
+        if self.libfpv.is_none() {
+            parts.push("libfpv is missing");
+        }
+        format!("Can't play: {}. Build again to repair it", parts.join(", "))
+    }
 }
+
+/// What the launcher checks: each has a row with a description and a check mark or cross.
+#[derive(Clone, Copy)]
+enum Item {
+    Game,
+    Map,
+    Libfpv,
+}
+
+#[derive(Component)]
+struct ItemText(Item);
+
+#[derive(Component)]
+struct ItemStatus(Item);
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -130,25 +197,18 @@ enum Action {
     Shortcut,
 }
 
-#[derive(Component, Clone, Copy)]
-enum Status {
-    Game,
-    Map,
-    Libfpv,
+impl Action {
+    /// Build and Play: filled with the accent colour.
+    fn primary(self) -> bool {
+        matches!(self, Action::Build | Action::Play)
+    }
 }
 
-#[derive(Component)]
-struct GameText;
-
+/// Why the game folder won't do.
 #[derive(Component)]
 struct GameHint;
 
-#[derive(Component)]
-struct MapText;
-
-#[derive(Component)]
-struct LibfpvText;
-
+/// Setup's progress or outcome, and its bar.
 #[derive(Component)]
 struct Progress;
 
@@ -161,34 +221,43 @@ struct ProgressBar;
 #[derive(Component)]
 struct ProgressFill;
 
-fn status(s: Status, f: &UiFonts) -> impl Bundle {
-    (
-        s,
-        Node {
-            margin: UiRect::left(px(12.0)),
-            ..default()
-        },
-        text(ICON_CROSS, &f.icons, 12.0, WARN),
-    )
-}
-
 /// A button's caption, dimmed while the button is disabled.
 #[derive(Component)]
 struct Caption;
 
-fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str) {
-    page.spawn((
+/// The title bar's minimise and close buttons.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Chrome {
+    Minimize,
+    Close,
+}
+
+/// An item's description and status; the game folder's has Browse between them.
+fn item(c: &mut ChildSpawnerCommands, f: &UiFonts, item: Item) {
+    c.spawn((
+        ItemText(item),
         Node {
-            margin: UiRect::new(px(0.0), px(0.0), px(HEADING_GAP), px(4.0)),
+            max_width: px(300.0),
             ..default()
         },
-        children![text(label, &f.semibold, 13.0, MUTED)],
+        text("", &f.regular, 13.0, MUTED),
+    ));
+    if let Item::Game = item {
+        c.spawn(button(Action::Browse, f, "Browse"));
+    }
+    c.spawn((
+        ItemStatus(item),
+        Node {
+            margin: UiRect::left(px(12.0)),
+            ..default()
+        },
+        text(icon::CLOSE, &f.icons, 12.0, WARN),
     ));
 }
 
-fn button(action: Action, f: &UiFonts, caption: &str, primary: bool) -> impl Bundle {
-    let (normal, hover, color) = if primary {
-        (ACCENT, PRIMARY_HOVER, PANEL)
+fn button(action: Action, f: &UiFonts, caption: &str) -> impl Bundle {
+    let (normal, hover, color) = if action.primary() {
+        (ACCENT, ACCENT_HOVER, PANEL)
     } else {
         (CONTROL, BUTTON_HOVER, TEXT)
     };
@@ -204,22 +273,19 @@ fn button(action: Action, f: &UiFonts, caption: &str, primary: bool) -> impl Bun
             ..default()
         },
         BackgroundColor(normal),
-        BorderColor::all(if primary { ACCENT } else { BUTTON_BORDER }),
+        BorderColor::all(if action.primary() {
+            ACCENT
+        } else {
+            BUTTON_BORDER
+        }),
         children![(Caption, text(caption, &f.regular, 14.0, color))],
     )
 }
 
-/// The title bar's minimise and close buttons.
-#[derive(Component, Clone, Copy, PartialEq)]
-enum Chrome {
-    Minimize,
-    Close,
-}
-
 fn chrome_button(chrome: Chrome, f: &UiFonts) -> impl Bundle {
-    let icon = match chrome {
-        Chrome::Minimize => ICON_MINIMIZE,
-        Chrome::Close => ICON_CHROME_CLOSE,
+    let glyph = match chrome {
+        Chrome::Minimize => icon::MINIMIZE,
+        Chrome::Close => icon::CHROME_CLOSE,
     };
     (
         WButton,
@@ -233,12 +299,18 @@ fn chrome_button(chrome: Chrome, f: &UiFonts) -> impl Bundle {
             ..default()
         },
         BackgroundColor(Color::NONE),
-        children![(Caption, text(icon, &f.icons, 10.0, MUTED))],
+        children![(Caption, text(glyph, &f.icons, 10.0, MUTED))],
     )
 }
 
-fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
-    let f = UiFonts::load(&mut fonts);
+fn grow() -> Node {
+    Node {
+        flex_grow: 1.0,
+        ..default()
+    }
+}
+
+fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
     commands.spawn(Camera2d);
     let root = commands
         .spawn(Node {
@@ -258,11 +330,7 @@ fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             },
         ))
         .with_children(|bar| {
-            bar.spawn(Node {
-                flex_grow: 1.0,
-                ..default()
-            })
-            .observe(drag_window);
+            bar.spawn(grow()).observe(drag_window);
             bar.spawn(chrome_button(Chrome::Minimize, &f));
             bar.spawn(chrome_button(Chrome::Close, &f));
         });
@@ -286,31 +354,13 @@ fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             ));
             heading(page, &f, "Game");
             row(page, &f, "Game folder", |c| {
-                c.spawn((
-                    GameText,
-                    Node {
-                        max_width: px(300.0),
-                        ..default()
-                    },
-                    text("", &f.regular, 13.0, MUTED),
-                ));
-                c.spawn(button(Action::Browse, &f, "Browse", false));
-                c.spawn(status(Status::Game, &f));
+                item(c, &f, Item::Game);
             });
             page.spawn((GameHint, text("", &f.regular, 12.0, WARN)));
             heading(page, &f, "Setup");
-            row(page, &f, "Map", |c| {
-                c.spawn((MapText, text("", &f.regular, 13.0, MUTED)));
-                c.spawn(status(Status::Map, &f));
-            });
-            row(page, &f, "libfpv", |c| {
-                c.spawn((LibfpvText, text("", &f.regular, 13.0, MUTED)));
-                c.spawn(status(Status::Libfpv, &f));
-            });
-            page.spawn(Node {
-                flex_grow: 1.0,
-                ..default()
-            });
+            row(page, &f, "Map", |c| item(c, &f, Item::Map));
+            row(page, &f, "libfpv", |c| item(c, &f, Item::Libfpv));
+            page.spawn(grow());
             page.spawn((
                 Progress,
                 Node {
@@ -321,25 +371,7 @@ fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 },
                 children![
                     (ProgressText, text("", &f.regular, 13.0, TEXT)),
-                    (
-                        ProgressBar,
-                        Node {
-                            height: px(4.0),
-                            border_radius: BorderRadius::all(px(2.0)),
-                            ..default()
-                        },
-                        BackgroundColor(TRACK),
-                        children![(
-                            ProgressFill,
-                            Node {
-                                width: percent(0.0),
-                                height: percent(100.0),
-                                border_radius: BorderRadius::all(px(2.0)),
-                                ..default()
-                            },
-                            BackgroundColor(ACCENT),
-                        )],
-                    ),
+                    (ProgressBar, progress_bar(Val::Auto, ProgressFill)),
                 ],
             ));
             page.spawn((
@@ -352,21 +384,12 @@ fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 BorderColor::all(DIVIDER),
             ))
             .with_children(|b| {
-                b.spawn(button(
-                    Action::Shortcut,
-                    &f,
-                    "Create desktop shortcut",
-                    false,
-                ));
-                b.spawn(Node {
-                    flex_grow: 1.0,
-                    ..default()
-                });
-                b.spawn(button(Action::Build, &f, "Build", true));
-                b.spawn(button(Action::Play, &f, "Play", true));
+                b.spawn(button(Action::Shortcut, &f, "Create desktop shortcut"));
+                b.spawn(grow());
+                b.spawn(button(Action::Build, &f, "Build"));
+                b.spawn(button(Action::Play, &f, "Play"));
             });
         });
-    commands.insert_resource(f);
 }
 
 fn drag_window(press: On<PointerPress>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
@@ -476,7 +499,7 @@ fn on_activate(
         Action::Play => {
             launcher.recheck();
             if !launcher.ready() {
-                launcher.message = Some((missing(&launcher), WARN));
+                launcher.message = Some((launcher.missing(), WARN));
                 return;
             }
             let started =
@@ -527,20 +550,6 @@ fn create_shortcut(shared: Arc<Mutex<Shared>>) {
     });
 }
 
-/// What Play found missing.
-fn missing(launcher: &Launcher) -> String {
-    let mut parts = Vec::new();
-    match launcher.map {
-        MapState::Missing => parts.push("the map is missing"),
-        MapState::Outdated => parts.push("the map is outdated"),
-        MapState::Ready => {}
-    }
-    if launcher.libfpv.is_none() {
-        parts.push("libfpv is missing");
-    }
-    format!("Can't play: {}. Build again to repair it", parts.join(", "))
-}
-
 fn browse(launcher: &Launcher) {
     let shared = launcher.shared.clone();
     {
@@ -567,11 +576,12 @@ fn browse(launcher: &Launcher) {
 /// Clears `assets\` and `libfpv\` and sets both up again: libfpv first (quick, and it needs the network), then
 /// the map.
 fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
+    /// The part of the progress bar libfpv's download takes.
+    const LIBFPV_SHARE: f32 = 0.15;
     let set = {
         let shared = shared.clone();
         move |fraction: f32, line: &str| {
-            let mut s = shared.lock().unwrap();
-            s.job = Some(Job {
+            shared.lock().unwrap().job = Some(Job {
                 fraction,
                 line: line.to_owned(),
                 result: None,
@@ -580,7 +590,6 @@ fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
     };
     set(0.0, "Checking the latest libfpv");
     std::thread::spawn(move || {
-        const LIBFPV_SHARE: f32 = 0.15;
         let result = setup::latest_libfpv()
             .and_then(|release| {
                 setup::install_libfpv(&release, &|line| set(0.02, line))?;
@@ -607,20 +616,26 @@ fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
     });
 }
 
-/// Takes in the other threads' results.
-fn poll(mut launcher: ResMut<Launcher>, time: Res<Time>, mut recheck: Local<Timer>) {
-    if recheck.duration().is_zero() {
-        *recheck = Timer::from_seconds(1.0, TimerMode::Repeating);
-    }
-    if recheck.tick(time.delta()).just_finished() && !launcher.busy {
+fn recheck(mut launcher: ResMut<Launcher>) {
+    if !launcher.busy {
         launcher.recheck();
     }
+}
+
+/// Takes in the other threads' results.
+fn poll(mut launcher: ResMut<Launcher>) {
     let mut s = launcher.shared.lock().unwrap();
     let picked = s.picked.take();
-    let finished = s.job.as_mut().and_then(|j| j.result.take());
-    let progress = s.job.as_ref().map(|j| (j.fraction, j.line.clone()));
     let shortcut = s.shortcut.take();
+    let latest = s.latest.clone().flatten();
+    let finished = s.job.as_mut().and_then(|j| j.result.take());
+    if finished.is_some() {
+        s.job = None;
+    }
+    let progress = s.job.as_ref().map(|j| (j.fraction, j.line.clone()));
     drop(s);
+    launcher.latest = latest;
+    launcher.fraction = progress.as_ref().map(|&(fraction, _)| fraction);
     if let Some(result) = shortcut {
         launcher.message = Some(match result {
             Ok(()) => ("Desktop shortcut created".into(), TEXT),
@@ -634,7 +649,6 @@ fn poll(mut launcher: ResMut<Launcher>, time: Res<Time>, mut recheck: Local<Time
         launcher.game = Some(game);
     }
     if let Some(result) = finished {
-        launcher.shared.lock().unwrap().job = None;
         launcher.busy = false;
         launcher.recheck();
         launcher.message = Some(match result {
@@ -646,121 +660,87 @@ fn poll(mut launcher: ResMut<Launcher>, time: Res<Time>, mut recheck: Local<Time
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn refresh(
+fn show_items(
     launcher: Res<Launcher>,
-    mut texts: ParamSet<(
-        Single<&mut Text, With<GameText>>,
-        Single<(&mut Text, &mut Node), With<GameHint>>,
-        Single<&mut Text, With<MapText>>,
-        Single<&mut Text, With<LibfpvText>>,
-        Single<(&mut Text, &mut TextColor), With<ProgressText>>,
-    )>,
-    mut progress: Single<&mut Visibility, With<Progress>>,
-    mut bar: Single<&mut Node, (With<ProgressBar>, Without<GameHint>)>,
-    mut fill: Single<&mut Node, (With<ProgressFill>, Without<ProgressBar>, Without<GameHint>)>,
-    mut buttons: Query<
-        (Entity, &Action, &Children, &mut Node),
-        (
-            Without<ProgressBar>,
-            Without<ProgressFill>,
-            Without<GameHint>,
-        ),
-    >,
-    mut captions: Query<&mut TextColor, (With<Caption>, Without<ProgressText>)>,
-    mut statuses: Query<
-        (&Status, &mut Text, &mut TextColor),
-        (
-            Without<Caption>,
-            Without<ProgressText>,
-            Without<GameText>,
-            Without<GameHint>,
-            Without<MapText>,
-            Without<LibfpvText>,
-        ),
-    >,
-    mut commands: Commands,
+    mut texts: Query<(&ItemText, &mut Text)>,
+    mut statuses: Query<(&ItemStatus, &mut Text, &mut TextColor), Without<ItemText>>,
 ) {
-    let s = launcher.shared.lock().unwrap();
-    let latest = s.latest.clone();
-    let fraction = s.job.as_ref().map(|j| j.fraction);
-    drop(s);
-
-    let valid = launcher.game_valid();
-    texts.p0().0 = match &launcher.game {
-        Some(g) => g.display().to_string(),
-        None => "Not selected".into(),
-    };
-    {
-        let mut hint = texts.p1();
-        let (text, node) = &mut *hint;
-        let message = match &launcher.game {
-            _ if valid => "",
-            Some(_) => "Not a THPG game folder: no DATA folder with ZONES and PAK found in it",
-            None => {
-                "Pick your PS3 copy of Tony Hawk's Proving Ground (the folder holding PS3_GAME or USRDIR)"
-            }
-        };
-        text.0 = message.into();
-        node.display = if message.is_empty() {
-            Display::None
+    for (item, mut text) in &mut texts {
+        text.0 = launcher.describe(item.0);
+    }
+    for (item, mut text, mut color) in &mut statuses {
+        let (glyph, c) = if launcher.ok(item.0) {
+            (icon::CHECK, GOOD)
         } else {
-            Display::Flex
+            (icon::CLOSE, WARN)
         };
-    }
-    texts.p2().0 = match launcher.map {
-        MapState::Ready => "Converted",
-        MapState::Outdated => "Outdated, build again",
-        MapState::Missing => "Not built",
-    }
-    .into();
-    texts.p3().0 = match (&launcher.libfpv, latest.flatten()) {
-        (None, _) => "Not installed".into(),
-        (Some(v), Some(l)) if *v != l => format!("{v}, update {l} available"),
-        (Some(v), _) => v.clone(),
-    };
-    {
-        let mut p = texts.p4();
-        let (text, color) = &mut *p;
-        match &launcher.message {
-            Some((m, c)) => {
-                text.0 = m.clone();
-                color.0 = *c;
-                **progress = Visibility::Inherited;
-            }
-            None => **progress = Visibility::Hidden,
+        if text.0 != glyph {
+            text.0 = glyph.into();
         }
+        color.set_if_neq(TextColor(c));
     }
-    bar.display = if fraction.is_some() {
+}
+
+fn show_hint(launcher: Res<Launcher>, hint: Single<(&mut Text, &mut Node), With<GameHint>>) {
+    let (mut text, mut node) = hint.into_inner();
+    let message = match &launcher.game {
+        _ if launcher.game_valid() => "",
+        Some(_) => "Not a THPG game folder: no DATA folder with ZONES and PAK found in it",
+        None => {
+            "Pick your PS3 copy of Tony Hawk's Proving Ground (the folder holding PS3_GAME or USRDIR)"
+        }
+    };
+    text.0 = message.into();
+    node.display = if message.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+}
+
+fn show_message(
+    launcher: Res<Launcher>,
+    mut progress: Single<&mut Visibility, With<Progress>>,
+    message: Single<(&mut Text, &mut TextColor), With<ProgressText>>,
+    mut bar: Single<&mut Node, With<ProgressBar>>,
+    mut fill: Single<&mut Node, (With<ProgressFill>, Without<ProgressBar>)>,
+) {
+    let (mut text, mut color) = message.into_inner();
+    match &launcher.message {
+        Some((m, c)) => {
+            text.0 = m.clone();
+            color.0 = *c;
+            **progress = Visibility::Inherited;
+        }
+        None => **progress = Visibility::Hidden,
+    }
+    bar.display = if launcher.fraction.is_some() {
         Display::Flex
     } else {
         Display::None
     };
-    fill.width = percent(fraction.unwrap_or(0.0) * 100.0);
+    fill.width = percent(launcher.fraction.unwrap_or(0.0) * 100.0);
+}
 
+/// Build until everything is ready, then Play; captions dim on disabled buttons.
+fn show_buttons(
+    mut commands: Commands,
+    launcher: Res<Launcher>,
+    mut buttons: Query<(
+        Entity,
+        &Action,
+        &Children,
+        &mut Node,
+        Has<InteractionDisabled>,
+    )>,
+    mut captions: Query<&mut TextColor, With<Caption>>,
+) {
     let ready = launcher.ready();
-    for (s, mut text, mut color) in &mut statuses {
-        let good = match s {
-            Status::Game => valid,
-            Status::Map => launcher.map == MapState::Ready,
-            Status::Libfpv => launcher.libfpv.is_some(),
-        };
-        let (icon, c) = if good {
-            (ICON_CHECK, GOOD)
-        } else {
-            (ICON_CROSS, WARN)
-        };
-        if text.0 != icon {
-            text.0 = icon.into();
-        }
-        color.set_if_neq(TextColor(c));
-    }
-
-    for (entity, action, children, mut node) in &mut buttons {
+    for (entity, &action, children, mut node, disabled) in &mut buttons {
         let shown = match action {
-            Action::Browse | Action::Shortcut => true,
             Action::Build => !ready,
             Action::Play => ready,
+            Action::Browse | Action::Shortcut => true,
         };
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display {
@@ -768,19 +748,19 @@ fn refresh(
         }
         let enabled = !launcher.busy
             && match action {
-                Action::Browse | Action::Shortcut => true,
-                Action::Build => valid,
+                Action::Build => launcher.game_valid(),
                 Action::Play => ready,
+                Action::Browse | Action::Shortcut => true,
             };
-        if enabled {
+        if enabled && disabled {
             commands.entity(entity).remove::<InteractionDisabled>();
-        } else {
+        } else if !enabled && !disabled {
             commands.entity(entity).insert(InteractionDisabled);
         }
-        let color = match (enabled, action) {
+        let color = match (enabled, action.primary()) {
             (false, _) => MUTED,
-            (true, Action::Build | Action::Play) => PANEL,
-            (true, _) => TEXT,
+            (true, true) => PANEL,
+            (true, false) => TEXT,
         };
         for &child in children {
             if let Ok(mut c) = captions.get_mut(child) {
@@ -790,6 +770,7 @@ fn refresh(
     }
 }
 
+/// Buttons light up under the pointer; disabled ones stay plain.
 fn hover(
     mut buttons: Query<(
         &Action,
@@ -807,7 +788,7 @@ fn hover(
             (false, false) => colors.normal,
         };
         bg.set_if_neq(BackgroundColor(color));
-        if matches!(action, Action::Build | Action::Play) {
+        if action.primary() {
             border.set_if_neq(BorderColor::all(if disabled {
                 BUTTON_BORDER
             } else {

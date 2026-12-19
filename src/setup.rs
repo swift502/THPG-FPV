@@ -2,9 +2,23 @@
 //! its latest GitHub release. Each is built in a temporary folder beside its place and swapped in when complete,
 //! so a failed or cancelled setup never leaves half of one. Used by the launcher and `--install-libfpv`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Display,
+    path::{Path, PathBuf},
+};
 
 use crate::{convert, paths};
+
+/// Prefixes an error with what was being done.
+trait Context<T> {
+    fn context(self, doing: impl Display) -> Result<T, String>;
+}
+
+impl<T, E: Display> Context<T> for Result<T, E> {
+    fn context(self, doing: impl Display) -> Result<T, String> {
+        self.map_err(|e| format!("{doing}: {e}"))
+    }
+}
 
 /// Stamped into `assets\VERSION` by a full conversion. Bump it whenever the converter's output changes: the
 /// launcher then asks to set up the map again.
@@ -63,19 +77,23 @@ pub fn remember_game(game: &Path) {
     let _ = crate::config::set("launcher", &[("game", game.to_string_lossy().into_owned())]);
 }
 
-/// Replaces `dest` with the finished `tmp`.
-fn swap(tmp: &Path, dest: &Path) -> Result<(), String> {
-    if dest.exists() {
-        std::fs::remove_dir_all(dest).map_err(|e| format!("removing {}: {e}", dest.display()))?;
+fn remove_dir(dir: &Path) -> Result<(), String> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).context(format_args!("removing {}", dir.display()))?;
     }
-    std::fs::rename(tmp, dest).map_err(|e| format!("moving {} into place: {e}", dest.display()))
+    Ok(())
 }
 
+/// Replaces `dest` with the finished `tmp`.
+fn swap(tmp: &Path, dest: &Path) -> Result<(), String> {
+    remove_dir(dest)?;
+    std::fs::rename(tmp, dest).context(format_args!("moving {} into place", dest.display()))
+}
+
+/// An empty `dir`.
 fn fresh_dir(dir: &Path) -> Result<(), String> {
-    if dir.exists() {
-        std::fs::remove_dir_all(dir).map_err(|e| format!("removing {}: {e}", dir.display()))?;
-    }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    remove_dir(dir)?;
+    std::fs::create_dir_all(dir).context(format_args!("creating {}", dir.display()))
 }
 
 /// Converts the whole map from `game` into `assets\`. `progress` as in [`convert::convert`].
@@ -90,7 +108,7 @@ pub fn convert_map(
         out: tmp.clone(),
     };
     let result = convert::convert(&opts, progress).and_then(|()| {
-        std::fs::write(tmp.join("VERSION"), MAP_VERSION).map_err(|e| e.to_string())?;
+        std::fs::write(tmp.join("VERSION"), MAP_VERSION).context("writing the map's VERSION")?;
         swap(&tmp, &paths::assets())
     });
     if result.is_err() {
@@ -119,19 +137,20 @@ pub struct Release {
 }
 
 pub fn latest_libfpv() -> Result<Release, String> {
-    let fail = |e: &dyn std::fmt::Display| format!("checking the latest libfpv: {e}");
+    const DOING: &str = "checking the latest libfpv";
     let text = agent()
         .get(LIBFPV_RELEASE)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| fail(&e))?
+        .context(DOING)?
         .body_mut()
         .read_to_string()
-        .map_err(|e| fail(&e))?;
-    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| fail(&e))?;
+        .context(DOING)?;
+    let json: serde_json::Value = serde_json::from_str(&text).context(DOING)?;
     let version = json["tag_name"]
         .as_str()
-        .ok_or_else(|| fail(&"no tag"))?
+        .ok_or("no tag")
+        .context(DOING)?
         .trim_start_matches('v')
         .to_owned();
     let assets = json["assets"]
@@ -155,17 +174,17 @@ fn download(release: &Release, name: &str, dir: &Path) -> Result<(), String> {
         .iter()
         .find(|(n, _)| n == name)
         .ok_or_else(|| format!("libfpv {} has no {name}", release.version))?;
-    let fail = |e: &dyn std::fmt::Display| format!("downloading {name}: {e}");
+    let doing = format!("downloading {name}");
     let zip_path = dir.with_extension("zip");
-    let mut response = agent().get(url).call().map_err(|e| fail(&e))?;
+    let mut response = agent().get(url).call().context(&doing)?;
     let mut reader = response.body_mut().with_config().limit(1 << 30).reader();
-    let mut file = std::fs::File::create(&zip_path).map_err(|e| fail(&e))?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| fail(&e))?;
+    let mut file = std::fs::File::create(&zip_path).context(&doing)?;
+    std::io::copy(&mut reader, &mut file).context(&doing)?;
     drop(file);
-    let file = std::fs::File::open(&zip_path).map_err(|e| fail(&e))?;
+    let file = std::fs::File::open(&zip_path).context(&doing)?;
     zip::ZipArchive::new(file)
         .and_then(|mut z| z.extract(dir))
-        .map_err(|e| format!("unpacking {name}: {e}"))
+        .context(format_args!("unpacking {name}"))
 }
 
 /// The first file under `dir` that `wanted` accepts.
@@ -229,7 +248,7 @@ pub fn install_libfpv(release: &Release, progress: &dyn Fn(&str)) -> Result<(), 
         copy_dir(dll.parent().unwrap(), &out)
             .and_then(|()| copy_dir(server.parent().unwrap(), &out))
             .and_then(|()| std::fs::write(out.join("VERSION"), v))
-            .map_err(|e| format!("installing libfpv: {e}"))?;
+            .context("installing libfpv")?;
         swap(&out, &paths::libfpv())
     })();
     let _ = std::fs::remove_dir_all(&work);

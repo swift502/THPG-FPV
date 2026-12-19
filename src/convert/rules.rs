@@ -9,17 +9,76 @@ use std::{
 use memchr::memmem;
 
 use super::{
+    io_error,
     pak::{be32, le32, pak_files, qbkey},
-    qb::{Struct, Value},
-    scene,
+    qb::{Qb, Struct, Value},
+    round, scene,
 };
 
 /// A creation variable (`CreatedFromVariable`): a script / progress variable checksum.
 pub type Var = u32;
 
-/// A node-array placement of a master object: (master, position, quaternion, scale, creation variable).
-/// A placement: master, position, rotation, scale, created-from variable, the placing node's name.
-pub type Instance = (u32, [f64; 3], [f64; 4], [f64; 3], Option<Var>, Option<u32>);
+/// A node's placement of a master object (a prop modelled around its own origin).
+pub struct Instance {
+    pub master: u32,
+    pub pos: [f64; 3],
+    /// glTF quaternion (x, y, z, w).
+    pub rotation: [f64; 4],
+    pub scale: [f64; 3],
+    /// The creation variable, when not created at level start.
+    pub var: Option<Var>,
+    /// The placing node's name.
+    pub node: Option<u32>,
+}
+
+/// Which of a zone's scene objects are exported (see `SceneExport::export`).
+pub struct ZoneObjects {
+    /// Node-array placements of hidden master objects.
+    pub instances: Vec<Instance>,
+    /// Object owner -> (creation variable, node count of that variable) of objects created not at level start but by
+    /// a script variable (unlocked areas, game progress), see `gated_objects`.
+    pub gated: HashMap<u32, (Var, usize)>,
+    /// Owners left out: breakables, ambient objects, chalk markers, trains, `removed_by_hand`.
+    pub removed: HashSet<u32>,
+    /// LevelObject owners: modelled around their own origin and placed only through `instances`, even when created
+    /// at level start.
+    pub level_objects: HashSet<u32>,
+}
+
+impl ZoneObjects {
+    pub fn new(
+        zone: &str,
+        files: &HashMap<u32, Vec<u8>>,
+        nodes: &[Value],
+        world: &WorldState,
+    ) -> Result<Self, String> {
+        let scn = &files[&qbkey(".scn")];
+        let mut removed = breakables(files, zone);
+        removed.extend(ambient_objects(zone));
+        removed.extend(chalk_objects(&scene::materials(scn)?, &scene::objects(scn)));
+        removed.extend(trains());
+        Ok(Self {
+            instances: node_instances(nodes, world, &removed),
+            gated: gated_objects(nodes, world),
+            level_objects: level_objects(nodes),
+            removed,
+        })
+    }
+}
+
+/// The zone's node array (`<zone>_nodearray` in its .nqb), empty when it has none.
+pub fn node_array(files: &HashMap<u32, Vec<u8>>, zone: &str) -> Result<Vec<Value>, String> {
+    let Some(nqb) = files.get(&qbkey(".nqb")).filter(|d| !d.is_empty()) else {
+        return Ok(vec![]);
+    };
+    match Qb::parse(nqb)?
+        .globals
+        .remove(&qbkey(&format!("{zone}_nodearray")))
+    {
+        Some(Value::Array(a)) => Ok(a),
+        _ => Ok(vec![]),
+    }
+}
 
 fn cfv() -> u32 {
     qbkey("CreatedFromVariable")
@@ -112,8 +171,48 @@ fn qb_scripts(qb: &[u8]) -> HashMap<u32, Vec<u8>> {
     }
 }
 
-/// The scripts and node arrays of all missions (MISSIONS/*.PAK.PS3), concatenated.
-pub fn mission_scripts(data_dir: &Path) -> Vec<u8> {
+/// The global script setting every world-state variable to its initial value: `{ var = 0|1 }` structs in a row.
+const WORLD_STATE_SCRIPT: u32 = 0x4C763C30;
+/// `area_unlock_*` structs (QB.PAB) list per locked area the variables of its unlocked state (open gate, ramps, the
+/// tunnel boat) and of its locked state (closed gate and doors).
+const UNLOCKED_VARS: u32 = 0x798AF645;
+const LOCKED_VARS: u32 = 0xED79286A;
+
+/// The game-wide state deciding which creation variables' objects exist.
+pub struct WorldState {
+    /// Creation variable -> created?, of the world as at game start, but with every area unlocked.
+    state: HashMap<Var, bool>,
+    /// The scripts and node arrays of all missions (MISSIONS/*.PAK.PS3), concatenated.
+    missions: Vec<u8>,
+}
+
+impl WorldState {
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
+        Ok(Self {
+            state: initial_state(data_dir)?,
+            missions: mission_scripts(data_dir),
+        })
+    }
+
+    /// Whether a creation variable is set by a mission: its objects are that mission's set (a competition stage),
+    /// not part of the world.
+    fn mission_variable(&self, var: Var) -> bool {
+        memmem::find(&self.missions, &var.to_be_bytes()).is_some()
+            || memmem::find(&self.missions, &var.to_le_bytes()).is_some()
+    }
+
+    /// Whether objects of a creation variable are exported: created at start (unknown variables: yes), and for one a
+    /// mission sets, only when the world starts with it on (the before state of a mission's change: horror movie
+    /// poster, scaffolding before the mod); off ones are mission sets and after states.
+    fn in_default_world(&self, var: Var) -> bool {
+        if self.mission_variable(var) {
+            return self.state.get(&var) == Some(&true);
+        }
+        *self.state.get(&var).unwrap_or(&true)
+    }
+}
+
+fn mission_scripts(data_dir: &Path) -> Vec<u8> {
     let mdir = data_dir.join("MISSIONS");
     let mut names: Vec<String> = std::fs::read_dir(&mdir)
         .map(|d| {
@@ -137,24 +236,9 @@ pub fn mission_scripts(data_dir: &Path) -> Vec<u8> {
     out
 }
 
-/// Whether a creation variable is set by a mission: its objects are that mission's set (a competition stage), not
-/// part of the world, and aren't exported.
-fn mission_variable(var: Var, missions: &[u8]) -> bool {
-    memmem::find(missions, &var.to_be_bytes()).is_some()
-        || memmem::find(missions, &var.to_le_bytes()).is_some()
-}
-
-/// The global script setting every world-state variable to its initial value: `{ var = 0|1 }` structs in a row.
-const WORLD_STATE_SCRIPT: u32 = 0x4C763C30;
-/// `area_unlock_*` structs (QB.PAB) list per locked area the variables of its unlocked state (open gate, ramps, the
-/// tunnel boat) and of its locked state (closed gate and doors).
-const UNLOCKED_VARS: u32 = 0x798AF645;
-const LOCKED_VARS: u32 = 0xED79286A;
-
-/// Creation variable -> created?, of the world as at game start, but with every area unlocked.
-pub fn world_state(data_dir: &Path) -> Result<HashMap<Var, bool>, String> {
+fn initial_state(data_dir: &Path) -> Result<HashMap<Var, bool>, String> {
     let path = data_dir.join("PAK").join("QB.PAB.PS3");
-    let pab = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pab = std::fs::read(&path).map_err(io_error(&path))?;
     let scripts = qb_scripts(&pab);
     let script = scripts
         .get(&WORLD_STATE_SCRIPT)
@@ -195,16 +279,6 @@ pub fn world_state(data_dir: &Path) -> Result<HashMap<Var, bool>, String> {
     Ok(state)
 }
 
-/// Whether objects of a creation variable are exported: created at start (unknown variables: yes), and for one a
-/// mission sets, only when the world starts with it on (the before state of a mission's change: horror movie
-/// poster, scaffolding before the mod); off ones are mission sets and after states.
-fn in_default_world(var: Var, missions: &[u8], state: &HashMap<Var, bool>) -> bool {
-    if mission_variable(var, missions) {
-        return state.get(&var) == Some(&true);
-    }
-    *state.get(&var).unwrap_or(&true)
-}
-
 fn nodes_iter(nodes: &[Value]) -> impl Iterator<Item = &Struct> {
     nodes.iter().filter_map(|n| match n {
         Value::Struct(s) => Some(s),
@@ -214,13 +288,9 @@ fn nodes_iter(nodes: &[Value]) -> impl Iterator<Item = &Struct> {
 
 /// Node name -> (creation variable, node count of that variable), of nodes created by a script variable
 /// (`CreatedFromVariable`) rather than at level start. Left out: variables off in the default world
-/// (`world_state`) or set by a mission (`mission_variable`), and bare trigger volumes: nodes with only a
+/// or set by a mission (`WorldState::in_default_world`), and bare trigger volumes: nodes with only a
 /// `TriggerScript` and `CollisionMode` besides the placement, which are invisible walls closing locked areas.
-pub fn gated_objects(
-    nodes: &[Value],
-    missions: &[u8],
-    state: &HashMap<Var, bool>,
-) -> HashMap<u32, (Var, usize)> {
+fn gated_objects(nodes: &[Value], world: &WorldState) -> HashMap<u32, (Var, usize)> {
     let (cfv, name, ts) = (cfv(), qbkey("name"), qbkey("TriggerScript"));
     let trigger_keys: HashSet<u32> = [
         "name",
@@ -247,7 +317,7 @@ pub fn gated_objects(
         };
         let trigger =
             n.has(ts) && n.flags.is_empty() && n.items.keys().all(|k| trigger_keys.contains(k));
-        if !trigger && in_default_world(var, missions, state) {
+        if !trigger && world.in_default_world(var) {
             out.insert(nm, (var, count[&var]));
         }
     }
@@ -288,7 +358,7 @@ fn unbroken(zone: &str) -> &'static [u32] {
 }
 
 /// Moving trains and trams (level objects driven along the tracks by their TriggerScript); static here, so left out.
-pub fn trains() -> HashSet<u32> {
+fn trains() -> HashSet<u32> {
     [
         "Z_bcity_train_01",
         "Z_bcity_train_02",
@@ -306,7 +376,7 @@ pub fn trains() -> HashSet<u32> {
 
 /// Career pickups and ambient animals, named `<zone>_<pattern % n>`: the floating cash icons (bill and shadow) and
 /// the seagull flocks that scatter when skated through. Static here, so they're left out.
-pub fn ambient_objects(zone: &str) -> HashSet<u32> {
+fn ambient_objects(zone: &str) -> HashSet<u32> {
     let patterns = [
         ("GetCash_", "_icon"),
         ("PH_Seagulls_Scatter", ""),
@@ -327,7 +397,7 @@ pub fn ambient_objects(zone: &str) -> HashSet<u32> {
 /// Chalk_Manual_*, Chalk_Height_Start, ...), in every zone. Objects with a mesh drawn with one are left out.
 const CHALK_TEXTURES: [u32; 2] = [0x35D23614, 0x248FFED4];
 
-pub fn chalk_objects(
+fn chalk_objects(
     mats: &HashMap<u32, scene::Material>,
     objects: &[scene::SceneObject],
 ) -> HashSet<u32> {
@@ -346,7 +416,7 @@ pub fn chalk_objects(
 /// Names of the zone's objects a script destroys (`Kill name = X`), directly or by passing the object as `name` to a
 /// script that kills `<name>` (node TriggerScripts calling a shared break script): breakable glass, crates, boards.
 /// Left out so the drone can fly through, except `unbroken`; plus `removed_by_hand`.
-pub fn breakables(files: &HashMap<u32, Vec<u8>>, zone: &str) -> HashSet<u32> {
+fn breakables(files: &HashMap<u32, Vec<u8>>, zone: &str) -> HashSet<u32> {
     let mut scripts: HashMap<u32, Vec<u8>> = HashMap::new();
     for key in [qbkey(".qb"), qbkey(".nqb")] {
         if let Some(f) = files.get(&key) {
@@ -438,12 +508,7 @@ fn quaternion(angles: &[f64]) -> [f64; 4] {
 /// Placements of master objects: levelgeometry nodes with a `mastername`, and LevelObject nodes (their scene object,
 /// modelled around its own origin, is the master), created at level start or by a script variable that no mission
 /// sets, and not in `removed`.
-pub fn node_instances(
-    nodes: &[Value],
-    missions: &[u8],
-    state: &HashMap<Var, bool>,
-    removed: &HashSet<u32>,
-) -> Vec<Instance> {
+fn node_instances(nodes: &[Value], world: &WorldState, removed: &HashSet<u32>) -> Vec<Instance> {
     let (cfv, name, class, master) = (cfv(), qbkey("name"), qbkey("class"), qbkey("mastername"));
     let mut out = Vec::new();
     for n in nodes_iter(nodes) {
@@ -462,7 +527,7 @@ pub fn node_instances(
             continue;
         }
         if let Some(v) = n.key(cfv)
-            && !in_default_world(v, missions, state)
+            && !world.in_default_world(v)
         {
             continue;
         }
@@ -482,19 +547,20 @@ pub fn node_instances(
             .get(qbkey("angles"))
             .and_then(Value::floats)
             .unwrap_or(vec![0.0; 3]);
-        out.push((
-            m,
-            [pos[0], pos[1], pos[2]],
-            quaternion(&angles),
+        out.push(Instance {
+            master: m,
+            pos: [pos[0], pos[1], pos[2]],
+            rotation: quaternion(&angles),
             scale,
-            n.key(cfv),
-            n.key(name),
-        ));
+            var: n.key(cfv),
+            node: n.key(name),
+        });
     }
     out
 }
 
-pub fn level_objects(nodes: &[Value]) -> HashSet<u32> {
+/// Names of the LevelObject nodes.
+fn level_objects(nodes: &[Value]) -> HashSet<u32> {
     let (name, class) = (qbkey("name"), qbkey("class"));
     nodes_iter(nodes)
         .filter(|n| n.key(class) == Some(qbkey("levelobject")))
@@ -513,7 +579,7 @@ pub fn occluders(nodes: &[Value]) -> Vec<Vec<[f64; 3]>> {
                 q.iter()
                     .map(|p| {
                         let f = p.floats().unwrap_or(vec![0.0; 3]);
-                        [0, 1, 2].map(|i| super::round(f[i], 3))
+                        [0, 1, 2].map(|i| round(f[i], 3))
                     })
                     .collect(),
             ),
