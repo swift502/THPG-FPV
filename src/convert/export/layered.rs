@@ -33,6 +33,11 @@ const GLAZE_SHADERS: [u32; 2] = [0xF4E6DB51, 0x6C12D228];
 /// Glazing shaders whose colour layers also add their weight to alpha: the Slums glass shells, a brick wall
 /// (Pass1) over glass.
 const SOLID_LAYER_SHADERS: [u32; 1] = [0x6C12D228];
+/// Running water sheets (fountain and harbour falls): the vertex program moves the base's UVs by
+/// `vel·t + amp·sin(freq·t + phase)` per axis (constants 0x100-0x170, `.x`), wrapped; the mask stays put.
+const WIBBLE_SHADER: u32 = 0xE2D4E7A3;
+/// WIBBLE_SHADER's foam sheets draw at this share of the game's alpha, so the white foam stays faint.
+const WIBBLE_ALPHA: f64 = 0.2;
 
 /// `thpg_layers`: the base, up to 3 layers lerped over it, the alpha factors and the normal map.
 #[derive(Serialize)]
@@ -42,6 +47,9 @@ struct Layers {
     layers: Vec<Layer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     normal: Option<Normal>,
+    /// WIBBLE_SHADER's base UV animation: [velU, ampU, freqU, phaseU, velV, ampV, freqV, phaseV].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wibble: Option<[f64; 8]>,
 }
 
 #[derive(Serialize)]
@@ -231,7 +239,15 @@ impl SceneExport<'_> {
         let mut alpha = Alpha {
             tex: recipe.alpha.tex && !opaque,
             vc: recipe.alpha.vc,
-            value: round(value(m, recipe.alpha.constant).min(1.0), 4),
+            value: round(
+                value(m, recipe.alpha.constant).min(1.0)
+                    * if m.shader == WIBBLE_SHADER {
+                        WIBBLE_ALPHA
+                    } else {
+                        1.0
+                    },
+                4,
+            ),
             mask: self.mask(m, &recipe.alpha),
         };
         if recipe
@@ -282,6 +298,15 @@ impl SceneExport<'_> {
             alpha,
             layers,
             normal,
+            wibble: (m.shader == WIBBLE_SHADER).then(|| {
+                std::array::from_fn(|i| {
+                    let v = m
+                        .consts
+                        .get(&(0x100 + 0x10 * i as u32))
+                        .map_or(0.0, |v| v[0]);
+                    round(v, 4)
+                })
+            }),
         };
         Some((layers, base_t))
     }

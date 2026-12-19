@@ -10,6 +10,7 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_bindings::mesh,
     mesh_functions,
+    mesh_view_bindings::globals,
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -39,6 +40,8 @@ struct LayerParams {
     layer_alpha: array<vec4<f32>, 3>,
     // normal map: uv set, scale, enabled
     normal: vec4<f32>,
+    // the base UV animation (running water sheets), U then V: velocity, amplitude, frequency, phase
+    wibble: array<vec4<f32>, 2>,
 }
 
 // Bindless: index table at binding 100 (slots 50-68), parameters at 101, textures in the shared arrays.
@@ -312,6 +315,14 @@ fn vertex_alpha(in: VertexOutput) -> f32 {
     return a;
 }
 
+// The base's UV offset now, as the game's vertex program moves it: vel·t + amp·sin(freq·t + phase) per axis,
+// wrapped keeping its sign.
+fn wibble(w: array<vec4<f32>, 2>) -> vec2<f32> {
+    let t = globals.time;
+    let o = vec2(w[0].x * t + w[0].y * sin(w[0].z * t + w[0].w), w[1].x * t + w[1].y * sin(w[1].z * t + w[1].w));
+    return o - trunc(o);
+}
+
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var in = vertex_output;
@@ -322,7 +333,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     let params = get_params(slot);
 
-    let base = sample(slot, 0u, address(slot, 0u, uv_set(in, params.base.x) * params.base.y, params.base.z));
+    let base = sample(slot, 0u, address(slot, 0u, (uv_set(in, params.base.x) + wibble(params.wibble)) * params.base.y, params.base.z));
     // derivatives in uniform control flow, for the normal map below
     let normal_uv = uv_set(in, params.normal.x) * params.normal.y;
     let dp1 = dpdx(in.world_position.xyz);

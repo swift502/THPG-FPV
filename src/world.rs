@@ -1,9 +1,9 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
 //! LOD scenes; which of them show is [`crate::zones`]' choice. As each scene loads, its meshes get their final materials:
-//! layered ([`crate::layers`]), still water ([`crate::water`]), glow, foliage, or the plain glTF one.
+//! layered ([`crate::layers`]), still or flowing water ([`crate::water`]), glow, foliage, or the plain glTF one.
 //! Also the unlit view ([`Unlit`]) and texture filtering ([`Anisotropy`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bevy::{
     camera::visibility::RenderLayers,
@@ -11,7 +11,6 @@ use bevy::{
     gltf::{DefaultGltfImageSampler, GltfMaterialExtras, GltfMaterialName},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
-    math::Affine2,
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
@@ -20,7 +19,7 @@ use serde::Deserialize;
 use crate::layers::{
     self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, TextureLoader,
 };
-use crate::water::{self, WaterMaterial, WaterQuality};
+use crate::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
@@ -32,7 +31,6 @@ pub fn plugin(app: &mut App) {
             (
                 apply_unlit.run_if(resource_changed::<Unlit>),
                 apply_anisotropy.run_if(resource_changed::<Anisotropy>),
-                animate_water,
             ),
         );
 }
@@ -131,11 +129,6 @@ pub const SHADOW_LAYER: usize = 1;
 #[derive(Component)]
 pub struct ShadowProxy;
 
-/// Water drawn with the plain material (sloped water: fountains, falls; the converter names its materials
-/// `water_*`): glossy, and its normal map scrolls slowly so the reflections move.
-#[derive(Component)]
-struct ScrollingWater;
-
 /// Light panels (the converter names their materials `glow_*`): the game draws
 /// them additive, unlit.
 #[derive(Component)]
@@ -145,14 +138,10 @@ struct Glow;
 /// draws without specular, both faces with the same normal, and lets this much light through from behind.
 const FOLIAGE_TRANSMISSION: f32 = 0.35;
 
-/// Normal map tiling and drift of water surfaces, in UV units (per second). The
-/// converter already scales water UVs to a fixed world size.
-const WATER_TILING: f32 = 1.0;
 /// Depth bias of every LOD shell material, so where a shell and full detail overlap (both drawn), full detail wins.
 /// Depth is reverse-Z float, so a constant bias moves a surface by a share of its distance: about 0.5% here. Not
 /// applied in shadow passes (`bevy_pbr` patch).
 const LOD_DEPTH_BIAS: f32 = -40_000.0;
-const WATER_DRIFT: Vec2 = Vec2::new(0.012, 0.007);
 
 fn spawn_zones(
     mut commands: Commands,
@@ -190,6 +179,7 @@ struct MapMaterials<'w> {
     blend_standard: ResMut<'w, Assets<BlendStandard>>,
     blend_layered: ResMut<'w, Assets<BlendLayered>>,
     water: ResMut<'w, Assets<WaterMaterial>>,
+    flowing: ResMut<'w, Assets<FlowMaterial>>,
 }
 
 /// A mesh of a loaded zone scene, with its glTF material.
@@ -256,11 +246,13 @@ struct MeshSetup<'w, 's> {
     materials: MapMaterials<'w>,
     layered_cache: ResMut<'w, LayeredCache>,
     blend_cache: ResMut<'w, BlendCache>,
+    /// Flowing water materials built, by zone folder, glTF material name and LOD.
+    flow_cache: Local<'s, HashMap<(String, String, bool), Handle<FlowMaterial>>>,
 }
 
 impl MeshSetup<'_, '_> {
-    /// Gives the mesh the game's layered material where the converter wrote a recipe, the water
-    /// material if it's level water, else the plain one tuned for its kind. Blended materials draw through a
+    /// Gives the mesh the game's layered material where the converter wrote a recipe, the still water
+    /// material if it's level water, the flowing one if other water, else the plain one tuned for its kind. Blended materials draw through a
     /// non-bindless copy, with a shadow proxy. The converter also stores the game's baked lighting as the glTF
     /// occlusion texture for generic viewers; it isn't ambient occlusion, so it's dropped here.
     fn prepare(&mut self, node: &ZoneNode, dir: &str) {
@@ -274,11 +266,13 @@ impl MeshSetup<'_, '_> {
         {
             return;
         }
-        let water = node.name.starts_with("water_");
-        if water && self.still_water(node) {
+        if node.name.starts_with("water_") {
+            if !self.still_water(node) {
+                self.flowing_water(node, dir);
+            }
             return;
         }
-        self.plain(node, water);
+        self.plain(node);
     }
 
     fn foliage(&mut self, material: &Handle<StandardMaterial>) {
@@ -354,15 +348,44 @@ impl MeshSetup<'_, '_> {
         true
     }
 
-    /// Tunes the glTF material: sloped water, glow panels, blended surfaces.
-    fn plain(&mut self, node: &ZoneNode, water: bool) {
+    /// Swaps in the flowing water material (sloped water: fountains, falls; small water: puddles).
+    fn flowing_water(&mut self, node: &ZoneNode, dir: &str) {
+        let key = (dir.to_string(), node.name.to_string(), node.zone.lod);
+        let handle = match self.flow_cache.get(&key) {
+            Some(handle) => handle.clone(),
+            None => {
+                let Some(gltf) = self.materials.standard.get(node.material) else {
+                    return;
+                };
+                let extras = water::flow_extras(node.extras).unwrap_or_default();
+                let loader = TextureLoader {
+                    asset_server: &self.asset_server,
+                    dir,
+                    anisotropy: *self.anisotropy,
+                };
+                let flow_map = extras.flow_map.as_deref().map(|t| loader.load(t));
+                let mut material =
+                    water::flow_material(gltf, &extras, flow_map, *self.water_quality);
+                material.base.depth_bias = node.depth_bias();
+                material.base.unlit = self.unlit.0;
+                let handle = self.materials.flowing.add(material);
+                self.flow_cache.insert(key, handle.clone());
+                handle
+            }
+        };
+        self.commands
+            .entity(node.entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert((MeshMaterial3d(handle), NotShadowCaster));
+    }
+
+    /// Tunes the glTF material: glow panels, blended surfaces.
+    fn plain(&mut self, node: &ZoneNode) {
         let glow = node.name.starts_with("glow_");
-        let mut entity = self.commands.entity(node.entity);
-        if water {
-            entity.insert(ScrollingWater);
-        }
         if glow {
-            entity.insert((Glow, NotShadowCaster));
+            self.commands
+                .entity(node.entity)
+                .insert((Glow, NotShadowCaster));
         }
         let Some(mut mat) = self.materials.standard.get_mut(node.material) else {
             return;
@@ -370,10 +393,6 @@ impl MeshSetup<'_, '_> {
         mat.occlusion_texture = None;
         mat.depth_bias = node.depth_bias();
         mat.unlit = self.unlit.0 || glow;
-        if water {
-            mat.reflectance = 0.5;
-            mat.uv_transform = Affine2::from_scale(Vec2::splat(WATER_TILING));
-        }
         if glow {
             mat.alpha_mode = AlphaMode::Add;
         }
@@ -411,40 +430,6 @@ impl MeshSetup<'_, '_> {
     }
 }
 
-/// A plain material, blended or not.
-type PlainMaterial = AnyOf<(
-    &'static MeshMaterial3d<StandardMaterial>,
-    &'static MeshMaterial3d<BlendStandard>,
-)>;
-
-fn animate_water(
-    time: Res<Time>,
-    water: Query<PlainMaterial, With<ScrollingWater>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut blended: ResMut<Assets<BlendStandard>>,
-) {
-    let transform = Affine2::from_scale_angle_translation(
-        Vec2::splat(WATER_TILING),
-        0.0,
-        (WATER_DRIFT * time.elapsed_secs()).fract(),
-    );
-    let mut seen = HashSet::new();
-    for (standard, blend) in &water {
-        if let Some(MeshMaterial3d(material)) = standard
-            && seen.insert(material.id().untyped())
-            && let Some(mut mat) = materials.get_mut(material)
-        {
-            mat.uv_transform = transform;
-        }
-        if let Some(MeshMaterial3d(material)) = blend
-            && seen.insert(material.id().untyped())
-            && let Some(mut mat) = blended.get_mut(material)
-        {
-            mat.base.uv_transform = transform;
-        }
-    }
-}
-
 fn apply_unlit(
     unlit: Res<Unlit>,
     standard_meshes: Query<&MeshMaterial3d<StandardMaterial>, (With<ZoneMesh>, Without<Glow>)>,
@@ -466,6 +451,9 @@ fn apply_unlit(
     }
     for (_, mat) in materials.blend_layered.iter_mut() {
         mat.base.base.unlit = unlit.0;
+    }
+    for (_, mat) in materials.flowing.iter_mut() {
+        mat.base.unlit = unlit.0;
     }
 }
 
@@ -503,4 +491,5 @@ fn apply_anisotropy(
     for _ in materials.blend_standard.iter_mut() {}
     for _ in materials.blend_layered.iter_mut() {}
     for _ in materials.water.iter_mut() {}
+    for _ in materials.flowing.iter_mut() {}
 }

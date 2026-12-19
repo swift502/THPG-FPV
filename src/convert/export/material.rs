@@ -33,14 +33,53 @@ const SKIPPED_SHADERS: [u32; 1] = [0x7B278EF6];
 /// tunnels' light shaft cards (2c794494).
 const SKIPPED_TEXTURES: [u32; 3] = [0x45E6A153, 0x662820B7, 0x2C794494];
 /// Materials whose meshes are left out, reported in the app as unwanted: the low-detail parked car shells (PB bridge,
-/// FDR, Bell, Museums). Their objects often hold street geometry too, so only the meshes go.
-const SKIPPED_MATERIALS: [u32; 10] = [
+/// FDR, Bell, Museums), and a near-black sheet over the Harbour pools' water (852b7c25). Their objects often hold street geometry too, so only the meshes go.
+const SKIPPED_MATERIALS: [u32; 11] = [
     0xD470E229, 0x3A7E8305, 0x1F8858F4, 0x095A4D6F, 0xC2A2F7B2, 0xCB14BB99, 0xCA0AD115, 0x01F26BC8,
-    0xEFFC0AE4, 0x0C81093F,
+    0xEFFC0AE4, 0x0C81093F, 0x852B7C25,
 ];
 /// Additive shaders drawn as glows (`glow_*` materials, unlit and additive in the app): single-texture light panels
 /// such as ceiling lamps. Other additive shaders (light shafts, cones, flares) stay skipped.
 const GLOW_SHADERS: [u32; 1] = [0x295D9C09];
+
+/// A flowing water shader's constant addresses (`.x`, velocities `.xy`): two normal maps on UV 0 scrolling at
+/// their velocities (UV per second), bent by the flow map (slot 2, on UV 1) times the offset scale (0x190), each
+/// scaled by its bump, coloured between two colours by Fresnel.
+pub struct WaterShader {
+    shader: u32,
+    vel1: u32,
+    vel2: u32,
+    bump1: u32,
+    bump2: u32,
+    alpha: u32,
+    colour0: u32,
+    colour1: u32,
+}
+
+const OFFSET_SCALE: u32 = 0x190;
+/// WaterCubeRefraction (fountains, falls, harbour) and NonInteractive (puddles).
+const WATER_SHADERS: [WaterShader; 2] = [
+    WaterShader {
+        shader: 0x2858C985,
+        vel1: 0x100,
+        vel2: 0x110,
+        bump1: 0x170,
+        bump2: 0x180,
+        alpha: 0x130,
+        colour0: 0x140,
+        colour1: 0x150,
+    },
+    WaterShader {
+        shader: 0x64F42BB4,
+        vel1: 0x160,
+        vel2: 0x180,
+        bump1: 0x150,
+        bump2: 0x170,
+        alpha: 0x110,
+        colour0: 0x120,
+        colour1: 0x130,
+    },
+];
 
 /// What a material exports as: its glTF material (None: the mesh has no material record) and the UV sets its
 /// meshes carry.
@@ -60,7 +99,7 @@ pub enum MeshUvs {
         scale: f64,
         world_maps: Option<usize>,
     },
-    /// UV 0 scaled so the normal map tiles every WATER_TILE_METRES.
+    /// In.UV0 and In.UV1 as stored (water's normal maps and flow map).
     Water,
 }
 
@@ -294,6 +333,11 @@ impl SceneExport<'_> {
         {
             return None; // light effects (shafts, cones, flares, glows): glTF has no additive blending; puddles
         }
+        if let Some(water) = WATER_SHADERS.iter().find(|w| w.shader == m.shader)
+            && let Some(info) = self.flowing_water(key, &m, water)
+        {
+            return Some(info);
+        }
         if !additive
             && let Some(recipe) = self.r.recipes.get(&m.shader)
             && let Some(layered) = self.layered_material(key, &m, recipe)
@@ -314,6 +358,40 @@ impl SceneExport<'_> {
             index: Some(self.g.add("materials", mat)),
             uvs: MeshUvs::Water,
         }
+    }
+
+    /// The game's flowing water shaders (fountains, falls, harbour, puddles): `water_material` plus the shader's
+    /// constants in extras `water` (see `WaterShader`), with the flow map (slot 2) as a linear `_l` file.
+    fn flowing_water(&mut self, key: u32, m: &Material, w: &WaterShader) -> Option<MatInfo> {
+        let normal = self.tex(*m.textures.first()?).filter(|t| t.usage == 1)?;
+        let c = |a: u32| m.consts.get(&a).copied().unwrap_or([0.0; 4]);
+        let colour = |a: u32| {
+            let v = c(a);
+            [0, 1, 2].map(|i| round(srgb_to_linear(v[i].clamp(0.0, 1.0)), 4))
+        };
+        let (v1, v2) = (c(w.vel1), c(w.vel2));
+        let flow_map = m
+            .textures
+            .get(2)
+            .and_then(|&k| self.tex(k))
+            .filter(|t| !t.placeholder() && t.usage != 1 && !self.world.contains(&t.key))
+            .map(|t| self.ktx2_file(&t, "_l", tx::Kind::Linear, || Cow::Borrowed(t.rgba())));
+        let alpha = m.consts.get(&w.alpha).map_or(1.0, |v| v[0]).clamp(0.0, 1.0);
+        let flow = [v1[0], v1[1], v2[0], v2[1]].map(|x| round(x, 4));
+        let bump = [c(w.bump1)[0], c(w.bump2)[0]].map(|x| round(x, 4));
+        let extras = json!({
+            "flow": flow,
+            "bump": bump,
+            "offset": round(c(OFFSET_SCALE)[0], 4),
+            "colour0": colour(w.colour0),
+            "colour1": colour(w.colour1),
+            "alpha": round(alpha, 4),
+            "flow_map": flow_map,
+        });
+        let mut info = self.water_material(key, m, &normal, 0);
+        self.g.list("materials")[info.index?]["extras"] = json!({ "water": extras });
+        info.uvs = MeshUvs::Water;
+        Some(info)
     }
 
     /// A glTF material of the diffuse (tinted, its cut-out mask or car paint baked in), normal map and world map.

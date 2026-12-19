@@ -5,9 +5,10 @@
 //! Transmissive materials draw after the opaque ones and skip the depth prepass, so the shader reads the scene behind
 //! the water (`view_transmission_texture`) and the bed's depth (the camera's `DepthPrepass`).
 //!
-//! Sloped water (fountains, waterfalls) keeps the converter's plain material (see `world.rs`).
+//! Sloped water (fountains, falls): [`FlowMaterial`], drawn by `water_flow.wesl`: the game's two normal maps scrolled
+//! by its flow constants (bent by its flow map), its colours, the scene behind refracted through a thin body.
 //!
-//! [`WaterQuality`] (menu: Display > Graphics > Water): Low skips the screen-space reflections, leaving the sky's.
+//! [`WaterQuality`] (menu: Display > Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
 use bevy::{
     asset::embedded_asset,
@@ -16,10 +17,13 @@ use bevy::{
     render::render_resource::{AsBindGroup, ShaderType},
     shader::ShaderRef,
 };
+use serde::Deserialize;
 
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
+pub type FlowMaterial = ExtendedMaterial<StandardMaterial, Flow>;
 
 const SHADER: &str = "embedded://thpg_fpv/water.wesl";
+const FLOW_SHADER: &str = "embedded://thpg_fpv/water_flow.wesl";
 
 /// Light lost per metre through the water (red, green, blue): a murky green river, about a metre of visibility.
 const EXTINCTION: Vec3 = Vec3::new(1.5, 0.85, 0.95);
@@ -35,7 +39,9 @@ const POOL_FLOW: f32 = 0.08;
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "water.wesl");
+    embedded_asset!(app, "water_flow.wesl");
     app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+        .add_plugins(MaterialPlugin::<FlowMaterial>::default())
         .init_resource::<WaterQuality>()
         .add_systems(
             Update,
@@ -60,9 +66,16 @@ impl WaterQuality {
     }
 }
 
-fn apply_quality(quality: Res<WaterQuality>, mut materials: ResMut<Assets<WaterMaterial>>) {
+fn apply_quality(
+    quality: Res<WaterQuality>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+    mut flowing: ResMut<Assets<FlowMaterial>>,
+) {
     for (_, material) in materials.iter_mut() {
         material.extension.params.flow.w = quality.reflections();
+    }
+    for (_, material) in flowing.iter_mut() {
+        material.extension.params.ssr.x = quality.reflections();
     }
 }
 
@@ -85,6 +98,115 @@ pub struct Water {
 impl MaterialExtension for Water {
     fn fragment_shader() -> ShaderRef {
         SHADER.into()
+    }
+}
+
+/// The game's flowing water shaders' constants (converter extras `water`).
+#[derive(Deserialize)]
+pub struct FlowExtras {
+    flow: [f32; 4],
+    bump: [f32; 2],
+    offset: f32,
+    colour0: [f32; 3],
+    colour1: [f32; 3],
+    alpha: f32,
+    /// the flow map, relative to the zone's folder
+    pub flow_map: Option<String>,
+}
+
+impl Default for FlowExtras {
+    /// For water the converter has no constants for: slow, gentle, the converter's water colour.
+    fn default() -> Self {
+        Self {
+            flow: [0.01, -0.05, 0.02, 0.1],
+            bump: [0.25, 0.25],
+            offset: 0.0,
+            colour0: [0.02, 0.045, 0.05],
+            colour1: [0.05, 0.08, 0.08],
+            alpha: 0.9,
+            flow_map: None,
+        }
+    }
+}
+
+/// A material's flowing water constants, if the converter wrote them.
+pub fn flow_extras(extras: Option<&str>) -> Option<FlowExtras> {
+    #[derive(Deserialize)]
+    struct Extras {
+        water: FlowExtras,
+    }
+    serde_json::from_str::<Extras>(extras?)
+        .ok()
+        .map(|e| e.water)
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default, Reflect)]
+pub struct FlowParams {
+    /// velocities of the two normal map samples (UV per second): first xy, second zw
+    flow: Vec4,
+    /// bump of each sample, flow map offset scale, flow map present (1) / absent (0)
+    bump: Vec4,
+    /// facing colour (rgb), alpha
+    facing: Vec4,
+    /// grazing colour (rgb), unused
+    grazing: Vec4,
+    /// screen-space reflections on (1) / off (0)
+    ssr: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct Flow {
+    #[uniform(100)]
+    params: FlowParams,
+    #[texture(101)]
+    #[sampler(102)]
+    normal: Option<Handle<Image>>,
+    #[texture(103)]
+    #[sampler(104)]
+    flow_map: Option<Handle<Image>>,
+}
+
+impl MaterialExtension for Flow {
+    fn fragment_shader() -> ShaderRef {
+        FLOW_SHADER.into()
+    }
+}
+
+/// The flowing water material of a sloped or small water mesh, from its glTF material (normal map, faces) and the
+/// game's constants. Facing the camera its body is `colour1` (the game's darker colour), at grazing angles `colour0`.
+pub fn flow_material(
+    gltf: &StandardMaterial,
+    extras: &FlowExtras,
+    flow_map: Option<Handle<Image>>,
+    quality: WaterQuality,
+) -> FlowMaterial {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            // vertex alpha: the sheets' soft edges
+            alpha_mode: AlphaMode::Blend,
+            // puts it in the transmissive phase, which can read the scene behind it
+            specular_transmission: 1.0,
+            double_sided: gltf.double_sided,
+            cull_mode: gltf.cull_mode,
+            ..default()
+        },
+        extension: Flow {
+            params: FlowParams {
+                flow: Vec4::from(extras.flow),
+                bump: Vec4::new(
+                    extras.bump[0],
+                    extras.bump[1],
+                    extras.offset,
+                    if flow_map.is_some() { 1.0 } else { 0.0 },
+                ),
+                facing: Vec3::from(extras.colour1).extend(extras.alpha),
+                grazing: Vec3::from(extras.colour0).extend(0.0),
+                ssr: Vec4::new(quality.reflections(), 0.0, 0.0, 0.0),
+            },
+            normal: gltf.normal_map_texture.clone(),
+            flow_map,
+        },
     }
 }
 

@@ -5,6 +5,7 @@
 // read from those is left out of the prepass entirely (no shadow), as before this shader.
 
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
+import bevy_render::globals::Globals;
 import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
     render::{
@@ -28,6 +29,7 @@ struct LayerParams {
     tint: array<vec4<f32>, 3>,
     layer_alpha: array<vec4<f32>, 3>,
     normal: vec4<f32>,
+    wibble: array<vec4<f32>, 2>,
 }
 
 struct LayerIndices {
@@ -85,6 +87,16 @@ fn channel(v: vec4<f32>, c: f32) -> f32 {
     return v.x;
 }
 
+// The prepass and shadow views' globals (Bevy's prepass view layout).
+@group(0) @binding(1) var<uniform> prepass_globals: Globals;
+
+// The base's UV offset now (layers.wesl `wibble`).
+fn wibble(w: array<vec4<f32>, 2>) -> vec2<f32> {
+    let t = prepass_globals.time;
+    let o = vec2(w[0].x * t + w[0].y * sin(w[0].z * t + w[0].w), w[1].x * t + w[1].y * sin(w[1].z * t + w[1].w));
+    return o - trunc(o);
+}
+
 // Screen-space derivatives of UV sets 0 and 1.
 struct Grads {
     dx: array<vec2<f32>, 2>,
@@ -134,7 +146,7 @@ fn cut_out(in: VertexOutput) {
     if p.alpha.x > 0.5 {
         var uv = vec2<f32>(0.0);
         if !uv_set(in, g, p.base.x, &uv, &dx, &dy) { discard; }
-        alpha *= sample(slot, 0u, uv * p.base.y, dx * p.base.y, dy * p.base.y).a;
+        alpha *= sample(slot, 0u, (uv + wibble(p.wibble)) * p.base.y, dx * p.base.y, dy * p.base.y).a;
     }
 @if(VERTEX_COLORS) {
     if p.alpha.y > 0.5 { alpha *= in.color.a; }

@@ -13,8 +13,6 @@ use crate::convert::{
 /// Car paint (Pass0 is the paint colour, the tint, with reflections; Pass1Diffuse lays decals, lights and tyres over
 /// it by its alpha). Exported opaque, the paint baked under the decals.
 pub const PAINT_SHADERS: [u32; 1] = [0xC03A5953];
-/// Water normal maps repeat about this often (metres), whatever the mesh's UVs.
-const WATER_TILE_METRES: f64 = 4.0;
 
 /// A decoded mesh ready for glTF: material, positions, normals, colours, UV sets 0 and 1, triangles, and the raw UV
 /// sets 2 and 3 of layered materials (in TANGENT).
@@ -110,8 +108,8 @@ impl SceneExport<'_> {
                     diffuse_slot,
                     scale,
                     world_maps,
-                } => self.plain_mesh(rec, mk, diffuse_slot, world_maps, Some(scale)),
-                MeshUvs::Water => self.plain_mesh(rec, mk, 0, None, None),
+                } => self.plain_mesh(rec, mk, diffuse_slot, world_maps, scale),
+                MeshUvs::Water => self.water_mesh(rec, mk),
             };
             if let Some(mut mesh) = mesh {
                 mesh.index = mat.index;
@@ -171,15 +169,35 @@ impl SceneExport<'_> {
         })
     }
 
-    /// A plain material's mesh: UV 0 from the diffuse's set, scaled by `scale` (None: tiled as water), and UV 1 from
-    /// the first of the `world_maps` last sets.
+    /// A water material's mesh: In.UV0 (the normal maps') and In.UV1 (the flow map's) as stored.
+    fn water_mesh(&self, rec: &[u8], mk: u32) -> Option<MeshData> {
+        let d = scene::decode_mesh(rec, self.scv, 0, None);
+        if d.tris.is_empty() {
+            return None;
+        }
+        let shader = self.materials[&mk].shader;
+        Some(MeshData {
+            index: None,
+            key: mk,
+            p: d.pos,
+            nrm: d.nrm,
+            col: d.col,
+            t0: self.input_uv(rec, Some(shader), 0),
+            t1: Some(self.input_uv(rec, Some(shader), 1)),
+            idx: d.tris,
+            tan: None,
+        })
+    }
+
+    /// A plain material's mesh: UV 0 from the diffuse's set, scaled by `scale`, and UV 1 from the first of the
+    /// `world_maps` last sets.
     fn plain_mesh(
         &self,
         rec: &[u8],
         mk: u32,
         diffuse_slot: usize,
         world_maps: Option<usize>,
-        scale: Option<f64>,
+        scale: f64,
     ) -> Option<MeshData> {
         let nuv = scene::uv_set_count(rec);
         let second = world_maps.filter(|&w| w > 0 && nuv >= w).map(|w| nuv - w);
@@ -201,8 +219,6 @@ impl SceneExport<'_> {
             // car paint doesn't multiply by the vertex colours (rainbow data)
             d.col.fill(1.0);
         }
-        let scale =
-            scale.unwrap_or_else(|| metres_per_uv(&d.pos, &d.t0, &d.tris) / WATER_TILE_METRES);
         let t0 = if scale != 1.0 {
             d.t0.iter().map(|&x| (x as f64 * scale) as f32).collect()
         } else {

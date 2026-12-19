@@ -168,6 +168,8 @@ pub struct LayerParams {
     layer_alpha: [Vec4; 3],
     /// normal map: uv set, scale, enabled
     normal: Vec4,
+    /// the base UV animation (running water sheets), U then V: velocity, amplitude, frequency, phase
+    wibble: [Vec4; 2],
 }
 
 /// How a layer combines, as `layers.wesl` reads it (0: unused).
@@ -289,6 +291,8 @@ struct Recipe {
     alpha: Alpha,
     layers: Vec<Layer>,
     normal: Option<NormalMap>,
+    /// the base's UV animation: [velU, ampU, freqU, phaseU, velV, ampV, freqV, phaseV]
+    wibble: Option<[f32; 8]>,
 }
 
 #[derive(Deserialize)]
@@ -379,7 +383,7 @@ pub struct TextureLoader<'a> {
 }
 
 impl TextureLoader<'_> {
-    fn load(&self, tex: &str) -> Handle<Image> {
+    pub(crate) fn load(&self, tex: &str) -> Handle<Image> {
         let anisotropy = self.anisotropy;
         self.asset_server
             .load_builder()
@@ -451,6 +455,9 @@ fn build(mut base: StandardMaterial, r: Recipe, textures: &TextureLoader) -> Lay
     };
     if let Some(n) = &r.normal {
         params.normal = Vec4::new(n.uv as f32, n.scale, 1.0, 0.0);
+    }
+    if let Some(w) = r.wibble {
+        params.wibble = [Vec4::from_slice(&w[..4]), Vec4::from_slice(&w[4..])];
     }
     for (i, l) in r.layers.iter().take(3).enumerate() {
         let kind = if l.glaze {
