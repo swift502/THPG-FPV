@@ -216,12 +216,12 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
 fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Drone");
     button_row(p, f, Action::OpenOverlay, "Drone settings", "Open");
-    heading(p, f, "Audio");
-    slider(p, f, Setting::Volume, "Volume");
     heading(p, f, "World");
     slider(p, f, Setting::SunAzimuth, "Sun azimuth");
     slider(p, f, Setting::SunElevation, "Sun elevation");
     button_row(p, f, Action::ResetSun, "Sun position", "Reset");
+    heading(p, f, "Audio");
+    slider(p, f, Setting::Volume, "Volume");
     heading(p, f, "Debug");
     toggle(p, f, Setting::ShowFps, "Show FPS");
     toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
@@ -233,16 +233,16 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     dropdown(p, f, Setting::FpsCap, "Frame rate cap");
     toggle(p, f, Setting::Vsync, "V-sync");
     heading(p, f, "Image");
+    dropdown(p, f, Setting::VideoEffect, "Video effect");
     slider(p, f, Setting::Exposure, "Exposure");
     slider(p, f, Setting::MinExposure, "Darkness exposure");
     toggle(p, f, Setting::Bloom, "Bloom");
     slider(p, f, Setting::MotionBlur, "Motion blur");
-    dropdown(p, f, Setting::VideoEffect, "Video effect");
     heading(p, f, "Graphics");
+    dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
+    dropdown(p, f, Setting::GiRays, "Global illumination");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
     dropdown(p, f, Setting::Water, "Water");
-    dropdown(p, f, Setting::GiRays, "Global illumination");
-    dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");
 }
 

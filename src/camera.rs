@@ -314,13 +314,14 @@ fn grab_cursor(
     mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
+    let focused = window.focused && foreground();
     // winit (Windows) only releases its cursor clip while the window is focused, so a grab dropped on focus loss
     // (Start menu, Alt+Tab) would keep the cursor trapped in the window's rectangle.
-    if *was_focused && !window.focused {
+    if *was_focused && !focused {
         release_cursor();
     }
-    *was_focused = window.focused;
-    let hide = window.focused && !cursor_free(&menu, &overlay, &typing);
+    *was_focused = focused;
+    let hide = focused && !cursor_free(&menu, &overlay, &typing);
     let grab = if hide {
         CursorGrabMode::Locked
     } else {
@@ -330,6 +331,27 @@ fn grab_cursor(
         cursor.visible = !hide;
         cursor.grab_mode = grab;
     }
+}
+
+/// Whether the OS foreground window is ours. `Window::focused` starts true and changes only on a focus event, so a
+/// window Windows didn't bring forward at start (the user clicked elsewhere meanwhile) counts as focused there.
+fn foreground() -> bool {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetForegroundWindow() -> *mut std::ffi::c_void;
+            fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+        }
+        let mut pid = 0;
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            !hwnd.is_null()
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == std::process::id()
+        }
+    }
+    #[cfg(not(windows))]
+    true
 }
 
 /// Frees the cursor from the window's clip rectangle. Windows keeps a clip after its process exits, so this also
