@@ -1620,7 +1620,10 @@ impl Material for StandardMaterial {
         if let Some(label) = &mut descriptor.label {
             *label = format!("pbr_{}", *label).into();
         }
-        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
+        // THPG patch: ... and without the material's depth bias, which would move their shadows
+        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut()
+            && !key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
+        {
             depth_stencil.bias.constant =
                 (key.bind_group_data.bits() >> STANDARD_MATERIAL_KEY_DEPTH_BIAS_SHIFT) as i32;
         }

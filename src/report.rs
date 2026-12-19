@@ -159,11 +159,6 @@ fn show_no_collision(
     }
 }
 
-/// Run condition: report mode is on.
-pub fn report_active(mode: Res<ReportMode>) -> bool {
-    mode.active
-}
-
 /// Outlines of the reported surface, drawn over everything.
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct ReportGizmos;

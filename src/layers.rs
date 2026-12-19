@@ -395,7 +395,7 @@ impl TextureLoader<'_> {
 /// recipe, so every instance of a glTF scene (and every mesh using the
 /// material) shares one material asset and batches with the others.
 #[derive(Resource, Default)]
-pub struct LayeredCache(HashMap<(String, String, String), Option<Handle<LayeredMaterial>>>);
+pub struct LayeredCache(HashMap<(String, String, String, u32), Option<Handle<LayeredMaterial>>>);
 
 impl LayeredCache {
     /// The layered material for a glTF material (`base`, named `name`) whose extras carry a recipe, or None.
@@ -405,18 +405,24 @@ impl LayeredCache {
         name: &str,
         extras: &str,
         base: Option<&StandardMaterial>,
+        depth_bias: f32,
         assets: &mut Assets<LayeredMaterial>,
     ) -> Option<Handle<LayeredMaterial>> {
         let key = (
             textures.dir.to_string(),
             name.to_string(),
             extras.to_string(),
+            depth_bias.to_bits(),
         );
         self.0
             .entry(key)
             .or_insert_with(|| {
                 let recipe = serde_json::from_str::<Extras>(extras).ok()?.thpg_layers;
-                Some(assets.add(build(base?.clone(), recipe, textures)))
+                let base = StandardMaterial {
+                    depth_bias,
+                    ..base?.clone()
+                };
+                Some(assets.add(build(base, recipe, textures)))
             })
             .clone()
     }

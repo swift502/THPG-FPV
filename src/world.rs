@@ -1,14 +1,12 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
-//! LOD scenes. Each mesh gets a [`VisibilityRange`]: full detail within the
-//! zone's radius plus the [`DetailDistance`] of its centre, then a dithered
-//! crossfade to its LOD shell. As each scene loads, its meshes get their final materials:
+//! LOD scenes; which of them show is [`crate::zones`]' choice. As each scene loads, its meshes get their final materials:
 //! layered ([`crate::layers`]), still water ([`crate::water`]), glow, foliage, or the plain glTF one.
 //! Also the unlit view ([`Unlit`]) and texture filtering ([`Anisotropy`]).
 
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
-    camera::visibility::{RenderLayers, VisibilityRange},
+    camera::visibility::RenderLayers,
     ecs::system::SystemParam,
     gltf::{DefaultGltfImageSampler, GltfMaterialExtras, GltfMaterialName},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
@@ -27,14 +25,12 @@ use crate::water::{self, WaterMaterial, WaterQuality};
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .init_resource::<Unlit>()
-        .init_resource::<DetailDistance>()
         .init_resource::<Anisotropy>()
         .add_systems(Startup, spawn_zones.after(crate::menu::load_settings))
         .add_systems(
             Update,
             (
                 apply_unlit.run_if(resource_changed::<Unlit>),
-                apply_detail.run_if(resource_changed::<DetailDistance>),
                 apply_anisotropy.run_if(resource_changed::<Anisotropy>),
                 animate_water,
             ),
@@ -52,12 +48,8 @@ pub struct ZoneEntry {
     pub spawn: [f32; 3],
     pub glb: String,
     pub lod_glb: Option<String>,
-    /// Horizontal half-diagonal of the full-detail bounds. The converter
-    /// places every mesh's origin at the zone centre, so `VisibilityRange`
-    /// measures from there.
-    pub radius: f32,
-    /// The world segment this zone is part of: it switches detail with that
-    /// segment, and its LOD shell stands in for this zone too.
+    /// The world segment this zone is part of: it draws as that segment does,
+    /// and its LOD shell stands in for this zone too.
     pub lod_parent: Option<String>,
 }
 
@@ -95,23 +87,6 @@ impl Default for Unlit {
     }
 }
 
-/// Full detail is kept within a zone's radius plus this distance from its centre, in metres; LOD shells beyond.
-/// Lower is faster: fewer meshes to draw, for the camera and every shadow cascade. The pause menu edits it;
-/// `THPG_DETAIL` sets the start value.
-#[derive(Resource, Clone, Copy, PartialEq)]
-pub struct DetailDistance(pub f32);
-
-impl Default for DetailDistance {
-    fn default() -> Self {
-        Self(
-            std::env::var("THPG_DETAIL")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(100.0),
-        )
-    }
-}
-
 /// Anisotropic filtering of the map's textures, as the sampler's clamp (1: off). The pause menu edits it.
 #[derive(Resource, Clone, Copy, PartialEq)]
 pub struct Anisotropy(pub u16);
@@ -135,41 +110,10 @@ pub fn sampler(anisotropy: Anisotropy) -> ImageSamplerDescriptor {
     }
 }
 
-/// Width of the crossfade between full detail and the LOD shell.
-const FADE: f32 = 40.0;
-/// Beyond the camera's far plane.
-const FAR: f32 = 1.0e6;
-
-/// Every mesh of a zone's full-detail scene or LOD shell.
+/// Every mesh of a zone's full-detail scene or LOD shell, and the scene roots.
 #[derive(Component, Clone, Copy)]
 pub struct ZoneMesh {
     pub lod: bool,
-    /// Whether the zone has a LOD shell to switch to (its own or its segment's).
-    has_lod: bool,
-    /// Horizontal half-diagonal of the zone's full-detail bounds.
-    radius: f32,
-}
-
-impl ZoneMesh {
-    fn range(self, detail: DetailDistance) -> VisibilityRange {
-        // distance from the zone centre at which full detail hands over to the LOD shell
-        let switch = self.radius + detail.0;
-        if !self.has_lod {
-            VisibilityRange::abrupt(0.0, FAR)
-        } else if self.lod {
-            VisibilityRange {
-                start_margin: switch..switch + FADE,
-                end_margin: FAR..FAR,
-                use_aabb: false,
-            }
-        } else {
-            VisibilityRange {
-                start_margin: 0.0..0.0,
-                end_margin: switch..switch + FADE,
-                use_aabb: false,
-            }
-        }
-    }
 }
 
 /// On a zone's scene roots: the zone's world.json key.
@@ -204,6 +148,10 @@ const FOLIAGE_TRANSMISSION: f32 = 0.35;
 /// Normal map tiling and drift of water surfaces, in UV units (per second). The
 /// converter already scales water UVs to a fixed world size.
 const WATER_TILING: f32 = 1.0;
+/// Depth bias of every LOD shell material, so where a shell and full detail overlap (both drawn), full detail wins.
+/// Depth is reverse-Z float, so a constant bias moves a surface by a share of its distance: about 0.5% here. Not
+/// applied in shadow passes (`bevy_pbr` patch).
+const LOD_DEPTH_BIAS: f32 = -40_000.0;
 const WATER_DRIFT: Vec2 = Vec2::new(0.012, 0.007);
 
 fn spawn_zones(
@@ -216,7 +164,6 @@ fn spawn_zones(
     // the glTF loader builds each texture's sampler on this one (address modes from the glTF)
     gltf_sampler.set(&sampler(*anisotropy));
     for (name, zone) in &manifest.zones {
-        let has_lod = zone.lod_glb.is_some() || zone.lod_parent.is_some();
         let scenes =
             std::iter::once((&zone.glb, false)).chain(zone.lod_glb.iter().map(|p| (p, true)));
         for (path, lod) in scenes {
@@ -225,11 +172,7 @@ fn spawn_zones(
                     WorldAssetRoot(
                         asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
                     ),
-                    ZoneMesh {
-                        lod,
-                        has_lod,
-                        radius: zone.radius,
-                    },
+                    ZoneMesh { lod },
                     ZoneName(name.clone()),
                     ZoneDir(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()),
                     Transform::default(),
@@ -269,7 +212,7 @@ type GltfMesh = (
     Option<&'static GltfMaterialExtras>,
 );
 
-/// Runs once per loaded scene. Gives every mesh its LOD range and its final material (see [`MeshSetup::prepare`]).
+/// Runs once per loaded scene. Gives every mesh its final material (see [`MeshSetup::prepare`]).
 fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
     zones: Query<(&ZoneMesh, &ZoneDir)>,
@@ -296,10 +239,15 @@ fn prepare_zone_meshes(
     }
 }
 
+impl ZoneNode<'_> {
+    fn depth_bias(&self) -> f32 {
+        if self.zone.lod { LOD_DEPTH_BIAS } else { 0.0 }
+    }
+}
+
 #[derive(SystemParam)]
 struct MeshSetup<'w, 's> {
     commands: Commands<'w, 's>,
-    detail: Res<'w, DetailDistance>,
     unlit: Res<'w, Unlit>,
     anisotropy: Res<'w, Anisotropy>,
     water_quality: Res<'w, WaterQuality>,
@@ -311,14 +259,12 @@ struct MeshSetup<'w, 's> {
 }
 
 impl MeshSetup<'_, '_> {
-    /// Gives the mesh its LOD range, and the game's layered material where the converter wrote a recipe, the water
+    /// Gives the mesh the game's layered material where the converter wrote a recipe, the water
     /// material if it's level water, else the plain one tuned for its kind. Blended materials draw through a
     /// non-bindless copy, with a shadow proxy. The converter also stores the game's baked lighting as the glTF
     /// occlusion texture for generic viewers; it isn't ambient occlusion, so it's dropped here.
     fn prepare(&mut self, node: &ZoneNode, dir: &str) {
-        self.commands
-            .entity(node.entity)
-            .insert((node.zone, node.zone.range(*self.detail)));
+        self.commands.entity(node.entity).insert(node.zone);
         // before the layered material copies it
         if layers::flag(node.extras, "foliage") {
             self.foliage(node.material);
@@ -357,6 +303,7 @@ impl MeshSetup<'_, '_> {
             node.name,
             extras,
             self.materials.standard.get(node.material),
+            node.depth_bias(),
             &mut self.materials.layered,
         ) else {
             return false;
@@ -397,10 +344,9 @@ impl MeshSetup<'_, '_> {
         let Some(mesh) = self.meshes.get(&node.mesh.0).filter(|m| water::is_level(m)) else {
             return false;
         };
-        let material = self
-            .materials
-            .water
-            .add(water::material(mesh, *self.water_quality));
+        let mut material = water::material(mesh, *self.water_quality);
+        material.base.depth_bias = node.depth_bias();
+        let material = self.materials.water.add(material);
         self.commands
             .entity(node.entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
@@ -422,6 +368,7 @@ impl MeshSetup<'_, '_> {
             return;
         };
         mat.occlusion_texture = None;
+        mat.depth_bias = node.depth_bias();
         mat.unlit = self.unlit.0 || glow;
         if water {
             mat.reflectance = 0.5;
@@ -450,7 +397,7 @@ impl MeshSetup<'_, '_> {
     /// Blend materials can't be bindless (see [BlendCache]), so each is its own bind group, and every shadow cascade
     /// would switch between them: at four cascades that cost a third of the frame rate. Instead the blended mesh
     /// casts no shadow, and a copy with the original bindless material that only the sun sees ([SHADOW_LAYER])
-    /// casts it. It inherits the mesh's visibility and gets its LOD range.
+    /// casts it. It inherits the mesh's visibility.
     fn shadow_proxy(&mut self, node: &ZoneNode, material: impl Bundle) {
         self.commands.entity(node.entity).insert(NotShadowCaster);
         self.commands.spawn((
@@ -459,7 +406,6 @@ impl MeshSetup<'_, '_> {
             material,
             RenderLayers::layer(SHADOW_LAYER),
             node.zone,
-            node.zone.range(*self.detail),
             ChildOf(node.entity),
         ));
     }
@@ -557,11 +503,4 @@ fn apply_anisotropy(
     for _ in materials.blend_standard.iter_mut() {}
     for _ in materials.blend_layered.iter_mut() {}
     for _ in materials.water.iter_mut() {}
-}
-
-/// Applies a changed [`DetailDistance`] to every zone mesh's range.
-fn apply_detail(detail: Res<DetailDistance>, mut meshes: Query<(&ZoneMesh, &mut VisibilityRange)>) {
-    for (zone, mut range) in &mut meshes {
-        *range = zone.range(*detail);
-    }
 }

@@ -27,11 +27,11 @@ mod report;
 mod screenshot;
 mod setup;
 mod sky;
-mod tunnel;
 mod ui;
 mod video;
 mod water;
 mod world;
+mod zones;
 
 use std::num::NonZero;
 
@@ -124,6 +124,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         layers::plugin,
         water::plugin,
         world::plugin,
+        zones::plugin,
         sky::plugin,
         camera::plugin,
         fpv::plugin,
@@ -131,7 +132,6 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         hud::plugin,
         gi::plugin,
         menu::plugin,
-        tunnel::plugin,
         audio::plugin,
         video::plugin,
         icon::plugin,

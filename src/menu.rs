@@ -243,7 +243,6 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     dropdown(p, f, Setting::GiRays, "Global illumination");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");
-    slider(p, f, Setting::DrawDistance, "Draw distance");
 }
 
 fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {

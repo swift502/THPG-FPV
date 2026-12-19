@@ -54,12 +54,12 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 | `THPG_UNLIT=1` | start in the unlit view |
 | `THPG_REPORT=1` | start in report mode (in free camera; dev builds) |
 | `THPG_HOME=<dir>` | home folder (default `thpg_fpv\` next to the exe, the repo's in a dev build) |
-| `THPG_DATA=<dir>` | where `no_collision.json` / `tunnel.json` are read and saved, dev builds only (default the repo's `data\`, else the home folder, else the embedded copies) |
+| `THPG_DATA=<dir>` | where `no_collision.json` / `zone_display.json` / `zone_cells.bin` are read and saved, dev builds only (default the repo's `data\`, else the home folder, else the embedded copies) |
 | `THPG_LIBFPV=<path>` | libfpv DLL to load (default `libfpv\libfpv.dll` in the home folder) |
 | `THPG_OVERLAY=1` | start with libfpv's overlay open (for screenshots of it) |
 | `THPG_FPS_LOG=<seconds>` | log the frame rate every second, quit after that long |
 | `THPG_PROFILE=1` | log Bevy's render pass timings |
-| `THPG_NO_GI=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>`, `THPG_DETAIL=<m>` | benchmarking overrides |
+| `THPG_NO_GI=1`, `THPG_FPS_CAP=<n>` (0: none), `THPG_CASCADES=<n>` | benchmarking overrides |
 
 ## Layout
 
@@ -85,7 +85,7 @@ src/                  Bevy app
   icon.rs             window icon (title bar, taskbar) from the exe's icon resource
   menu.rs, menu/      Esc pause menu (tabs General, Display, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
   report.rs           report mode (F in free camera, `THPG_REPORT=1`; `dev` feature only): surface inspection and bug reports
-  tunnel.rs           hides zones poking into the Washington Park bridge tunnel (boxes in data/tunnel.json)
+  zones.rs            which zone the camera is in (32 m cell grid, data/zone_cells.bin, hand-edited) and how every zone draws from there (data/zone_display.json: off / LOD / full / both; off also stops collision)
   screenshot.rs       --screenshot
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
@@ -100,7 +100,7 @@ src/                  Bevy app
     export/           zone -> glTF export: mod.rs (objects, nodes, props), material.rs (plain materials), layered.rs (recipe materials), mesh.rs (meshes)
     foliage.rs        foliage normals: each plant's cards get an ellipsoid's normals
     normals.rs        repairs stored normals that don't match their faces (turned objects, sideways meshes)
-data/                 committed data, embedded in the exe: no_collision.json, tunnel.json (hand-authored), shader_recipes.json (generated)
+data/                 committed data, embedded in the exe: no_collision.json, zone_display.json, zone_cells.bin (hand-authored), shader_recipes.json (generated)
                       icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
 patches/              vendored crates, see Patched crates
@@ -119,19 +119,20 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
 | F | free camera: report mode on / off (the drone turns it off; dev builds) |
+| Z | free camera: zone mode on / off (the drone turns it off; dev builds) |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them, except report mode's F, which stays out of the menu (don't add it). Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports.
+These are all; the menu's Shortcuts tab lists them, except report mode's F and zone mode's Z, which stay out of the menu (don't add them). Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so does zone mode (Z), see Zone mode.
 
 ### Drone
 
 libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). Radio, gamepad and keyboard input, the quad preset, rates, camera FOV and uptilt are libfpv's, set in its F8 overlay; F8 also offers installing its runtime.
 
 - `fpv/ffi.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
-- World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Toggle a material with 3 in report mode; collision reloads on change. Tunnel-hidden zones are material 1, switched to no-collision inside the tunnel.
+- World collision is libfpv's static surfaces: the render meshes per zone, minus materials listed in `data/no_collision.json` (foliage, grass), loaded on a thread a second after the zones settle. Toggle a material with 3 in report mode; collision reloads on change. Each world segment is its own material (segment index + 1), switched to no-collision while `zones.rs` has it off.
 - `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
 - Our key bindings (Esc, Space, R) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
 - The OSD and video feed are libfpv's (`video.rs`); the menu's Video effect picks Off, TRYP Digital (default) or libfpv; F8's camera effects apply only in libfpv mode, its OSD style in all.
@@ -146,12 +147,16 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 `Cargo.toml` `[patch.crates-io]` vendors three crates; changes are marked "THPG patch". Drop them when Bevy moves on.
 - `patches/wgpu-core` (30.0.2): dedupes bind group merge / init per pass in `src/command/pass.rs`. Worth ~20% FPS; without it the render thread is the bottleneck.
-- `patches/bevy_pbr` (0.20.1): irradiance volumes also occlude environment-map reflections (`src/render/pbr_functions.wesl`); `StandardMaterial` draws both faces in directional shadow passes (`src/pbr_material.rs`).
+- `patches/bevy_pbr` (0.20.1): irradiance volumes also occlude environment-map reflections (`src/render/pbr_functions.wesl`); `StandardMaterial` draws both faces in directional shadow passes, without its depth bias (`src/pbr_material.rs`).
 - `patches/bevy_post_process` (0.20.1): bloom applies its threshold per sample before the first downsample's firefly (Karis) average (`src/bloom/bloom.wesl`); otherwise the average caps the sun near the sky's brightness and no threshold separates them.
 
 ## Reports
 
-The user flags problems in the app: in report mode (dev builds only; F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. C shows / hides the red no-collision highlights. B (in report mode) draws tunnel boxes.
+The user flags problems in the app: in report mode (dev builds only; F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. C shows / hides the red no-collision highlights.
+
+## Zone mode
+
+Z in free camera (dev builds only; the drone turns it off), separate from report mode: a panel with the row of `data/zone_display.json` for the zone the camera is in. Up / Down pick a zone, Left / Right set it off / LOD / full / both (full detail and the LOD shell together; LOD materials carry a depth bias, `LOD_DEPTH_BIAS` in `world.rs`, so full detail wins where they overlap). Enter gives the camera's cell (outlined) to the picked zone, growing the grid if needed (saved to `data/zone_cells.bin`).
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 
@@ -178,9 +183,9 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 
 ### Geometry and materials
 
-- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app gives each mesh a Bevy `VisibilityRange`: full detail within `radius` (horizontal half-diagonal) + the draw distance (`DetailDistance`, 100 m by default; Display > Graphics in the menu) of the centre, then a 40 m dithered crossfade to the LOD shell.
+- **LOD switching:** each zone has one LOD shell. Both scenes are written under a root node at the zone centre (the centre of the full-detail bounds), with vertices relative to it, so every mesh's origin is the zone centre. The app doesn't switch by distance: `zones.rs` reads which segment every 32 m cell of the world belongs to from `data/zone_cells.bin` (outside the grid the nearest edge cell's, so every point has a zone). The grid is static and hand-edited in zone mode; it was seeded from each 8 m cell's full-detail surface area per segment, then merged into 32 m cells by majority, and nothing regenerates it. Its run-length format is documented at `GRID_MAGIC`. `data/zone_display.json` then says, per segment the camera is in, whether each segment is off, its LOD shell, full detail or both (missing: only the own segment, in full). Without a grid everything draws in full detail.
 - **Occluders:** the converter also lists each zone's `Occluder` nodes in `world.json` (`occluders`: quads the level designers placed inside buildings, 4 corners each, bottom two first). The app doesn't use them.
-- **Zones that are part of a segment** (`PART_OF` in `src/convert/mod.rs`) have no LOD of their own. They are written around their segment's centre and listed with `lod_parent`, so they fade out with the segment's full detail. `Z_MUSEUM_INT` holds the Air and Space Museum's glazed wings and interior. `Z_MUSEUMS` only has the stone blocks between them, so without it the building has open holes.
+- **Zones that are part of a segment** (`PART_OF` in `src/convert/mod.rs`) have no LOD of their own. They are written around their segment's centre and listed with `lod_parent`, so they draw as part of that segment. `Z_MUSEUM_INT` holds the Air and Space Museum's glazed wings and interior. `Z_MUSEUMS` only has the stone blocks between them, so without it the building has open holes.
 
 - **Textures are KTX2** (`textures::ktx2`): RGBA8 with a full mip chain, each level zstd-compressed, which Bevy loads as is (features `ktx2`, `zstd_rust`). Mips are 2?2 box filtered: colour in linear light, normal maps renormalised, cut-out alpha remapped per level to keep its level 0 coverage (else foliage thins out with distance): passing texels go to 0.75 or above, failing to 0.25 or below, so any cut-off between holds; a 4?4 ordered dither breaks ties where the pattern averages out (distant fences, else solid). `layers.wesl` samples with each UV set's own gradients (`textureSampleGrad`), and so does its prepass, so both pick the same mip. Samplers are trilinear with `Anisotropy` (menu, default 16x): `DefaultGltfImageSampler` for glTF textures, `world::sampler` for the layered ones; a change updates loaded textures in place.
 - **Geometry** is world-space metres with Y up, the same as glTF (offset by the zone root). There is one node per scene object (named by its node checksum) and one primitive per mesh, with vertex colours in `COLOR_0` (byte / 255). The game's shaders multiply the diffuse by them; most are 0xFF, the rest paint shading and colour into surfaces.

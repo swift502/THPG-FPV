@@ -17,7 +17,7 @@ use crate::{
     sky::SunAngles,
     video::VideoEffect,
     water::WaterQuality,
-    world::{Anisotropy, DetailDistance},
+    world::Anisotropy,
 };
 
 /// Every value the menu edits.
@@ -30,7 +30,6 @@ pub(crate) enum Setting {
     Anisotropy,
     ShadowCascades,
     Water,
-    DrawDistance,
     GiRays,
     Exposure,
     Bloom,
@@ -69,7 +68,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 18] = [
+    pub const ALL: [Setting; 17] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
@@ -77,7 +76,6 @@ impl Setting {
         Setting::Anisotropy,
         Setting::ShadowCascades,
         Setting::Water,
-        Setting::DrawDistance,
         Setting::GiRays,
         Setting::Exposure,
         Setting::Bloom,
@@ -116,11 +114,6 @@ impl Setting {
                 Choice(&["Off", "Low", "Medium", "High"]),
             ),
             Setting::Water => ("water_quality", None, Choice(&["Low", "High"])),
-            Setting::DrawDistance => (
-                "draw_distance",
-                Some("THPG_DETAIL"),
-                slider(0.0, 500.0, 10.0, |v| format!("{v:.0} m")),
-            ),
             Setting::GiRays => (
                 "global_illumination",
                 Some("THPG_NO_GI"),
@@ -239,7 +232,6 @@ pub(crate) struct Settings<'w> {
     gi: ResMut<'w, GiSettings>,
     audio: ResMut<'w, AudioSettings>,
     video: ResMut<'w, VideoEffect>,
-    detail: ResMut<'w, DetailDistance>,
     anisotropy: ResMut<'w, Anisotropy>,
     water: ResMut<'w, WaterQuality>,
 }
@@ -272,7 +264,6 @@ impl Settings<'_> {
                 },
             )),
             Setting::Water => Choice(index(&WATER, &*self.water)),
-            Setting::DrawDistance => Number(self.detail.0),
             Setting::GiRays => Choice(match GI_RAYS.iter().position(|&r| r == self.gi.rays) {
                 Some(i) if self.gi.enabled => i + 1,
                 _ => 0,
@@ -309,7 +300,6 @@ impl Settings<'_> {
                 put!(display.shadow_cascades, SHADOW_CASCADES[i])
             }
             (Setting::Water, Choice(i)) => put!(*self.water, WATER[i]),
-            (Setting::DrawDistance, Number(v)) => put!(self.detail.0, v),
             (Setting::GiRays, Choice(i)) => {
                 put!(self.gi.enabled, i > 0);
                 if i > 0 {
@@ -376,7 +366,6 @@ impl Settings<'_> {
             || self.gi.is_changed()
             || self.audio.is_changed()
             || self.video.is_changed()
-            || self.detail.is_changed()
             || self.anisotropy.is_changed()
             || self.water.is_changed()
     }

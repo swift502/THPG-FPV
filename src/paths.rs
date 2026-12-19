@@ -2,9 +2,9 @@
 //!
 //! It holds `assets\` (the converted map), `libfpv\`, `config.ini` (`config`) and, in dev builds, `reports\`.
 //!
-//! The data files (`no_collision.json`, `tunnel.json`) are built into the exe from `data\`. Dev builds (the `dev`
-//! feature) read and save them on disk, so report mode can edit them: in `THPG_DATA`, else the repo's `data\` when
-//! the exe is in `<repo>\target\<profile>\`, else the home folder.
+//! The data files (`no_collision.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe from `data\`.
+//! Dev builds (the `dev` feature) read and save them on disk, so report mode can edit them: in `THPG_DATA`, else the
+//! repo's `data\` when the exe is in `<repo>\target\<profile>\`, else the home folder.
 //!
 //! A dev build in the repo also uses `<repo>\thpg_fpv\` as its home, however it's started. `THPG_HOME` overrides it.
 
@@ -86,8 +86,19 @@ pub fn read_data(name: &str, default: &str) -> String {
     default.to_owned()
 }
 
+/// A binary data file, as [`read_data`].
+pub fn read_data_bytes(name: &str, default: &[u8]) -> Vec<u8> {
+    #[cfg(feature = "dev")]
+    if let Ok(saved) = std::fs::read(data_file(name)) {
+        return saved;
+    }
+    #[cfg(not(feature = "dev"))]
+    let _ = name;
+    default.to_owned()
+}
+
 #[cfg(feature = "dev")]
-pub fn write_data(name: &str, contents: &str) -> std::io::Result<()> {
+pub fn write_data(name: &str, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     let path = data_file(name);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

@@ -4,8 +4,8 @@
 //!
 //! The world collides as static triangles: every full-detail zone's meshes, minus the
 //! [`NoCollision`] materials, handed to libfpv on a worker thread whenever they change (loading
-//! takes about a second per million triangles). The zones hidden in the bridge tunnel get their
-//! own material, switched off while they're hidden. The drone launches from the ground under the
+//! takes about a second per million triangles). Each world segment has its own material, switched
+//! off while [`crate::zones`] has the segment off. The drone launches from the ground under the
 //! camera, and the camera rides on it with libfpv's FPV camera.
 
 use std::{
@@ -23,8 +23,8 @@ use bevy::{
 use crate::{
     fpv::{self, Api, Fpv, FpvDrone, Frame},
     menu::MenuState,
-    tunnel::HIDDEN_ZONES,
     world::{ShadowProxy, ZoneMesh, ZoneName},
+    zones::{Segments, ZoneCollision},
 };
 
 pub fn plugin(app: &mut App) {
@@ -41,7 +41,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 toggle_mode.run_if(crate::menu::controls_active),
-                (gather_collision, load_collision, tunnel_material).chain(),
+                (gather_collision, load_collision, zone_materials).chain(),
                 (
                     respawn.run_if(crate::menu::controls_active),
                     launch,
@@ -64,8 +64,6 @@ pub enum CamMode {
     Drone,
 }
 
-/// Collision material of the zones hidden in the bridge tunnel (`tunnel.rs`).
-const TUNNEL_MATERIAL: u8 = 1;
 /// A world change waits this long for more before collision reloads, seconds.
 const RELOAD_DELAY: f64 = 1.0;
 /// How far below the camera the drone finds ground to launch from, metres.
@@ -148,8 +146,6 @@ pub struct Collision {
     job: Option<JoinHandle<()>>,
     /// libfpv has had the world at least once.
     loaded: bool,
-    /// Set by `tunnel.rs`: the tunnel's hidden zones don't collide.
-    pub tunnel_hidden: bool,
 }
 
 /// A zone scene's node: its transform, parent, and mesh and material if it has them.
@@ -170,6 +166,7 @@ fn gather_collision(
     added: Query<Entity, Added<ZoneLoaded>>,
     loaded: Query<Entity, With<ZoneLoaded>>,
     names: Query<&ZoneName>,
+    segments: Res<Segments>,
     children: Query<&Children>,
     nodes: Query<SceneNode>,
     proxies: Query<(), With<ShadowProxy>>,
@@ -225,15 +222,13 @@ fn gather_collision(
             collision.zones.remove(&root);
             continue;
         }
-        let hidden = names
-            .get(root)
-            .is_ok_and(|n| HIDDEN_ZONES.contains(&n.0.as_str()));
+        let segment = names.get(root).ok().and_then(|n| segments.of(&n.0));
         collision.zones.insert(
             root,
             ZoneTriangles {
                 positions: Arc::new(positions),
                 indices: Arc::new(indices),
-                material: if hidden { TUNNEL_MATERIAL } else { 0 },
+                material: segment.map_or(0, segment_material),
             },
         );
     }
@@ -289,35 +284,42 @@ fn load_collision(fpv: Res<Fpv>, time: Res<Time<Real>>, mut collision: ResMut<Co
     }));
 }
 
-/// The tunnel's hidden zones stop colliding while they're hidden.
-fn tunnel_material(fpv: Res<Fpv>, collision: Res<Collision>, mut applied: Local<Option<bool>>) {
+/// A world segment's collision material.
+fn segment_material(segment: usize) -> u8 {
+    segment as u8 + 1
+}
+
+/// Segments that are off stop colliding.
+fn zone_materials(fpv: Res<Fpv>, zones: Res<ZoneCollision>, mut applied: Local<Option<Vec<bool>>>) {
     let Some(api) = fpv::api().filter(|_| fpv.ready) else {
         return;
     };
-    if *applied == Some(collision.tunnel_hidden) {
-        return;
+    for (segment, &collides) in zones.0.iter().enumerate() {
+        if applied.as_ref().and_then(|a| a.get(segment)) == Some(&collides) {
+            continue;
+        }
+        let material = fpv::Material {
+            restitution: 0.2,
+            friction: 0.55,
+            flags: if collides {
+                0
+            } else {
+                fpv::MATERIAL_NO_COLLISION
+            },
+        };
+        fpv::check("zone material", unsafe {
+            (api.material_set)(segment_material(segment), &material)
+        });
     }
-    *applied = Some(collision.tunnel_hidden);
-    let material = fpv::Material {
-        restitution: 0.2,
-        friction: 0.55,
-        flags: if collision.tunnel_hidden {
-            fpv::MATERIAL_NO_COLLISION
-        } else {
-            0
-        },
-    };
-    fpv::check("tunnel material", unsafe {
-        (api.material_set)(TUNNEL_MATERIAL, &material)
-    });
+    *applied = Some(zones.0.clone());
 }
 
 /// The highest ground at most [`LAUNCH_DROP`] below `origin`.
-fn ground_below(collision: &Collision, origin: Vec3) -> Option<Vec3> {
+fn ground_below(collision: &Collision, zones: &ZoneCollision, origin: Vec3) -> Option<Vec3> {
     let p = origin.xz();
     let mut best: Option<f32> = None;
     for zone in collision.zones.values() {
-        if collision.tunnel_hidden && zone.material == TUNNEL_MATERIAL {
+        if zone.material > 0 && !zones.0.get(zone.material as usize - 1).is_none_or(|c| *c) {
             continue;
         }
         let vertex = |i: u32| {
@@ -491,6 +493,7 @@ struct Launch {
 fn launch(
     fpv: Res<Fpv>,
     collision: Res<Collision>,
+    zones: Res<ZoneCollision>,
     mut launch: ResMut<Launch>,
     mut sim: ResMut<Sim>,
     camera: Single<&Transform, With<Camera3d>>,
@@ -506,7 +509,8 @@ fn launch(
     };
     launch.pending = false;
     let (yaw, _, _) = camera.rotation.to_euler(EulerRot::YXZ);
-    let position = ground_below(&collision, camera.translation).unwrap_or(camera.translation);
+    let position =
+        ground_below(&collision, &zones, camera.translation).unwrap_or(camera.translation);
     let pose = (position, Quat::from_rotation_y(yaw));
     launch.pose = Some(pose);
     sim.show_from = None;
