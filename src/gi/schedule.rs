@@ -1,5 +1,4 @@
-//! The bake scheduler: notices when the bake goes stale, lays out the volume, and runs one bake job at a time on a
-//! background thread, bricks nearest the camera first.
+//! The bake scheduler: notices when the bake goes stale, lays out the volume (only bricks near surfaces), and runs one bake job at a time on a background thread, bricks nearest the camera first.
 
 use std::{
     sync::{
@@ -20,21 +19,17 @@ use bevy::{
 use super::{
     GiProgress, GiSettings, GiSuppressed,
     albedo::{Materials, TextureCache},
-    bake::{BRICK, Task},
-    geometry::Geometry,
+    bake::Task,
+    geometry::{Geometry, occupancy},
     trace::Scene,
-    volume::{SCALE, Shared, SharedInner, Uploads, Volume},
+    volume::{BRICK, SCALE, Shared, SharedInner, Uploads, Volume},
 };
 use crate::sky::SunAngles;
 
 /// Probes per brick job.
 const JOB_PROBES: u32 = 40_000;
-/// Headroom above the highest geometry, so flying high stays lit.
-const HEADROOM: f32 = 40.0;
 /// Margin around the geometry's bounds.
 const MARGIN: f32 = 2.0;
-/// Most probes per axis: the texture is (X, 2Y, 5Z) texels, each at most 2048.
-const MAX_DIMS: UVec3 = UVec3::new(2048, 1024, 409);
 /// Seconds of calm after the sun moves, or geometry arrives, before rebaking.
 const SUN_DELAY: f64 = 0.3;
 const GEOMETRY_DELAY: f64 = 2.0;
@@ -63,31 +58,31 @@ impl Inputs {
     }
 }
 
-/// The probe grid: its corner, probe spacing and probes per axis.
-#[derive(Clone, Copy, PartialEq)]
+/// The probe grid: its corner, probe spacing, bricks per axis, and which bricks are kept (per brick, X fastest).
+#[derive(Clone, PartialEq)]
 struct Layout {
     min: Vec3,
-    spacing: Vec3,
-    dims: UVec3,
+    spacing: f32,
+    bricks: UVec3,
+    occupied: Arc<Vec<bool>>,
 }
 
 impl Layout {
-    /// Covers all geometry, at `spacing` or coarser if the texture would get too large.
-    fn fit(geometry: &Geometry, spacing: f32) -> Self {
-        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for z in &geometry.zones {
-            lo = lo.min(z.aabb.mins - MARGIN);
-            hi = hi.max(z.aabb.maxs + MARGIN);
-        }
-        hi.y += HEADROOM;
-        let extent = hi - lo;
-        let s = spacing.max((extent / MAX_DIMS.as_vec3()).max_element());
-        let dims = (extent / s).ceil().as_uvec3().clamp(UVec3::ONE, MAX_DIMS);
-        Self {
-            min: lo,
-            spacing: extent / dims.as_vec3(),
-            dims,
-        }
+    /// Covers all geometry at `spacing`, keeping the bricks near surfaces.
+    fn fit(geometry: &Geometry, spacing: f32) -> Option<Self> {
+        let (lo, hi) = geometry.bounds()?;
+        let (min, extent) = (lo - MARGIN, hi - lo + 2.0 * MARGIN);
+        let bricks = (extent / (spacing * BRICK as f32))
+            .ceil()
+            .as_uvec3()
+            .max(UVec3::ONE);
+        let occupied = occupancy(geometry, min, spacing, bricks, BRICK);
+        Some(Self {
+            min,
+            spacing,
+            bricks,
+            occupied: Arc::new(occupied),
+        })
     }
 }
 
@@ -110,6 +105,8 @@ pub(super) struct Baker {
     image: Option<Handle<Image>>,
     hidden: bool,
     layout: Option<Layout>,
+    /// The last fitted layout, for the geometry version and spacing it was fitted to.
+    fitted: Option<(u32, f32, Layout)>,
     /// The current volume's serial (see [`Volume::serial`]).
     serial: u32,
     quick_done: bool,
@@ -117,8 +114,8 @@ pub(super) struct Baker {
     /// light is for the old lighting: day light would glow at night), each later one adds a
     /// bounce from the pass before.
     pass: u32,
-    /// Bricks per axis, and the lighting generation each was last baked in (0: never).
-    bricks: UVec3,
+    /// Per slot of the volume, its brick, and the lighting generation it was last baked in (0: never).
+    list: Vec<UVec3>,
     baked: Vec<u32>,
     generation: u32,
     /// When every brick is due to go stale (the lighting or geometry changed).
@@ -178,10 +175,10 @@ pub(super) fn schedule(
             &shared.0,
         );
     }
-    let Some(layout) = baker.layout else {
+    let Some(layout) = baker.layout.clone() else {
         return;
     };
-    let Some(task) = baker.next_task(layout, camera.translation()) else {
+    let Some(task) = baker.next_task(&layout, camera.translation()) else {
         return;
     };
     let albedo = baker.albedo(&geometry, &materials, &images);
@@ -190,7 +187,7 @@ pub(super) fn schedule(
         albedo,
         *sun,
         &settings,
-        layout.spacing,
+        Vec3::splat(layout.spacing),
     );
     baker.start(task, scene, shared.0.clone());
 }
@@ -280,10 +277,9 @@ impl Baker {
                     job.started.elapsed().as_secs_f32()
                 );
             }
-            Task::Bricks(bricks, _) if job.generation == self.generation => {
-                for b in bricks {
-                    let i = (b.x + self.bricks.x * (b.y + self.bricks.y * b.z)) as usize;
-                    self.baked[i] = job.generation;
+            Task::Bricks(slots, _) if job.generation == self.generation => {
+                for &s in slots {
+                    self.baked[s as usize] = job.generation;
                 }
                 if self.baked.iter().all(|&g| g == self.generation) {
                     let passes = settings.bounces + 1;
@@ -318,8 +314,26 @@ impl Baker {
         self.pass = 1;
         self.albedo = None;
         self.started = Some(Instant::now());
-        let layout = Layout::fit(geometry, settings.spacing);
-        if self.layout != Some(layout) {
+        let layout = match &self.fitted {
+            Some((version, spacing, layout))
+                if *version == geometry.version && *spacing == settings.spacing =>
+            {
+                layout.clone()
+            }
+            _ => {
+                let started = Instant::now();
+                let Some(layout) = Layout::fit(geometry, settings.spacing) else {
+                    return;
+                };
+                debug!(
+                    "GI layout fitted in {:.2} s",
+                    started.elapsed().as_secs_f32()
+                );
+                self.fitted = Some((geometry.version, settings.spacing, layout.clone()));
+                layout
+            }
+        };
+        if self.layout.as_ref() != Some(&layout) {
             self.replace_volume(layout, intensity, commands, images, shared);
         }
     }
@@ -332,10 +346,22 @@ impl Baker {
         images: &mut Assets<Image>,
         shared: &SharedInner,
     ) {
-        let Layout { min, spacing, dims } = layout;
-        self.layout = Some(layout);
         self.serial += 1;
-        let volume = Volume::new(min, spacing, dims, self.serial);
+        let Some(volume) = Volume::new(
+            layout.min,
+            Vec3::splat(layout.spacing),
+            layout.bricks,
+            &layout.occupied,
+            self.serial,
+        ) else {
+            warn!(
+                "GI volume at {:.2} m doesn't fit in a texture",
+                layout.spacing
+            );
+            return;
+        };
+        let (dims, spacing) = (volume.dims(), layout.spacing);
+        self.layout = Some(layout);
         let mut image = Image::new_uninit(
             volume.size(),
             TextureDimension::D3,
@@ -357,18 +383,23 @@ impl Baker {
             volume.transform(),
         );
         info!(
-            "GI volume: {}x{}x{} probes at {:.2} m, {} MB",
+            "GI volume: {}x{}x{} probes at {spacing:.2} m, {} of {} bricks kept ({} probes), {} MB",
             dims.x,
             dims.y,
             dims.z,
-            spacing.x,
-            volume.data.len() >> 20
+            volume.len(),
+            volume.bricks.element_product(),
+            volume.len() * BRICK.pow(3) as usize,
+            volume.bytes() >> 20
         );
+        self.list = volume.list.clone();
+        self.baked = vec![0; volume.len()];
         *shared.volume.write().unwrap() = Some(volume);
         *shared.uploads.lock().unwrap() = Uploads {
             image: Some(image.id()),
             serial: self.serial,
-            boxes: Vec::new(),
+            index: true,
+            slots: Vec::new(),
         };
         match self.entity {
             Some(e) => {
@@ -377,26 +408,19 @@ impl Baker {
             None => self.entity = Some(commands.spawn(bundle).id()),
         }
         self.quick_done = false;
-        self.bricks = (dims + BRICK - 1) / BRICK;
-        self.baked = vec![0; (self.bricks.x * self.bricks.y * self.bricks.z) as usize];
     }
 
     /// The quick pass, then the stale bricks nearest the camera; `None` when all are baked.
-    fn next_task(&self, layout: Layout, camera: Vec3) -> Option<Task> {
+    fn next_task(&self, layout: &Layout, camera: Vec3) -> Option<Task> {
         if !self.quick_done {
             return Some(Task::Quick);
         }
         let size = layout.spacing * BRICK as f32;
-        let b = self.bricks;
-        let mut stale: Vec<(f32, UVec3)> = (0..self.baked.len())
+        let mut stale: Vec<(f32, u32)> = (0..self.baked.len())
             .filter(|&i| self.baked[i] != self.generation)
             .map(|i| {
-                let i = i as u32;
-                let c = UVec3::new(i % b.x, (i / b.x) % b.y, i / (b.x * b.y));
-                (
-                    camera.distance_squared(layout.min + (c.as_vec3() + 0.5) * size),
-                    c,
-                )
+                let centre = layout.min + (self.list[i].as_vec3() + 0.5) * size;
+                (camera.distance_squared(centre), i as u32)
             })
             .collect();
         if stale.is_empty() {
@@ -405,7 +429,7 @@ impl Baker {
         stale.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let take = (JOB_PROBES / BRICK.pow(3)).max(1) as usize;
         Some(Task::Bricks(
-            stale.into_iter().take(take).map(|(_, c)| c).collect(),
+            stale.into_iter().take(take).map(|(_, s)| s).collect(),
             self.pass > 1,
         ))
     }

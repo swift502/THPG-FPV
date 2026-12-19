@@ -82,7 +82,7 @@
     "Z_HARBOR": "full",
     "Z_LANSDOWNE": "full",
     "Z_LOVE": "lod",
-    "Z_MONUMENTS": "full",
+    "Z_MONUMENTS": "both",
     "Z_MUSEUMS": "lod",
     "Z_PB_BRIDGE": "full",
     "Z_SECRET": "off",

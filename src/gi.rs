@@ -3,8 +3,9 @@
 //! It replaces the environment map's diffuse light, so enclosed spaces go dark
 //! and sunlit surfaces bounce their colour onto their surroundings.
 //!
-//! The probes live in world space, in bricks. A quick low-detail pass fills the
-//! whole map first; then bricks bake at full detail nearest the camera first,
+//! The probes live in world space, in bricks of 4?. Only bricks with a probe
+//! that lights some surface (full detail or LOD shell) are kept and baked:
+//! about 3% of the map's volume. A quick low-detail pass fills them first; then bricks bake at full detail nearest the camera first,
 //! and keep baking in the background until the whole map is done. Once a brick
 //! is baked it stays put until the lighting changes, so nothing pops while you
 //! fly. When the sun settles after a change, every brick goes stale but keeps
@@ -13,12 +14,12 @@
 //! [`GiSettings::bounces`] + 1 passes, the first without bounces, each later one adding a bounce.
 //! Baked bricks are written into the GPU texture in place.
 //!
-//! - `geometry`: the zones' triangles, gathered as they load
+//! - `geometry`: the zones' triangles, gathered as they load, and which bricks are kept
 //! - `albedo`: each mesh's surface colour
 //! - `trace`: the ray tracer, light arriving at a probe
 //! - `bake`: bake jobs, the quick pass and brick batches
 //! - `schedule`: what to bake when, and the volume's entity
-//! - `volume`: the probes in their texture layout, and their upload
+//! - `volume`: the kept bricks in their texture layout (atlas, brick index), and their upload
 
 mod albedo;
 mod bake;
@@ -57,7 +58,7 @@ pub struct GiSettings {
     pub strength: f32,
     /// Multiplies the sky's light in the bake.
     pub sky: f32,
-    /// Distance between probes, in metres (at least; the GPU's texture limits may raise it).
+    /// Distance between probes, in metres.
     pub spacing: f32,
     /// Share of a probe's rays hitting backfaces above which it counts as inside geometry.
     pub backfaces: f32,
@@ -75,7 +76,7 @@ impl Default for GiSettings {
             enabled,
             strength: 1.0,
             sky: 1.0,
-            spacing: 5.5,
+            spacing: 5.0,
             backfaces: 0.3,
             rays: 128,
             bounces: 2,
