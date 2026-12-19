@@ -22,7 +22,7 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 
 /// Stamped into `assets\VERSION` by a full conversion. Bump it whenever the converter's output changes: the
 /// launcher then asks to set up the map again.
-pub const MAP_VERSION: &str = "9";
+pub const MAP_VERSION: &str = "10";
 
 const LIBFPV_RELEASE: &str = "https://api.github.com/repos/hammerill/libfpv/releases/latest";
 

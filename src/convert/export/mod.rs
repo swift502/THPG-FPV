@@ -222,6 +222,7 @@ impl<'a> SceneExport<'a> {
             "gated",
             "alternates_dropped",
             "removed",
+            "faces_removed",
         ]
         .into_iter()
         .map(|k| (k, 0))
@@ -329,7 +330,17 @@ impl<'a> SceneExport<'a> {
                     continue;
                 }
             }
-            let meshes = self.decode_object(obj, stats);
+            let mut meshes = self.decode_object(obj, stats);
+            for (_, key, triangles) in objects
+                .iter()
+                .flat_map(|o| o.faces)
+                .filter(|(o, ..)| *o == owner)
+            {
+                for m in &mut meshes {
+                    stats["faces_removed"] += m.remove_triangles(*key, triangles);
+                }
+            }
+            meshes.retain(|m| !m.is_empty());
             if meshes.is_empty() {
                 continue;
             }

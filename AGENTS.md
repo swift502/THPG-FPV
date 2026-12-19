@@ -125,7 +125,7 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them, except report mode's F and zone mode's Z, which stay out of the menu (don't add them). Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so does zone mode (Z), see Zone mode.
+These are all; the menu's Shortcuts tab lists them; report mode's F and zone mode's Z only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so does zone mode (Z), see Zone mode.
 
 ### Drone
 
@@ -178,6 +178,7 @@ Scene objects without the created flag (`+8 & 0x40000`) are either props placed 
 Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered before export, not hidden in the app):
 - **Breakables** (`breakables()`): objects a zone script destroys with `Kill name = X`, directly or via a shared break script that kills `<name>`. About 280 objects: boarded-up holes, hatches, glass. `unbroken()` keeps specific ones per zone (large windows the user wants solid).
 - `removed_by_hand()`: objects per zone no rule catches, mostly from the user's object reports. Add report object checksums here.
+- `removed_faces()`: single triangles of objects otherwise kept, per zone: (object, material key, triangle indices) from a report's `object`, `material`, `triangle`. The indices are the game's: its triangle strips unrolled in order, degenerate joins skipped, as the glb keeps them.
 - `ambient_objects()` (cash pickups, seagull flocks), `trains()` (moving trains and trams), `CHALK_TEXTURES` (chalk goal markers).
 - `SKIPPED_MATERIALS` (`export/material.rs`): meshes of reported materials (low-detail parked car shells), in every scene including LODs. Only the meshes go: their objects often hold street geometry too.
 

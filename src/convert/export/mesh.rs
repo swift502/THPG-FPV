@@ -20,6 +20,8 @@ const WATER_TILE_METRES: f64 = 4.0;
 /// sets 2 and 3 of layered materials (in TANGENT).
 pub struct MeshData {
     index: Option<usize>,
+    /// the game's material key
+    key: u32,
     pub p: Vec<f64>,
     nrm: Vec<f32>,
     col: Vec<f32>,
@@ -27,6 +29,31 @@ pub struct MeshData {
     t1: Option<Vec<f32>>,
     idx: Vec<u32>,
     tan: Option<Vec<f32>>,
+}
+
+impl MeshData {
+    pub fn is_empty(&self) -> bool {
+        self.idx.is_empty()
+    }
+
+    /// Removes triangles by index (as the exported primitive numbers them) if the mesh uses material `key`; returns
+    /// how many it removed.
+    pub fn remove_triangles(&mut self, key: u32, triangles: &[usize]) -> usize {
+        if self.key != key {
+            return 0;
+        }
+        let before = self.idx.len();
+        self.idx = self
+            .idx
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(t, _)| !triangles.contains(t))
+            .flat_map(|(_, tri)| *tri)
+            .collect();
+        (before - self.idx.len()) / 3
+    }
 }
 
 /// World distance per UV unit of a mesh's UV set (area-weighted).
@@ -133,6 +160,7 @@ impl SceneExport<'_> {
             .collect();
         Some(MeshData {
             index: None,
+            key: mk,
             p: d.pos,
             nrm: d.nrm,
             col: d.col,
@@ -182,6 +210,7 @@ impl SceneExport<'_> {
         };
         Some(MeshData {
             index: None,
+            key: mk,
             p: d.pos,
             nrm: d.nrm,
             col: d.col,

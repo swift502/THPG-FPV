@@ -43,6 +43,8 @@ pub struct ZoneObjects {
     /// LevelObject owners: modelled around their own origin and placed only through `instances`, even when created
     /// at level start.
     pub level_objects: HashSet<u32>,
+    /// Faces removed by hand, see `removed_faces`.
+    pub faces: &'static [Faces],
 }
 
 impl ZoneObjects {
@@ -62,6 +64,7 @@ impl ZoneObjects {
             gated: gated_objects(nodes, world),
             level_objects: level_objects(nodes),
             removed,
+            faces: removed_faces(zone),
         })
     }
 }
@@ -343,6 +346,20 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
         "Z_FDR" => &[0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949],
         "Z_LANSDOWNE" => &[0xE63F3A87, 0x5A23E2EE, 0x6233F889],
         "Z_HARBOR" => &[0x70539BF7],
+        _ => &[],
+    }
+}
+
+/// Triangles removed from an object otherwise kept: (scene object owner, material key, triangle indices), as a report
+/// names them (`object`, `material`, `triangle`). Indices count in the exported primitive (the object's mesh with
+/// that material), so they hold while the converter decodes that mesh the same way.
+pub type Faces = (u32, u32, &'static [usize]);
+
+/// Triangles removed by hand, see `Faces`.
+fn removed_faces(zone: &str) -> &'static [Faces] {
+    match zone {
+        // a lone wall panel standing in the harbour water
+        "Z_LOVE" => &[(0x85894CDC, 0x79EEF53B, &[208, 209])],
         _ => &[],
     }
 }

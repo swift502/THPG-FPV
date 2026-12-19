@@ -255,6 +255,12 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     shortcut(p, f, "Faster", "Shift");
     shortcut(p, f, "Look around", "Mouse");
     shortcut(p, f, "Speed up / slow down", "Mouse wheel");
+    #[cfg(feature = "dev")]
+    {
+        heading(p, f, "Debug");
+        shortcut(p, f, "Report mode (free camera)", "F");
+        shortcut(p, f, "Zone mode (free camera)", "Z");
+    }
 }
 
 fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
