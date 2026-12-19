@@ -82,13 +82,21 @@ fn setup(
     ));
 }
 
-/// More cascades keep shadows sharp further out, but each one draws the scene again.
+/// More cascades keep shadows sharp further out, but each one draws the scene again. None turns shadows off.
 fn apply_cascades(
     settings: Res<crate::camera::DisplaySettings>,
-    sun: Single<Entity, With<Sun>>,
+    sun: Single<(Entity, &mut DirectionalLight), With<Sun>>,
     mut commands: Commands,
 ) {
-    commands.entity(*sun).insert(
+    let (entity, mut light) = sun.into_inner();
+    let enabled = settings.shadow_cascades > 0;
+    if light.shadow_maps_enabled != enabled {
+        light.shadow_maps_enabled = enabled;
+    }
+    if !enabled {
+        return;
+    }
+    commands.entity(entity).insert(
         CascadeShadowConfigBuilder {
             num_cascades: settings.shadow_cascades.clamp(1, 4) as usize,
             first_cascade_far_bound: 20.0,

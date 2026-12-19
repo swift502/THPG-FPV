@@ -259,8 +259,15 @@ pub enum Kind {
     Normal,
 }
 
+/// 4×4 ordered dither.
+const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// Range of the dither added to cut-out alpha before ranking texels in a mip.
+const ALPHA_DITHER: f32 = 0.1;
+
 /// KTX2 bytes: RGBA8 with a full box-filtered mip chain, each level zstd-compressed. Cut-out alpha keeps its level 0
-/// coverage at 0.5 in every mip, so foliage and fences don't thin out with distance.
+/// coverage in every mip, so foliage doesn't thin out with distance, nor fences turn solid where their wires
+/// average out (dithered then).
 pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
     let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
     let decode = |c: usize, v: u8| -> f32 {
@@ -311,26 +318,60 @@ pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
                 next[y * nw + x] = sum;
             }
         }
-        // alpha scale that keeps the share of texels at 0.5 or above
-        let scale = coverage.map_or(1.0, |cov| {
-            let mut a: Vec<f32> = next.iter().map(|p| p[3]).collect();
-            let k = ((1.0 - cov) * a.len() as f32) as usize;
-            let k = k.min(a.len() - 1);
-            let (_, t, _) = a.select_nth_unstable_by(k, |x, y| x.total_cmp(y));
-            if *t > 1e-3 { 0.5 / *t } else { 1.0 }
+        // cut-outs: the level 0 share of texels passes, the rest fails, for any cut-off in 0.25-0.75. An ordered
+        // dither breaks ties once the pattern has averaged out (a distant fence), else they'd all pass or all fail.
+        let alpha: Option<Vec<f32>> = coverage.map(|cov| {
+            let a: Vec<f32> = next
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let b = BAYER[(i / nw) % 4][(i % nw) % 4] as f32;
+                    p[3] + ((b + 0.5) / 16.0 - 0.5) * ALPHA_DITHER
+                })
+                .collect();
+            let n = a.len();
+            let pass = ((cov * n as f32).round() as usize).min(n);
+            let mut sorted = a.clone();
+            sorted.sort_unstable_by(|x, y| x.total_cmp(y));
+            let lo = if pass < n {
+                sorted[n - pass - 1]
+            } else {
+                f32::NEG_INFINITY
+            };
+            let hi = if pass > 0 {
+                sorted[n - pass]
+            } else {
+                f32::INFINITY
+            };
+            a.iter()
+                .map(|&v| {
+                    if v >= hi {
+                        0.75 + 0.25 * (v - hi) / (1.0 - hi).max(1e-3)
+                    } else if v > lo {
+                        0.25 + 0.5 * (v - lo) / (hi - lo)
+                    } else {
+                        0.25 * v / lo.max(1e-3)
+                    }
+                })
+                .collect()
         });
         let encode = |c: usize, v: f32| -> u8 {
             let v = match kind {
                 Kind::Colour if c < 3 => linear_to_srgb(v),
                 Kind::Normal if c < 3 => v * 0.5 + 0.5,
-                _ if c == 3 => v * scale,
                 _ => v,
             };
             (v.clamp(0.0, 1.0) * 255.0).round() as u8
         };
         levels.push(
             next.iter()
-                .flat_map(|p| std::array::from_fn::<u8, 4, _>(|c| encode(c, p[c])))
+                .enumerate()
+                .flat_map(|(i, p)| {
+                    std::array::from_fn::<u8, 4, _>(|c| match (&alpha, c) {
+                        (Some(a), 3) => encode(c, a[i]),
+                        _ => encode(c, p[c]),
+                    })
+                })
                 .collect(),
         );
         level = next;

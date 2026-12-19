@@ -99,7 +99,7 @@ pub struct DisplaySettings {
     /// Frame rate limit, 0 for none.
     pub fps_cap: u32,
     pub anti_aliasing: AntiAliasing,
-    /// Sun shadow cascades, 1 to 4. Each draws the scene once more, the main CPU cost.
+    /// Sun shadow cascades, 1 to 4, 0 for no shadows. Each draws the scene once more, the main CPU cost.
     pub shadow_cascades: u32,
     /// Bloom on the brightest highlights only (the sun, its glints).
     pub bloom: bool,

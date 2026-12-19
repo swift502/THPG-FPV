@@ -16,6 +16,7 @@ use crate::{
     screenshot::ScreenshotRequest,
     sky::SunAngles,
     video::VideoEffect,
+    water::WaterQuality,
     world::{Anisotropy, DetailDistance},
 };
 
@@ -28,6 +29,7 @@ pub(crate) enum Setting {
     AntiAliasing,
     Anisotropy,
     ShadowCascades,
+    Water,
     DrawDistance,
     GiRays,
     Exposure,
@@ -67,13 +69,14 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 17] = [
+    pub const ALL: [Setting; 18] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
         Setting::AntiAliasing,
         Setting::Anisotropy,
         Setting::ShadowCascades,
+        Setting::Water,
         Setting::DrawDistance,
         Setting::GiRays,
         Setting::Exposure,
@@ -110,8 +113,9 @@ impl Setting {
             Setting::ShadowCascades => (
                 "shadow_quality",
                 Some("THPG_CASCADES"),
-                Choice(&["Low", "Medium", "High"]),
+                Choice(&["Off", "Low", "Medium", "High"]),
             ),
+            Setting::Water => ("water_quality", None, Choice(&["Low", "High"])),
             Setting::DrawDistance => (
                 "draw_distance",
                 Some("THPG_DETAIL"),
@@ -186,7 +190,9 @@ const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
 const ANTI_ALIASING: [AntiAliasing; 3] =
     [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
 const ANISOTROPY: [u16; 5] = [1, 2, 4, 8, 16];
-const SHADOW_CASCADES: [u32; 3] = [2, 3, 4];
+/// Off, then Low to High.
+const SHADOW_CASCADES: [u32; 4] = [0, 2, 3, 4];
+const WATER: [WaterQuality; 2] = [WaterQuality::Low, WaterQuality::High];
 /// Low to Ultra; Off turns GI off.
 const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
@@ -235,6 +241,7 @@ pub(crate) struct Settings<'w> {
     video: ResMut<'w, VideoEffect>,
     detail: ResMut<'w, DetailDistance>,
     anisotropy: ResMut<'w, Anisotropy>,
+    water: ResMut<'w, WaterQuality>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -259,8 +266,12 @@ impl Settings<'_> {
             Setting::Anisotropy => Choice(index(&ANISOTROPY, &self.anisotropy.0)),
             Setting::ShadowCascades => Choice(index(
                 &SHADOW_CASCADES,
-                &display.shadow_cascades.clamp(2, 4),
+                &match display.shadow_cascades {
+                    0 => 0,
+                    n => n.clamp(2, 4),
+                },
             )),
+            Setting::Water => Choice(index(&WATER, &*self.water)),
             Setting::DrawDistance => Number(self.detail.0),
             Setting::GiRays => Choice(match GI_RAYS.iter().position(|&r| r == self.gi.rays) {
                 Some(i) if self.gi.enabled => i + 1,
@@ -297,6 +308,7 @@ impl Settings<'_> {
             (Setting::ShadowCascades, Choice(i)) => {
                 put!(display.shadow_cascades, SHADOW_CASCADES[i])
             }
+            (Setting::Water, Choice(i)) => put!(*self.water, WATER[i]),
             (Setting::DrawDistance, Number(v)) => put!(self.detail.0, v),
             (Setting::GiRays, Choice(i)) => {
                 put!(self.gi.enabled, i > 0);
@@ -366,6 +378,7 @@ impl Settings<'_> {
             || self.video.is_changed()
             || self.detail.is_changed()
             || self.anisotropy.is_changed()
+            || self.water.is_changed()
     }
 }
 

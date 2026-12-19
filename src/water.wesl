@@ -7,7 +7,8 @@
 //     water's own colour (light it scatters back) takes over with depth, so shallows show the bed and deep water is
 //     dark green;
 //   reflection: Bevy's lighting gives the sky reflection and the sun's glints and shadows; screen-space reflections
-//     (a depth-buffer ray march, Bevy's) replace the sky wherever the reflected ray hits the scene.
+//     (a depth-buffer ray march, Bevy's) replace the sky wherever the reflected ray hits the scene; only at High
+//     water quality (flow.w).
 
 import bevy_pbr::{
     render::{
@@ -40,7 +41,7 @@ struct WaterParams {
     extinction: vec4<f32>,
     // scattered colour (rgb), wave slope per octave
     scatter: vec4<f32>,
-    // flow direction (xz), flow speed (m/s)
+    // flow direction (xz), flow speed (m/s), screen-space reflections on (1) / off (0)
     flow: vec4<f32>,
 }
 
@@ -207,26 +208,28 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // screen-space reflections replace the sky's where the reflected ray meets the scene
 @if(DEPTH_PREPASS) {
-    let R = reflect(-V, N);
-    var march = depth_ray_march_new_from_depth(vec2<f32>(textureDimensions(depth_prepass_texture)));
-    depth_ray_march_from_cs(&march, position_world_to_ndc(P));
-    depth_ray_march_to_ws_dir(&march, R);
-    march.linear_steps = 32u;
-    march.bisection_steps = 6u;
-    march.use_secant = true;
-    march.linear_march_exponent = 1.5;
-    march.depth_thickness_linear_z = 4.0;
-    march.jitter = ign(in.position.xy);
-    march.march_behind_surfaces = false;
-    let hit = depth_ray_march_march(&march);
-    if hit.hit {
-        let edge = min(hit.hit_uv, vec2(1.0) - hit.hit_uv);
-        let fade = smoothstep(0.0, 0.08, edge.x) * smoothstep(0.0, 0.08, edge.y)
-            * (1.0 - smoothstep(0.35, 0.45, perceptual_roughness));
-        let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-        let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv, 0.0).rgb;
-        let sky = sky_reflection(P, N, V, perceptual_roughness, in.position);
-        colour = vec4(max(colour.rgb + fade * (scene * (F0 * F_ab.x + F_ab.y) - sky), vec3(0.0)), colour.a);
+    if water.flow.w > 0.5 {
+        let R = reflect(-V, N);
+        var march = depth_ray_march_new_from_depth(vec2<f32>(textureDimensions(depth_prepass_texture)));
+        depth_ray_march_from_cs(&march, position_world_to_ndc(P));
+        depth_ray_march_to_ws_dir(&march, R);
+        march.linear_steps = 32u;
+        march.bisection_steps = 6u;
+        march.use_secant = true;
+        march.linear_march_exponent = 1.5;
+        march.depth_thickness_linear_z = 4.0;
+        march.jitter = ign(in.position.xy);
+        march.march_behind_surfaces = false;
+        let hit = depth_ray_march_march(&march);
+        if hit.hit {
+            let edge = min(hit.hit_uv, vec2(1.0) - hit.hit_uv);
+            let fade = smoothstep(0.0, 0.08, edge.x) * smoothstep(0.0, 0.08, edge.y)
+                * (1.0 - smoothstep(0.35, 0.45, perceptual_roughness));
+            let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
+            let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv, 0.0).rgb;
+            let sky = sky_reflection(P, N, V, perceptual_roughness, in.position);
+            colour = vec4(max(colour.rgb + fade * (scene * (F0 * F_ab.x + F_ab.y) - sky), vec3(0.0)), colour.a);
+        }
     }
 }
 

@@ -6,6 +6,8 @@
 //! the water (`view_transmission_texture`) and the bed's depth (the camera's `DepthPrepass`).
 //!
 //! Sloped water (fountains, waterfalls) keeps the converter's plain material (see `world.rs`).
+//!
+//! [`WaterQuality`] (menu: Display > Graphics > Water): Low skips the screen-space reflections, leaving the sky's.
 
 use bevy::{
     asset::embedded_asset,
@@ -33,7 +35,35 @@ const POOL_FLOW: f32 = 0.08;
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "water.wesl");
-    app.add_plugins(MaterialPlugin::<WaterMaterial>::default());
+    app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+        .init_resource::<WaterQuality>()
+        .add_systems(
+            Update,
+            apply_quality.run_if(resource_changed::<WaterQuality>),
+        );
+}
+
+/// Water quality; the pause menu edits it. High adds screen-space reflections (a 32-step ray march per pixel).
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WaterQuality {
+    Low,
+    #[default]
+    High,
+}
+
+impl WaterQuality {
+    fn reflections(self) -> f32 {
+        match self {
+            WaterQuality::Low => 0.0,
+            WaterQuality::High => 1.0,
+        }
+    }
+}
+
+fn apply_quality(quality: Res<WaterQuality>, mut materials: ResMut<Assets<WaterMaterial>>) {
+    for (_, material) in materials.iter_mut() {
+        material.extension.params.flow.w = quality.reflections();
+    }
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, Reflect)]
@@ -42,7 +72,7 @@ pub struct WaterParams {
     extinction: Vec4,
     /// scattered colour (rgb), wave slope per octave
     scatter: Vec4,
-    /// flow direction (xz), flow speed (m/s)
+    /// flow direction (xz), flow speed (m/s), screen-space reflections on (1) / off (0)
     flow: Vec4,
 }
 
@@ -80,7 +110,7 @@ pub fn is_level(mesh: &Mesh) -> bool {
 }
 
 /// The water material of a level mesh: it flows along its longer side (a river) or barely (wide water).
-pub fn material(mesh: &Mesh) -> WaterMaterial {
+pub fn material(mesh: &Mesh, quality: WaterQuality) -> WaterMaterial {
     let size = size(mesh).unwrap_or(Vec3::ONE);
     let (dir, long) = if size.x >= size.z {
         (Vec2::X, size.x > 2.0 * size.z)
@@ -102,7 +132,7 @@ pub fn material(mesh: &Mesh) -> WaterMaterial {
             params: WaterParams {
                 extinction: EXTINCTION.extend(REFRACTION),
                 scatter: SCATTER.extend(WAVES),
-                flow: Vec4::new(dir.x, dir.y, speed, 0.0),
+                flow: Vec4::new(dir.x, dir.y, speed, quality.reflections()),
             },
         },
     }

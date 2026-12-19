@@ -32,6 +32,12 @@ const SKIPPED_SHADERS: [u32; 1] = [0x7B278EF6];
 /// on the WP bridge's lights and alpha-blended on its floating lights, a flare card (662820b7) and the museum
 /// tunnels' light shaft cards (2c794494).
 const SKIPPED_TEXTURES: [u32; 3] = [0x45E6A153, 0x662820B7, 0x2C794494];
+/// Materials whose meshes are left out, reported in the app as unwanted: the low-detail parked car shells (PB bridge,
+/// FDR, Bell, Museums). Their objects often hold street geometry too, so only the meshes go.
+const SKIPPED_MATERIALS: [u32; 10] = [
+    0xD470E229, 0x3A7E8305, 0x1F8858F4, 0x095A4D6F, 0xC2A2F7B2, 0xCB14BB99, 0xCA0AD115, 0x01F26BC8,
+    0xEFFC0AE4, 0x0C81093F,
+];
 /// Additive shaders drawn as glows (`glow_*` materials, unlit and additive in the app): single-texture light panels
 /// such as ceiling lamps. Other additive shaders (light shafts, cones, flares) stay skipped.
 const GLOW_SHADERS: [u32; 1] = [0x295D9C09];
@@ -275,6 +281,9 @@ impl SceneExport<'_> {
     }
 
     fn new_material(&mut self, key: u32) -> Option<MatInfo> {
+        if SKIPPED_MATERIALS.contains(&key) {
+            return None;
+        }
         let Some(m) = self.materials.get(&key).cloned() else {
             return Some(MatInfo::plain(None));
         };

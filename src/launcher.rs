@@ -347,7 +347,7 @@ fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
         .with_children(|page| {
             page.spawn(text("THPG FPV", &f.semibold, 26.0, TEXT));
             page.spawn(text(
-                "FPV drone simulator over Tony Hawk's Proving Ground",
+                "FPV drone simulator set in the map of Tony Hawk's Proving Ground",
                 &f.regular,
                 13.0,
                 MUTED,
@@ -357,7 +357,7 @@ fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
                 item(c, &f, Item::Game);
             });
             page.spawn((GameHint, text("", &f.regular, 12.0, WARN)));
-            heading(page, &f, "Setup");
+            heading(page, &f, "Components");
             row(page, &f, "Map", |c| item(c, &f, Item::Map));
             row(page, &f, "libfpv", |c| item(c, &f, Item::Libfpv));
             page.spawn(grow());

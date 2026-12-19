@@ -1,6 +1,6 @@
 # THPG FPV: agent guide
 
-FPV drone simulator over the open world of Tony Hawk's Proving Ground (PS3), built with Bevy 0.20.1. The drone (physics, sound, radio input) is [libfpv](https://github.com/hammerill/libfpv): real Betaflight firmware, a C library loaded at runtime.
+FPV drone simulator set in the map of Tony Hawk's Proving Ground (PS3), built with Bevy 0.20.1. The drone (physics, sound, radio input) is [libfpv](https://github.com/hammerill/libfpv): real Betaflight firmware, a C library loaded at runtime.
 The map is converted from the user's own copy of the game by the app's converter (`thpg_fpv --convert`, `src/convert/`). No game data is committed.
 `README.md` is the user's own, human-facing file: don't edit it unless asked.
 
@@ -124,7 +124,7 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them. Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports.
+These are all; the menu's Shortcuts tab lists them, except report mode's F, which stays out of the menu (don't add it). Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports.
 
 ### Drone
 
@@ -174,6 +174,7 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 - **Breakables** (`breakables()`): objects a zone script destroys with `Kill name = X`, directly or via a shared break script that kills `<name>`. About 280 objects: boarded-up holes, hatches, glass. `unbroken()` keeps specific ones per zone (large windows the user wants solid).
 - `removed_by_hand()`: objects per zone no rule catches, mostly from the user's object reports. Add report object checksums here.
 - `ambient_objects()` (cash pickups, seagull flocks), `trains()` (moving trains and trams), `CHALK_TEXTURES` (chalk goal markers).
+- `SKIPPED_MATERIALS` (`export/material.rs`): meshes of reported materials (low-detail parked car shells), in every scene including LODs. Only the meshes go: their objects often hold street geometry too.
 
 ### Geometry and materials
 
@@ -181,7 +182,7 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 - **Occluders:** the converter also lists each zone's `Occluder` nodes in `world.json` (`occluders`: quads the level designers placed inside buildings, 4 corners each, bottom two first). The app doesn't use them.
 - **Zones that are part of a segment** (`PART_OF` in `src/convert/mod.rs`) have no LOD of their own. They are written around their segment's centre and listed with `lod_parent`, so they fade out with the segment's full detail. `Z_MUSEUM_INT` holds the Air and Space Museum's glazed wings and interior. `Z_MUSEUMS` only has the stone blocks between them, so without it the building has open holes.
 
-- **Textures are KTX2** (`textures::ktx2`): RGBA8 with a full mip chain, each level zstd-compressed, which Bevy loads as is (features `ktx2`, `zstd_rust`). Mips are 2?2 box filtered: colour in linear light, normal maps renormalised, cut-out alpha rescaled per level to keep its coverage at 0.5 (else foliage thins out with distance). `layers.wesl` samples with each UV set's own gradients (`textureSampleGrad`), and so does its prepass, so both pick the same mip. Samplers are trilinear with `Anisotropy` (menu, default 16x): `DefaultGltfImageSampler` for glTF textures, `world::sampler` for the layered ones; a change updates loaded textures in place.
+- **Textures are KTX2** (`textures::ktx2`): RGBA8 with a full mip chain, each level zstd-compressed, which Bevy loads as is (features `ktx2`, `zstd_rust`). Mips are 2?2 box filtered: colour in linear light, normal maps renormalised, cut-out alpha remapped per level to keep its level 0 coverage (else foliage thins out with distance): passing texels go to 0.75 or above, failing to 0.25 or below, so any cut-off between holds; a 4?4 ordered dither breaks ties where the pattern averages out (distant fences, else solid). `layers.wesl` samples with each UV set's own gradients (`textureSampleGrad`), and so does its prepass, so both pick the same mip. Samplers are trilinear with `Anisotropy` (menu, default 16x): `DefaultGltfImageSampler` for glTF textures, `world::sampler` for the layered ones; a change updates loaded textures in place.
 - **Geometry** is world-space metres with Y up, the same as glTF (offset by the zone root). There is one node per scene object (named by its node checksum) and one primitive per mesh, with vertex colours in `COLOR_0` (byte / 255). The game's shaders multiply the diffuse by them; most are 0xFF, the rest paint shading and colour into surfaces.
 - **Culling:** materials are one-sided unless flagged two-sided (`+0xCC & 0x8`: foliage, cables, light cards). The layered material culls back faces except in the sun's shadow pass, which draws both faces, so one-sided shells (roofless buildings) still cast shadows. Plain materials do the same through the `bevy_pbr` patch.
 - **Textures** come from the zone `.tex` / `.tvx` and the shared packs `DATA\PAK\GLOBAL_ENV_TEX(_VRAM).PAK.PS3` and `GLOBAL_AD_TEX(_VRAM).PAK.PS3` (billboard and poster ads). Many zone materials use the shared packs and render untextured without them.
@@ -237,6 +238,6 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 - **Vertex programs** aren't decoded beyond their UV inputs. Overlay shaders whose base UV set is far coarser than the texture (leaves) fall back to UV 0.
 - **Glass and reflections:** only the sky reflects (atmosphere environment map, occluded by the GI volume). Screen-space reflections or a reflection probe would help glass, water and polished floors.
 - **Layered cut-outs on UV sets 2-3** cast no shadows: the prepass carries only UV sets 0 and 1 (`layers_prepass.wesl`).
-- **Performance:** tree shadows cost about 1.5 ms, water filling the screen about 1 ms (its 32-step reflection march).
+- **Performance:** tree shadows cost about 1.5 ms, water filling the screen about 1 ms (its 32-step reflection march, off at Low water quality).
 - **Additive light shafts** are skipped. The app draws `glow_*` materials additively; adding their shaders to `GLOW_SHADERS` may work where the texture fades to black.
 - **Scrolling textures** (waterfall sheets, fountain water, the fountain globe, river foam) are exported static: the game scrolls or rotates them.

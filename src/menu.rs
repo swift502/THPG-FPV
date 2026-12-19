@@ -239,6 +239,7 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     dropdown(p, f, Setting::VideoEffect, "Video effect");
     heading(p, f, "Graphics");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
+    dropdown(p, f, Setting::Water, "Water");
     dropdown(p, f, Setting::GiRays, "Global illumination");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");
@@ -255,8 +256,6 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     shortcut(p, f, "Faster", "Shift");
     shortcut(p, f, "Look around", "Mouse");
     shortcut(p, f, "Speed up / slow down", "Mouse wheel");
-    #[cfg(feature = "dev")]
-    shortcut(p, f, "Report mode", "F");
 }
 
 fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {

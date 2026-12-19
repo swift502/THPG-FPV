@@ -22,7 +22,7 @@ use serde::Deserialize;
 use crate::layers::{
     self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, TextureLoader,
 };
-use crate::water::{self, WaterMaterial};
+use crate::water::{self, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
@@ -302,6 +302,7 @@ struct MeshSetup<'w, 's> {
     detail: Res<'w, DetailDistance>,
     unlit: Res<'w, Unlit>,
     anisotropy: Res<'w, Anisotropy>,
+    water_quality: Res<'w, WaterQuality>,
     asset_server: Res<'w, AssetServer>,
     meshes: Res<'w, Assets<Mesh>>,
     materials: MapMaterials<'w>,
@@ -396,7 +397,10 @@ impl MeshSetup<'_, '_> {
         let Some(mesh) = self.meshes.get(&node.mesh.0).filter(|m| water::is_level(m)) else {
             return false;
         };
-        let material = self.materials.water.add(water::material(mesh));
+        let material = self
+            .materials
+            .water
+            .add(water::material(mesh, *self.water_quality));
         self.commands
             .entity(node.entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
