@@ -181,7 +181,7 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 - `removed_by_hand()`: objects per zone no rule catches, mostly from the user's object reports. Add report object checksums here.
 - `removed_faces()`: single triangles of objects otherwise kept, per zone: (object, material key, triangle indices) from a report's `object`, `material`, `triangle`. The indices are the game's: its triangle strips unrolled in order, degenerate joins skipped, as the glb keeps them.
 - `ambient_objects()` (cash pickups, seagull flocks), `trains()` (moving trains and trams), `CHALK_TEXTURES` (chalk goal markers).
-- `SKIPPED_MATERIALS` (`export/material.rs`): meshes of reported materials (low-detail parked car shells, a near-black sheet over the Harbour pools' water), in every scene including LODs. Only the meshes go: their objects often hold street geometry too.
+- `SKIPPED_MATERIALS` (`export/material.rs`): meshes of reported materials (low-detail parked car shells, a near-black sheet over the Harbour pools' water, a card of distant birds over Lansdowne), in every scene including LODs. Only the meshes go: their objects often hold street geometry too.
 
 ### Geometry and materials
 
