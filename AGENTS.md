@@ -83,7 +83,7 @@ src/                  Bevy app
   hud.rs              FPS readout, free camera label, GI bake progress bar
   ui.rs               theme colours, fonts, icons and shared widgets (menu, launcher, HUD)
   icon.rs             window icon (title bar, taskbar) from the exe's icon resource
-  menu.rs, menu/      Esc pause menu (tabs General, Display, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
+  menu.rs, menu/      Esc pause menu (tabs General, Display, Graphics, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
   inspect.rs, inspect/ surface inspection in free camera (`dev` feature only): crosshair, target, outlines; report.rs: report mode (X, `THPG_REPORT=1`), bug reports; collision.rs: collision mode (C), no-collision materials
   zones.rs            which zone the camera is in (32 m cell grid, data/zone_cells.bin, hand-edited) and how every zone draws from there (data/zone_display.json: off / LOD / full / both; off also stops collision)
   screenshot.rs       --screenshot

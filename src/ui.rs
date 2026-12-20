@@ -29,6 +29,7 @@ pub const CLOSE_HOVER: Color = Color::srgb_u8(0xc4, 0x2b, 0x1c);
 pub mod icon {
     pub const SETTINGS: &str = "\u{E713}";
     pub const DISPLAY: &str = "\u{E7F4}";
+    pub const GRAPHICS: &str = "\u{E790}";
     pub const KEYBOARD: &str = "\u{E765}";
     pub const QUIT: &str = "\u{E7E8}";
     pub const CLOSE: &str = "\u{E711}";

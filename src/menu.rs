@@ -1,4 +1,4 @@
-//! Escape pause menu: a popup with General, Display and Shortcuts tabs. While it is open, game time is paused and
+//! Escape pause menu: a popup with General, Display, Graphics and Shortcuts tabs. While it is open, game time is paused and
 //! the other key bindings are off (see [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
 //!
 //! `settings` describes the settings and keeps them in `config.ini`; `controls` holds the widgets bound to them.
@@ -110,16 +110,23 @@ enum MenuTab {
     #[default]
     General,
     Display,
+    Graphics,
     Shortcuts,
 }
 
 impl MenuTab {
-    const ALL: [MenuTab; 3] = [MenuTab::General, MenuTab::Display, MenuTab::Shortcuts];
+    const ALL: [MenuTab; 4] = [
+        MenuTab::General,
+        MenuTab::Display,
+        MenuTab::Graphics,
+        MenuTab::Shortcuts,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             MenuTab::General => "General",
             MenuTab::Display => "Display",
+            MenuTab::Graphics => "Graphics",
             MenuTab::Shortcuts => "Shortcuts",
         }
     }
@@ -128,6 +135,7 @@ impl MenuTab {
         match self {
             MenuTab::General => icon::SETTINGS,
             MenuTab::Display => icon::DISPLAY,
+            MenuTab::Graphics => icon::GRAPHICS,
             MenuTab::Shortcuts => icon::KEYBOARD,
         }
     }
@@ -207,6 +215,7 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
                     .with_children(|content| {
                         page(content, &f, MenuTab::General, general_page);
                         page(content, &f, MenuTab::Display, display_page);
+                        page(content, &f, MenuTab::Graphics, graphics_page);
                         page(content, &f, MenuTab::Shortcuts, shortcuts_page);
                     });
             });
@@ -238,7 +247,10 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     slider(p, f, Setting::MinExposure, "Darkness exposure");
     toggle(p, f, Setting::Bloom, "Bloom");
     slider(p, f, Setting::MotionBlur, "Motion blur");
-    heading(p, f, "Graphics");
+}
+
+fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
+    heading(p, f, "Quality");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     dropdown(p, f, Setting::GiRays, "Global illumination");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
