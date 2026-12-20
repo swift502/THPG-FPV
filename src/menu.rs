@@ -232,7 +232,7 @@ fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     button_row(p, f, Action::ResetSun, "Sun position", "Reset");
     heading(p, f, "Audio");
     slider(p, f, Setting::Volume, "Volume");
-    heading(p, f, "Debug");
+    heading(p, f, "Other");
     toggle(p, f, Setting::ShowFps, "Show FPS");
     toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
 }

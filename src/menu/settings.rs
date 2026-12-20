@@ -4,8 +4,6 @@
 //! They are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose `THPG_*`
 //! override is set keeps the override. Screenshot runs neither load nor save them.
 
-use std::f32::consts::TAU;
-
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
@@ -139,12 +137,12 @@ impl Setting {
             Setting::SunAzimuth => (
                 "sun_azimuth",
                 Some("THPG_SUN"),
-                slider(0.0, 359.0, 1.0, degrees),
+                slider(0.0, 360.0, 1.0, degrees),
             ),
             Setting::SunElevation => (
                 "sun_elevation",
                 Some("THPG_SUN"),
-                slider(-11.0, 89.0, 1.0, degrees),
+                slider(0.0, 180.0, 1.0, degrees),
             ),
             Setting::ShowFps => ("show_fps", None, Toggle),
             Setting::ShowBake => ("show_bake", None, Toggle),
@@ -284,7 +282,15 @@ impl Settings<'_> {
             Setting::Bloom => Bool(display.bloom),
             Setting::MinExposure => Number(display.min_exposure),
             Setting::MotionBlur => Number(display.motion_blur),
-            Setting::SunAzimuth => Number(self.sun.azimuth.rem_euclid(TAU).to_degrees()),
+            Setting::SunAzimuth => {
+                let d = self.sun.azimuth.to_degrees();
+                // 360 stays at the slider's end
+                Number(if (0.0..=360.0).contains(&d) {
+                    d
+                } else {
+                    d.rem_euclid(360.0)
+                })
+            }
             Setting::SunElevation => Number(self.sun.elevation.to_degrees()),
             Setting::ShowFps => Bool(self.hud.fps),
             Setting::ShowBake => Bool(self.hud.bake),
