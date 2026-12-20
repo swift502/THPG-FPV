@@ -20,6 +20,7 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::{Activate, Button as WButton},
     window::{PresentMode, PrimaryWindow, RawHandleWrapper},
+    winit::{UpdateMode, WinitSettings},
 };
 
 use crate::{
@@ -41,13 +42,19 @@ pub fn run() {
                 resolution: (640, 480).into(),
                 resizable: false,
                 decorations: false,
-                present_mode: PresentMode::AutoVsync,
+                // v-sync waits stall Windows' move loop: dragging the window stutters
+                present_mode: PresentMode::AutoNoVsync,
                 ..default()
             }),
             ..default()
         }))
         .add_plugins(crate::icon::plugin)
         .insert_resource(ClearColor(PANEL))
+        // about 60 frames a second, sooner on input, so the launcher doesn't spin without v-sync
+        .insert_resource(WinitSettings {
+            focused_mode: UpdateMode::reactive(Duration::from_secs_f32(1.0 / 60.0)),
+            unfocused_mode: UpdateMode::reactive_low_power(Duration::from_secs_f32(1.0 / 10.0)),
+        })
         .insert_resource(Launcher::new())
         .init_resource::<UiFonts>()
         .add_systems(Startup, setup_ui)
