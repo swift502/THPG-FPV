@@ -35,7 +35,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<UiFonts>()
         .add_plugins(controls::plugin)
         .add_systems(Startup, (setup, load_settings))
-        .add_systems(Last, settings::save_settings)
+        .add_systems(Last, settings::save_settings.before(crate::fpv::terminate))
         .add_systems(
             PreUpdate,
             toggle_menu

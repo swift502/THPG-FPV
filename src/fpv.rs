@@ -119,10 +119,13 @@ fn init() -> Fpv {
     Fpv { ready: true }
 }
 
-fn terminate(fpv: Res<Fpv>) {
+/// Stops libfpv on exit and ends the process: tearing down the app after it corrupts the heap
+/// (STATUS_HEAP_CORRUPTION). Runs after everything else saved on exit (`menu`'s settings).
+pub fn terminate(fpv: Res<Fpv>) {
     if fpv.ready
         && let Some(api) = api()
     {
         unsafe { (api.global_terminate)() };
+        std::process::exit(0);
     }
 }
