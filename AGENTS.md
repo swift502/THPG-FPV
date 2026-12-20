@@ -6,7 +6,7 @@ The map is converted from the user's own copy of the game by the app's converter
 
 ## Packaging
 
-The release is one exe on GitHub Releases, built from main and published by the Publish release workflow (`.github/workflows/release.yml`, run by hand with a version like `v0.1.0`). Run without arguments it opens the launcher (`src/launcher.rs`): pick the game folder, then one button: Build (downloads the latest libfpv, converts the map, both from scratch) until setup is complete, then Play (checks setup again, then starts the exe again with `--play`; a missing piece shows an error and brings back Build). `--play` goes straight into the game, or to the launcher while setup is incomplete.
+The release is one exe on GitHub Releases, built from main and published by the Publish release workflow (`.github/workflows/release.yml`, run by hand with a version like `v0.1.0`). Run without arguments it opens the launcher (`src/launcher.rs`): pick the game folder, then one button: Build (downloads the pinned libfpv, converts the map, both from scratch) until setup is complete, then Play (checks setup again, then starts the exe again with `--play`; a missing piece shows an error and brings back Build). `--play` goes straight into the game, or to the launcher while setup is incomplete.
 - It is a Windows GUI program (no console window); from a terminal it writes to the terminal's console (`attach_console` in `src/main.rs`).
 - Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\` and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
@@ -31,7 +31,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 ```powershell
 . .\scripts\cargo.ps1; & (Get-Cargo) fmt; & (Get-Cargo) check --release   # validate Rust changes (release: shares the build cache)
 .\scripts\build.ps1                                                # cargo build --release
-.\scripts\install-libfpv.ps1                                       # latest libfpv release into thpg_fpv\libfpv\ (--install-libfpv; -Force reinstalls)
+.\scripts\install-libfpv.ps1                                       # pinned libfpv release into thpg_fpv\libfpv\ (--install-libfpv; -Force reinstalls, -Latest tries the newest)
 .\scripts\run.ps1                                                  # build if needed and run the game (--play)
 .\scripts\run.ps1 --screenshot shot.png                            # save a screenshot once the map has settled, then exit
 .\scripts\run-launcher.ps1                                         # build if needed and run the launcher
@@ -42,7 +42,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 - The game path is remembered in `thpg_fpv\config.ini` (set once with `--game`, or in the launcher).
 - A screenshot run (GI off and UI hidden, as in reports) takes about 4 s and is killed after 20 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
 - **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
-- **libfpv** goes in `thpg_fpv\libfpv\`: `libfpv.dll`, `libfpv.h` (the API reference), `libfpv-server.exe` and its data. `--install-libfpv` installs the latest GitHub release and skips it when `libfpv\VERSION` matches; re-run it to update. Its first start takes several seconds; its settings and Betaflight EEPROMs are in `%APPDATA%\libfpv`.
+- **libfpv** goes in `thpg_fpv\libfpv\`: `libfpv.dll`, `libfpv.h` (the API reference), `libfpv-server.exe` and its data. The app is pinned to one release (`setup::LIBFPV_VERSION`, with both downloads' SHA-256); Build and `--install-libfpv` install exactly that, and a release build won't play with another version. **Upgrading is manual:** `.\scripts\install-libfpv.ps1 -Latest` (dev builds take any installed version) prints the new files' hashes; test it, then update the version and hashes. Its first start takes several seconds; its settings and Betaflight EEPROMs are in `%APPDATA%\libfpv`.
 
 ### Environment variables
 
@@ -69,7 +69,7 @@ src/                  Bevy app
   paths.rs            the home folder and paths in it, editable data files with embedded defaults
   setup.rs            setup steps: map conversion and swap, libfpv download and install, readiness
   config.rs           config.ini: [launcher] game folder, [settings] menu settings
-  launcher.rs         the launcher window (pause menu style, own title bar, DWM rounded corners): game folder, requirement checks, Build / Play
+  launcher.rs         the launcher window (pause menu style, own title bar, DWM rounded corners): game folder, requirement checks, Build / Play, a ... menu (desktop shortcut, Uninstall: deletes assets\ and libfpv\)
   world.rs            loads assets/world.json, spawns zones, LOD switching, unlit view (`THPG_UNLIT`)
   layers.rs/.wesl     the game's layered materials (extension of StandardMaterial, bindless); layers_prepass.wesl: their cut-out in prepass / shadows
   water.rs/.wesl      still water: waves, Fresnel, refracted bed fading with depth, screen-space reflections; water_flow.wesl: sloped water
@@ -146,7 +146,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ### Patched crates
 
-`Cargo.toml` `[patch.crates-io]` vendors three crates; changes are marked "THPG patch". Drop them when Bevy moves on.
+`Cargo.toml` `[patch.crates-io]` vendors three crates; changes are marked "THPG patch". Drop them when Bevy moves on. `patches\<crate>-<version>.diff` holds each one's changes against the crates.io release (`src\` only), to reapply on a newer version (`git apply --3way` in a fresh copy); regenerate it after changing a patch.
 - `patches/wgpu-core` (30.0.2): dedupes bind group merge / init per pass in `src/command/pass.rs`. Worth ~20% FPS; without it the render thread is the bottleneck.
 - `patches/bevy_pbr` (0.20.1): irradiance volumes read the app's sparse GI texture, blending the 8 nearest probes by hand with depth-moment visibility (`src/light_probe/irradiance_volume.wesl`; its `BRICK` matches `gi::volume::BRICK`), and also occlude environment-map reflections (`src/render/pbr_functions.wesl`); `StandardMaterial` draws both faces in directional shadow passes, without its depth bias (`src/pbr_material.rs`).
 - `patches/bevy_post_process` (0.20.1): bloom applies its threshold per sample before the first downsample's firefly (Karis) average (`src/bloom/bloom.wesl`); otherwise the average caps the sun near the sky's brightness and no threshold separates them. The first downsample also clamps to 0, not Bevy's 0.0001 floor, which added a haze to the whole image whatever the threshold, visible in dark scenes.

@@ -3,7 +3,8 @@
 //! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Play,
 //! so files removed meanwhile bring back Build with a message; otherwise Play starts the exe again with `--play`
 //! and closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and
-//! DWM rounds its corners (Windows 11). Create desktop shortcut puts a `--play` shortcut to this exe on the desktop.
+//! DWM rounds its corners (Windows 11). The ... button opens a list above it: Create desktop shortcut puts a
+//! `--play` shortcut to this exe on the desktop, Uninstall deletes the map and libfpv (`setup::uninstall`).
 
 use std::{
     path::PathBuf,
@@ -25,7 +26,8 @@ use crate::{
     setup::{self, MapState},
     ui::{
         ACCENT, ACCENT_HOVER, BUTTON_BORDER, BUTTON_HOVER, CLOSE_HOVER, CONTROL, DIVIDER, GOOD,
-        HoverBg, MUTED, PANEL, TEXT, UiFonts, WARN, heading, icon, progress_bar, row, text,
+        HoverBg, MUTED, PANEL, PANEL_BORDER, SELECTED, TEXT, UiFonts, WARN, heading, icon,
+        progress_bar, row, text,
     },
 };
 
@@ -48,7 +50,7 @@ pub fn run() {
         .insert_resource(ClearColor(PANEL))
         .insert_resource(Launcher::new())
         .init_resource::<UiFonts>()
-        .add_systems(Startup, (setup_ui, check_latest))
+        .add_systems(Startup, setup_ui)
         .add_systems(
             Update,
             (
@@ -60,32 +62,35 @@ pub fn run() {
                 )
                     .chain(),
                 chrome_hover,
+                close_more,
+                more_items,
                 round_corners,
             ),
         )
         .add_observer(on_activate)
         .add_observer(on_chrome)
+        .add_observer(on_more)
         .run();
 }
 
-/// Work done on other threads: the folder dialog, the release check, setup and the desktop shortcut.
+/// Work done on other threads: the folder dialog, setup, uninstalling and the desktop shortcut.
 #[derive(Default)]
 struct Shared {
     picked: Option<PathBuf>,
     picking: bool,
-    /// The latest libfpv version, once known (`None` inside when the check failed).
-    latest: Option<Option<String>>,
     job: Option<Job>,
     /// The shortcut's outcome, once made.
     shortcut: Option<Result<(), String>>,
 }
 
-/// Setup's progress.
+/// Setup's or uninstalling's progress.
 struct Job {
     fraction: f32,
     line: String,
     /// `Some` when finished.
     result: Option<Result<(), String>>,
+    /// The message on success.
+    done: &'static str,
 }
 
 #[derive(Resource)]
@@ -94,7 +99,8 @@ struct Launcher {
     game: Option<PathBuf>,
     map: MapState,
     libfpv: Option<String>,
-    latest: Option<String>,
+    /// Whether there's anything to uninstall.
+    installed: bool,
     /// Setup's progress while it runs.
     fraction: Option<f32>,
     /// Setup's progress or outcome, shown above the buttons.
@@ -109,7 +115,7 @@ impl Launcher {
             game: setup::remembered_game(),
             map: setup::map_state(),
             libfpv: setup::libfpv_version(),
-            latest: None,
+            installed: setup::installed(),
             fraction: None,
             message: None,
             busy: false,
@@ -117,13 +123,18 @@ impl Launcher {
     }
 
     fn ready(&self) -> bool {
-        self.map == MapState::Ready && self.libfpv.is_some()
+        self.map == MapState::Ready && self.libfpv_ready()
+    }
+
+    fn libfpv_ready(&self) -> bool {
+        self.libfpv.as_deref().is_some_and(setup::libfpv_accepted)
     }
 
     /// Re-reads the map and libfpv from disk.
     fn recheck(&mut self) {
         self.map = setup::map_state();
         self.libfpv = setup::libfpv_version();
+        self.installed = setup::installed();
     }
 
     fn game_valid(&self) -> bool {
@@ -136,7 +147,7 @@ impl Launcher {
         match item {
             Item::Game => self.game_valid(),
             Item::Map => self.map == MapState::Ready,
-            Item::Libfpv => self.libfpv.is_some(),
+            Item::Libfpv => self.libfpv_ready(),
         }
     }
 
@@ -152,10 +163,12 @@ impl Launcher {
                 MapState::Missing => "Not built",
             }
             .into(),
-            Item::Libfpv => match (&self.libfpv, &self.latest) {
-                (None, _) => "Not installed".into(),
-                (Some(v), Some(l)) if v != l => format!("{v}, update {l} available"),
-                (Some(v), _) => v.clone(),
+            Item::Libfpv => match &self.libfpv {
+                None => "Not installed".into(),
+                Some(v) if v != setup::LIBFPV_VERSION => {
+                    format!("{v}, needs {}", setup::LIBFPV_VERSION)
+                }
+                Some(v) => v.clone(),
             },
         }
     }
@@ -170,6 +183,8 @@ impl Launcher {
         }
         if self.libfpv.is_none() {
             parts.push("libfpv is missing");
+        } else if !self.libfpv_ready() {
+            parts.push("libfpv is the wrong version");
         }
         format!("Can't play: {}. Build again to repair it", parts.join(", "))
     }
@@ -194,7 +209,8 @@ enum Action {
     Browse,
     Build,
     Play,
-    Shortcut,
+    /// Opens the [`MoreList`].
+    More,
 }
 
 impl Action {
@@ -224,6 +240,20 @@ struct ProgressFill;
 /// A button's caption, dimmed while the button is disabled.
 #[derive(Component)]
 struct Caption;
+
+/// The ... button and its list; a click outside it closes the list.
+#[derive(Component)]
+struct MoreMenu;
+
+/// Opens upwards from the ... button.
+#[derive(Component)]
+struct MoreList;
+
+#[derive(Component, Clone, Copy)]
+enum MoreItem {
+    Shortcut,
+    Uninstall,
+}
 
 /// The title bar's minimise and close buttons.
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -280,6 +310,81 @@ fn button(action: Action, f: &UiFonts, caption: &str) -> impl Bundle {
         }),
         children![(Caption, text(caption, &f.regular, 14.0, color))],
     )
+}
+
+/// The ... button with its list above it.
+fn more_menu(c: &mut ChildSpawnerCommands, f: &UiFonts) {
+    c.spawn((MoreMenu, Hovered::default(), Node::default()))
+        .with_children(|m| {
+            m.spawn((
+                WButton,
+                Action::More,
+                Hovered::default(),
+                HoverBg {
+                    normal: CONTROL,
+                    hover: BUTTON_HOVER,
+                },
+                Node {
+                    padding: UiRect::axes(px(12.0), px(7.0)),
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(CONTROL),
+                BorderColor::all(BUTTON_BORDER),
+                children![(Caption, text(icon::MORE, &f.icons, 16.0, TEXT))],
+            ));
+            m.spawn((
+                MoreList,
+                Node {
+                    display: Display::None,
+                    position_type: PositionType::Absolute,
+                    bottom: percent(100.0),
+                    left: px(0.0),
+                    margin: UiRect::bottom(px(4.0)),
+                    min_width: px(200.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(px(4.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(PANEL_BORDER),
+                BoxShadow::new(
+                    Color::srgba(0.0, 0.0, 0.0, 0.5),
+                    px(0.0),
+                    px(4.0),
+                    px(0.0),
+                    px(12.0),
+                ),
+                GlobalZIndex(100),
+            ))
+            .with_children(|list| {
+                for (item, caption, color) in [
+                    (MoreItem::Uninstall, "Uninstall", WARN),
+                    (MoreItem::Shortcut, "Create desktop shortcut", TEXT),
+                ] {
+                    list.spawn((
+                        WButton,
+                        item,
+                        Hovered::default(),
+                        HoverBg {
+                            normal: Color::NONE,
+                            hover: SELECTED,
+                        },
+                        Node {
+                            padding: UiRect::axes(px(10.0), px(6.0)),
+                            border_radius: BorderRadius::all(px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                        children![(Caption, text(caption, &f.regular, 13.0, color))],
+                    ));
+                }
+            });
+        });
 }
 
 fn chrome_button(chrome: Chrome, f: &UiFonts) -> impl Bundle {
@@ -384,7 +489,7 @@ fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
                 BorderColor::all(DIVIDER),
             ))
             .with_children(|b| {
-                b.spawn(button(Action::Shortcut, &f, "Create desktop shortcut"));
+                more_menu(b, &f);
                 b.spawn(grow());
                 b.spawn(button(Action::Build, &f, "Build"));
                 b.spawn(button(Action::Play, &f, "Play"));
@@ -466,15 +571,6 @@ fn round_corners(windows: Query<&RawHandleWrapper, Added<RawHandleWrapper>>) {
     }
 }
 
-/// Looks up the latest libfpv release, to offer updates.
-fn check_latest(launcher: Res<Launcher>) {
-    let shared = launcher.shared.clone();
-    std::thread::spawn(move || {
-        let latest = setup::latest_libfpv().ok().map(|r| r.version);
-        shared.lock().unwrap().latest = Some(latest);
-    });
-}
-
 fn on_activate(
     activate: On<Activate>,
     actions: Query<&Action>,
@@ -511,7 +607,124 @@ fn on_activate(
                 Err(e) => launcher.message = Some((format!("Couldn't start the game: {e}"), WARN)),
             }
         }
-        Action::Shortcut => create_shortcut(launcher.shared.clone()),
+        Action::More => {}
+    }
+}
+
+/// The ... button toggles its list; an item acts and closes it.
+fn on_more(
+    activate: On<Activate>,
+    actions: Query<&Action>,
+    items: Query<&MoreItem>,
+    mut list: Single<&mut Node, With<MoreList>>,
+    mut launcher: ResMut<Launcher>,
+) {
+    if actions.get(activate.entity) == Ok(&Action::More) {
+        list.display = if list.display == Display::None {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        return;
+    }
+    let Ok(item) = items.get(activate.entity) else {
+        return;
+    };
+    if launcher.busy {
+        return;
+    }
+    match item {
+        MoreItem::Shortcut => create_shortcut(launcher.shared.clone()),
+        MoreItem::Uninstall => {
+            if !launcher.installed {
+                return;
+            }
+            launcher.busy = true;
+            launcher.message = None;
+            start_uninstall(launcher.shared.clone());
+        }
+    }
+    list.display = Display::None;
+}
+
+/// Deletes the map and libfpv on another thread, with progress per file.
+fn start_uninstall(shared: Arc<Mutex<Shared>>) {
+    let job = |fraction, line: String| Job {
+        fraction,
+        line,
+        result: None,
+        done: "Uninstalled the map and libfpv. Build to set them up again",
+    };
+    shared.lock().unwrap().job = Some(job(0.0, "Uninstalling".into()));
+    std::thread::spawn(move || {
+        let result = setup::uninstall(&|done, total| {
+            let f = done as f32 / total.max(1) as f32;
+            shared.lock().unwrap().job =
+                Some(job(f, format!("Uninstalling: {done} of {total} files")));
+        })
+        .map_err(|e| format!("Couldn't uninstall: {e}"));
+        shared
+            .lock()
+            .unwrap()
+            .job
+            .get_or_insert(job(1.0, String::new()))
+            .result = Some(result);
+    });
+}
+
+/// Menu items light up under the pointer; Uninstall dims and stays plain when there's nothing to remove.
+fn more_items(
+    mut commands: Commands,
+    launcher: Res<Launcher>,
+    mut items: Query<(
+        Entity,
+        &MoreItem,
+        &HoverBg,
+        &Hovered,
+        &Children,
+        Has<InteractionDisabled>,
+        &mut BackgroundColor,
+    )>,
+    mut captions: Query<&mut TextColor, With<Caption>>,
+) {
+    for (entity, item, colors, hovered, children, disabled, mut bg) in &mut items {
+        let enabled = !launcher.busy
+            && match item {
+                MoreItem::Uninstall => launcher.installed,
+                MoreItem::Shortcut => true,
+            };
+        if enabled && disabled {
+            commands.entity(entity).remove::<InteractionDisabled>();
+        } else if !enabled && !disabled {
+            commands.entity(entity).insert(InteractionDisabled);
+        }
+        let color = if enabled && hovered.0 {
+            colors.hover
+        } else {
+            colors.normal
+        };
+        bg.set_if_neq(BackgroundColor(color));
+        let caption = match (enabled, item) {
+            (false, _) => MUTED,
+            (true, MoreItem::Uninstall) => WARN,
+            (true, MoreItem::Shortcut) => TEXT,
+        };
+        for &child in children {
+            if let Ok(mut c) = captions.get_mut(child) {
+                c.set_if_neq(TextColor(caption));
+            }
+        }
+    }
+}
+
+/// A click outside the ... menu closes its list.
+fn close_more(
+    mouse: Res<ButtonInput<MouseButton>>,
+    menu: Single<&Hovered, With<MoreMenu>>,
+    mut list: Single<&mut Node, With<MoreList>>,
+) {
+    if mouse.get_just_pressed().any(|_| true) && !menu.0 && list.display != Display::None {
+        list.display = Display::None;
     }
 }
 
@@ -576,6 +789,7 @@ fn browse(launcher: &Launcher) {
 /// Clears `assets\` and `libfpv\` and sets both up again: libfpv first (quick, and it needs the network), then
 /// the map.
 fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
+    const BUILT: &str = "Built. Ready to play";
     /// The part of the progress bar libfpv's download takes.
     const LIBFPV_SHARE: f32 = 0.15;
     let set = {
@@ -585,17 +799,13 @@ fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
                 fraction,
                 line: line.to_owned(),
                 result: None,
+                done: BUILT,
             });
         }
     };
-    set(0.0, "Checking the latest libfpv");
+    set(0.0, "Downloading libfpv");
     std::thread::spawn(move || {
-        let result = setup::latest_libfpv()
-            .and_then(|release| {
-                setup::install_libfpv(&release, &|line| set(0.02, line))?;
-                shared.lock().unwrap().latest = Some(Some(release.version));
-                Ok(())
-            })
+        let result = setup::install_libfpv(&setup::pinned_libfpv(), &|line| set(0.02, line))
             .and_then(|()| {
                 set(LIBFPV_SHARE, "Converting the map");
                 setup::convert_map(&game, &|done, total, _| {
@@ -611,6 +821,7 @@ fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
             fraction: 1.0,
             line: String::new(),
             result: None,
+            done: BUILT,
         });
         job.result = Some(result);
     });
@@ -627,14 +838,15 @@ fn poll(mut launcher: ResMut<Launcher>) {
     let mut s = launcher.shared.lock().unwrap();
     let picked = s.picked.take();
     let shortcut = s.shortcut.take();
-    let latest = s.latest.clone().flatten();
-    let finished = s.job.as_mut().and_then(|j| j.result.take());
+    let finished = s
+        .job
+        .as_mut()
+        .and_then(|j| Some((j.result.take()?, j.done)));
     if finished.is_some() {
         s.job = None;
     }
     let progress = s.job.as_ref().map(|j| (j.fraction, j.line.clone()));
     drop(s);
-    launcher.latest = latest;
     launcher.fraction = progress.as_ref().map(|&(fraction, _)| fraction);
     if let Some(result) = shortcut {
         launcher.message = Some(match result {
@@ -648,11 +860,11 @@ fn poll(mut launcher: ResMut<Launcher>) {
         }
         launcher.game = Some(game);
     }
-    if let Some(result) = finished {
+    if let Some((result, done)) = finished {
         launcher.busy = false;
         launcher.recheck();
         launcher.message = Some(match result {
-            Ok(()) => ("Built. Ready to play".into(), TEXT),
+            Ok(()) => (done.into(), TEXT),
             Err(e) => (e, WARN),
         });
     } else if let Some((_, line)) = progress {
@@ -740,7 +952,7 @@ fn show_buttons(
         let shown = match action {
             Action::Build => !ready,
             Action::Play => ready,
-            Action::Browse | Action::Shortcut => true,
+            Action::Browse | Action::More => true,
         };
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display {
@@ -750,7 +962,7 @@ fn show_buttons(
             && match action {
                 Action::Build => launcher.game_valid(),
                 Action::Play => ready,
-                Action::Browse | Action::Shortcut => true,
+                Action::Browse | Action::More => true,
             };
         if enabled && disabled {
             commands.entity(entity).remove::<InteractionDisabled>();

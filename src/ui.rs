@@ -35,6 +35,7 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E711}";
     pub const CHEVRON_DOWN: &str = "\u{E70D}";
     pub const CHECK: &str = "\u{E73E}";
+    pub const MORE: &str = "\u{E712}";
     pub const MINIMIZE: &str = "\u{E921}";
     pub const CHROME_CLOSE: &str = "\u{E8BB}";
 }

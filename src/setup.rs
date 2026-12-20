@@ -1,5 +1,5 @@
 //! Setting up the home folder (`paths`): the map, converted from the player's game, and libfpv, downloaded from
-//! its latest GitHub release. Each is built in a temporary folder beside its place and swapped in when complete,
+//! the GitHub release pinned in [`LIBFPV_VERSION`] and checked against its hashes. Each is built in a temporary folder beside its place and swapped in when complete,
 //! so a failed or cancelled setup never leaves half of one. Used by the launcher and `--install-libfpv`.
 
 use std::{
@@ -24,11 +24,28 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 /// launcher then asks to set up the map again.
 pub const MAP_VERSION: &str = "15";
 
-const LIBFPV_RELEASE: &str = "https://api.github.com/repos/hammerill/libfpv/releases/latest";
+/// The libfpv release the app is built and tested against; setup installs exactly this one. To upgrade, try the
+/// new release in a dev build (`--install-libfpv --latest`, which prints its hashes), test it, then update the
+/// version and both hashes here.
+pub const LIBFPV_VERSION: &str = "1.10.0";
+const LIBFPV_SPLIT_SHA256: &str =
+    "bd7da5a539b6c40b634b2ddea367ae1d11e30218795ad2855ac97b8d83748b52";
+const LIBFPV_RUNTIME_SHA256: &str =
+    "47cf31b0ea49a6d5744d5c7dd83b0ff2cf438c3648505f4ad4f71fc373a4fa2d";
 
 /// Whether the game can start: a current map and libfpv.
 pub fn ready() -> bool {
-    map_state() == MapState::Ready && libfpv_version().is_some()
+    map_state() == MapState::Ready && libfpv_ready()
+}
+
+/// Whether the installed libfpv will do.
+pub fn libfpv_ready() -> bool {
+    libfpv_version().is_some_and(|v| libfpv_accepted(&v))
+}
+
+/// The pinned version. Dev builds take any, to test a new release.
+pub fn libfpv_accepted(version: &str) -> bool {
+    cfg!(feature = "dev") || version == LIBFPV_VERSION
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +113,56 @@ fn fresh_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).context(format_args!("creating {}", dir.display()))
 }
 
+/// What [`uninstall`] removes: the map, libfpv and any unfinished setup.
+fn installed_dirs() -> [PathBuf; 4] {
+    let home = paths::home();
+    [
+        paths::assets(),
+        paths::libfpv(),
+        home.join("assets.tmp"),
+        home.join("libfpv.tmp"),
+    ]
+}
+
+/// Whether there's anything for [`uninstall`] to remove.
+pub fn installed() -> bool {
+    installed_dirs().iter().any(|d| d.exists())
+}
+
+fn list_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            list_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Removes the map and libfpv (and any unfinished setup), keeping `config.ini`. Deletes file by file, calling
+/// `progress(done, total)` after each.
+pub fn uninstall(progress: &dyn Fn(usize, usize)) -> Result<(), String> {
+    let dirs = installed_dirs();
+    let mut files = Vec::new();
+    for dir in &dirs {
+        list_files(dir, &mut files);
+    }
+    let total = files.len();
+    progress(0, total);
+    for (i, file) in files.iter().enumerate() {
+        std::fs::remove_file(file).context(format_args!("removing {}", file.display()))?;
+        progress(i + 1, total);
+    }
+    for dir in &dirs {
+        remove_dir(dir)?;
+    }
+    Ok(())
+}
+
 /// Converts the whole map from `game` into `assets\`. `progress` as in [`convert::convert`].
 pub fn convert_map(
     game: &Path,
@@ -130,16 +197,45 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// A libfpv release: its version and download links by file name.
+/// A libfpv release: its version and downloads.
 pub struct Release {
     pub version: String,
-    assets: Vec<(String, String)>,
+    assets: Vec<Asset>,
 }
 
-pub fn latest_libfpv() -> Result<Release, String> {
+struct Asset {
+    name: String,
+    url: String,
+    /// The download's expected SHA-256, in hex.
+    sha256: Option<String>,
+}
+
+/// The pinned release ([`LIBFPV_VERSION`]).
+pub fn pinned_libfpv() -> Release {
+    let v = LIBFPV_VERSION;
+    let asset = |name: String, sha256: &str| Asset {
+        url: format!("https://github.com/hammerill/libfpv/releases/download/v{v}/{name}"),
+        name,
+        sha256: Some(sha256.to_owned()),
+    };
+    Release {
+        version: v.to_owned(),
+        assets: vec![
+            asset(format!("libfpv-{v}-win64-split.zip"), LIBFPV_SPLIT_SHA256),
+            asset(
+                format!("libfpv-runtime-{v}-portable.zip"),
+                LIBFPV_RUNTIME_SHA256,
+            ),
+        ],
+    }
+}
+
+/// The latest release, with the hashes GitHub lists for its files, to try before pinning it.
+#[cfg(feature = "dev")]
+fn latest_libfpv() -> Result<Release, String> {
     const DOING: &str = "checking the latest libfpv";
     let text = agent()
-        .get(LIBFPV_RELEASE)
+        .get("https://api.github.com/repos/hammerill/libfpv/releases/latest")
         .header("Accept", "application/vnd.github+json")
         .call()
         .context(DOING)?
@@ -158,29 +254,57 @@ pub fn latest_libfpv() -> Result<Release, String> {
         .into_iter()
         .flatten()
         .filter_map(|a| {
-            Some((
-                a["name"].as_str()?.to_owned(),
-                a["browser_download_url"].as_str()?.to_owned(),
-            ))
+            Some(Asset {
+                name: a["name"].as_str()?.to_owned(),
+                url: a["browser_download_url"].as_str()?.to_owned(),
+                sha256: a["digest"]
+                    .as_str()
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .map(str::to_owned),
+            })
         })
         .collect();
     Ok(Release { version, assets })
 }
 
-/// Downloads `name` from the release and unpacks it into `dir`.
+/// Downloads `name` from the release, checks its hash and unpacks it into `dir`.
 fn download(release: &Release, name: &str, dir: &Path) -> Result<(), String> {
-    let (_, url) = release
+    use sha2::Digest;
+    use std::io::{Read, Write};
+    let asset = release
         .assets
         .iter()
-        .find(|(n, _)| n == name)
+        .find(|a| a.name == name)
         .ok_or_else(|| format!("libfpv {} has no {name}", release.version))?;
     let doing = format!("downloading {name}");
     let zip_path = dir.with_extension("zip");
-    let mut response = agent().get(url).call().context(&doing)?;
+    let mut response = agent().get(&asset.url).call().context(&doing)?;
     let mut reader = response.body_mut().with_config().limit(1 << 30).reader();
     let mut file = std::fs::File::create(&zip_path).context(&doing)?;
-    std::io::copy(&mut reader, &mut file).context(&doing)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = reader.read(&mut buf).context(&doing)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n]).context(&doing)?;
+    }
     drop(file);
+    let hash: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    match &asset.sha256 {
+        Some(expected) if !expected.eq_ignore_ascii_case(&hash) => {
+            return Err(format!("{name} doesn't match its SHA-256"));
+        }
+        Some(_) => {}
+        None => println!("{name} has no published hash"),
+    }
+    println!("{name} SHA-256 {hash}");
     let file = std::fs::File::open(&zip_path).context(&doing)?;
     zip::ZipArchive::new(file)
         .and_then(|mut z| z.extract(dir))
@@ -255,15 +379,26 @@ pub fn install_libfpv(release: &Release, progress: &dyn Fn(&str)) -> Result<(), 
     result
 }
 
-/// `thpg_fpv --install-libfpv [--force]`: installs the latest libfpv unless it's already there.
+/// `thpg_fpv --install-libfpv [--force] [--latest]`: installs the pinned libfpv unless it's already there.
+/// `--latest` (dev builds) installs the latest release instead, to test it before pinning.
 pub fn cli_install_libfpv(args: &[String]) -> i32 {
     let force = args.iter().any(|a| a == "--force");
-    let release = match latest_libfpv() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("{e}");
+    let release = if args.iter().any(|a| a == "--latest") {
+        #[cfg(feature = "dev")]
+        match latest_libfpv() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+        #[cfg(not(feature = "dev"))]
+        {
+            eprintln!("--latest is only in dev builds");
             return 1;
         }
+    } else {
+        pinned_libfpv()
     };
     if !force && libfpv_version().as_deref() == Some(release.version.as_str()) {
         println!("libfpv {} is already installed.", release.version);
