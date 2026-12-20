@@ -5575,7 +5575,7 @@ dependencies = [
 
 [[package]]
 name = "thpg_fpv"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "bevy",
  "bevy_framepace",
