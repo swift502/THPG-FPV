@@ -101,7 +101,7 @@ pub(super) struct Baker {
     job: Option<Job>,
     pool: Option<Arc<rayon::ThreadPool>>,
     entity: Option<Entity>,
-    /// The volume's texture, kept while hidden so the bake survives GI off and report / collision mode.
+    /// The volume's texture, kept while hidden so the bake survives GI off and report mode.
     image: Option<Handle<Image>>,
     hidden: bool,
     layout: Option<Layout>,
@@ -146,7 +146,7 @@ pub(super) fn schedule(
 ) {
     let baker = &mut *baker;
     let intensity = SCALE * settings.strength;
-    // off, or suppressed (report / collision mode): hide the volume and pause, keeping the bake; a lighting change meanwhile
+    // off, or suppressed (report mode): hide the volume and pause, keeping the bake; a lighting change meanwhile
     // is caught on return
     let active = settings.enabled && !suppressed.0;
     baker.show(&mut commands, active, intensity);

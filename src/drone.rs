@@ -3,7 +3,8 @@
 //! the free camera and the drone; R respawns it at its launch point.
 //!
 //! The world collides as static triangles: every full-detail zone's meshes, minus the
-//! [`NoCollision`] materials, handed to libfpv on a worker thread whenever they change (loading
+//! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wires`], handed to libfpv
+//! on a worker thread whenever they change (loading
 //! takes about a second per million triangles). Each world segment has its own material, switched
 //! off while [`crate::zones`] has the segment off. The drone launches from the ground under the
 //! camera, and the camera rides on it with libfpv's FPV camera.
@@ -33,6 +34,8 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Launch>()
         .init_resource::<Sim>()
         .insert_resource(NoCollision::load())
+        .insert_resource(Wires::load())
+        .init_resource::<DroneSettings>()
         .add_systems(Startup, start_in_drone)
         .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), enter_drone)
@@ -81,39 +84,78 @@ static SIM: Mutex<()> = Mutex::new(());
 // --- collision
 
 /// Materials the drone flies through (foliage, grass...): `no_collision.json` (default in `data/`, see `paths`),
-/// toggled in collision mode (1, `inspect::collision`).
+/// toggled in tagging mode (1, `inspect::tagging`).
 #[derive(Resource, Default)]
 pub struct NoCollision(pub BTreeSet<String>);
 
 impl NoCollision {
+    const FILE: &str = "no_collision.json";
+
     fn load() -> Self {
-        Self(
-            serde_json::from_str(&crate::paths::read_data(
-                "no_collision.json",
-                include_str!("../data/no_collision.json"),
-            ))
-            .unwrap_or_default(),
-        )
+        Self(load_materials(
+            Self::FILE,
+            include_str!("../data/no_collision.json"),
+        ))
     }
 
-    /// Adds or removes `material`, saves the list, and returns whether it now collides.
+    /// Adds or removes `material`, saves the list, and returns whether it is now listed.
     #[cfg(feature = "dev")]
     pub fn toggle(&mut self, material: &str) -> bool {
-        let collides = self.0.remove(material);
-        if !collides {
-            self.0.insert(material.to_owned());
-        }
-        let list: Vec<String> = self.0.iter().map(|m| format!("  \"{m}\"")).collect();
-        let json = if list.is_empty() {
-            "[]\n".to_owned()
-        } else {
-            format!("[\n{}\n]\n", list.join(",\n"))
-        };
-        if let Err(e) = crate::paths::write_data("no_collision.json", &json) {
-            error!("saving no_collision.json: {e}");
-        }
-        collides
+        toggle_material(&mut self.0, Self::FILE, material)
     }
+}
+
+/// Wire materials (cables, power lines): `wires.json`, toggled in tagging mode (2). They collide only with
+/// [`DroneSettings::wire_collision`] on.
+#[derive(Resource, Default)]
+pub struct Wires(pub BTreeSet<String>);
+
+impl Wires {
+    const FILE: &str = "wires.json";
+
+    fn load() -> Self {
+        Self(load_materials(
+            Self::FILE,
+            include_str!("../data/wires.json"),
+        ))
+    }
+
+    /// Adds or removes `material`, saves the list, and returns whether it is now listed.
+    #[cfg(feature = "dev")]
+    pub fn toggle(&mut self, material: &str) -> bool {
+        toggle_material(&mut self.0, Self::FILE, material)
+    }
+}
+
+/// The menu's drone settings.
+#[derive(Resource, Default)]
+pub struct DroneSettings {
+    /// [`Wires`] collide (off by default).
+    pub wire_collision: bool,
+}
+
+/// A data file's list of material keys.
+fn load_materials(file: &str, default: &str) -> BTreeSet<String> {
+    serde_json::from_str(&crate::paths::read_data(file, default)).unwrap_or_default()
+}
+
+/// Adds or removes `material` and saves the list; returns whether it is now listed.
+#[cfg(feature = "dev")]
+fn toggle_material(list: &mut BTreeSet<String>, file: &str, material: &str) -> bool {
+    let listed = !list.remove(material);
+    if listed {
+        list.insert(material.to_owned());
+    }
+    let lines: Vec<String> = list.iter().map(|m| format!("  \"{m}\"")).collect();
+    let json = if lines.is_empty() {
+        "[]\n".to_owned()
+    } else {
+        format!("[\n{}\n]\n", lines.join(",\n"))
+    };
+    if let Err(e) = crate::paths::write_data(file, &json) {
+        error!("saving {file}: {e}");
+    }
+    listed
 }
 
 /// On a full-detail zone root whose scene has loaded.
@@ -156,13 +198,15 @@ type SceneNode = (
     Option<&'static GltfMaterialName>,
 );
 
-/// Full-detail zones collide; LOD shells and the [`NoCollision`] materials don't. Each zone
-/// becomes one triangle list, rebuilt when the material list changes.
+/// Full-detail zones collide; LOD shells, the [`NoCollision`] materials and, with wire collision off, the
+/// [`Wires`] don't. Each zone becomes one triangle list, rebuilt when the material lists or the setting change.
 #[allow(clippy::too_many_arguments)]
 fn gather_collision(
     time: Res<Time<Real>>,
     mut collision: ResMut<Collision>,
     no_collision: Res<NoCollision>,
+    wires: Res<Wires>,
+    settings: Res<DroneSettings>,
     added: Query<Entity, Added<ZoneLoaded>>,
     loaded: Query<Entity, With<ZoneLoaded>>,
     names: Query<&ZoneName>,
@@ -172,11 +216,12 @@ fn gather_collision(
     proxies: Query<(), With<ShadowProxy>>,
     meshes: Res<Assets<Mesh>>,
 ) {
-    let roots: Vec<Entity> = if no_collision.is_changed() {
-        loaded.iter().collect()
-    } else {
-        added.iter().collect()
-    };
+    let roots: Vec<Entity> =
+        if no_collision.is_changed() || wires.is_changed() || settings.is_changed() {
+            loaded.iter().collect()
+        } else {
+            added.iter().collect()
+        };
     if roots.is_empty() {
         return;
     }
@@ -187,7 +232,11 @@ fn gather_collision(
             let Ok((_, _, Some(Mesh3d(mesh)), material)) = nodes.get(entity) else {
                 continue;
             };
-            if proxies.contains(entity) || material.is_some_and(|m| no_collision.0.contains(&m.0)) {
+            let skipped = material.is_some_and(|m| {
+                no_collision.0.contains(&m.0)
+                    || (!settings.wire_collision && wires.0.contains(&m.0))
+            });
+            if proxies.contains(entity) || skipped {
                 continue;
             }
             let Some(mesh) = meshes.get(mesh) else {

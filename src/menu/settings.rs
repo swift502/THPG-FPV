@@ -11,6 +11,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     audio::AudioSettings,
     camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
+    drone::DroneSettings,
     gi::GiSettings,
     hud::HudSettings,
     screenshot::ScreenshotRequest,
@@ -41,6 +42,7 @@ pub(crate) enum Setting {
     ShowBake,
     Volume,
     VideoEffect,
+    WireCollision,
 }
 
 /// What a setting is.
@@ -69,7 +71,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 18] = [
+    pub const ALL: [Setting; 19] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
@@ -88,6 +90,7 @@ impl Setting {
         Setting::ShowBake,
         Setting::Volume,
         Setting::VideoEffect,
+        Setting::WireCollision,
     ];
 
     pub fn spec(self) -> Spec {
@@ -151,6 +154,7 @@ impl Setting {
                 None,
                 Choice(&["Off", "TRYP Digital", "libfpv"]),
             ),
+            Setting::WireCollision => ("wire_collision", None, Toggle),
         };
         Spec { key, env, kind }
     }
@@ -241,6 +245,7 @@ pub(crate) struct Settings<'w> {
     video: ResMut<'w, VideoEffect>,
     anisotropy: ResMut<'w, Anisotropy>,
     water: ResMut<'w, WaterQuality>,
+    drone: ResMut<'w, DroneSettings>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -285,6 +290,7 @@ impl Settings<'_> {
             Setting::ShowBake => Bool(self.hud.bake),
             Setting::Volume => Number(self.audio.volume),
             Setting::VideoEffect => Choice(index(&VIDEO_EFFECTS, &*self.video)),
+            Setting::WireCollision => Bool(self.drone.wire_collision),
         }
     }
 
@@ -324,6 +330,7 @@ impl Settings<'_> {
             (Setting::ShowBake, Bool(on)) => put!(self.hud.bake, on),
             (Setting::Volume, Number(v)) => put!(self.audio.volume, v),
             (Setting::VideoEffect, Choice(i)) => put!(*self.video, VIDEO_EFFECTS[i]),
+            (Setting::WireCollision, Bool(on)) => put!(self.drone.wire_collision, on),
             _ => {}
         }
     }
@@ -377,6 +384,7 @@ impl Settings<'_> {
             || self.video.is_changed()
             || self.anisotropy.is_changed()
             || self.water.is_changed()
+            || self.drone.is_changed()
     }
 }
 

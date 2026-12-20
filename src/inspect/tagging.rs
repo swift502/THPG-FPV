@@ -1,11 +1,13 @@
-//! Collision mode: materials the drone flies through (`no_collision.json`, see [`crate::drone::NoCollision`]) are drawn
-//! solid unlit red; 1 toggles whether the targeted material collides. Collision reloads on change.
+//! Tagging mode: material tags, saved to `data/` (dev builds). 1 toggles whether the targeted material collides
+//! (`no_collision.json`, see [`crate::drone::NoCollision`]), 2 whether it is a wire (`wires.json`, see
+//! [`crate::drone::Wires`], which collide only with the menu's Wire collision on). No-collision materials are drawn
+//! solid unlit red, wires green. Collision reloads on change.
 
 use bevy::{ecs::system::EntityCommands, gltf::GltfMaterialName, prelude::*};
 
 use super::{Inspect, Mode, Probe, in_mode};
 use crate::{
-    drone::NoCollision,
+    drone::{NoCollision, Wires},
     layers::{BlendLayered, BlendStandard, LayeredMaterial},
 };
 
@@ -16,35 +18,43 @@ pub(super) fn plugin(app: &mut App) {
             toggle
                 .after(Probe)
                 .run_if(crate::menu::controls_active)
-                .run_if(in_mode(Mode::Collision)),
+                .run_if(in_mode(Mode::Tagging)),
             tint,
         )
             .chain(),
     );
 }
 
-/// 1: toggles whether the targeted material collides with the drone.
+/// 1: toggles whether the targeted material collides with the drone; 2: whether it is a wire.
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mut inspect: ResMut<Inspect>,
     mut no_collision: ResMut<NoCollision>,
+    mut wires: ResMut<Wires>,
 ) {
-    if !keys.just_pressed(KeyCode::Digit1) {
+    let collision = keys.just_pressed(KeyCode::Digit1);
+    if !collision && !keys.just_pressed(KeyCode::Digit2) {
         return;
     }
     inspect.status = match inspect.target.as_ref().map(|t| t.material.clone()) {
         Some(material) if material != "?" => {
-            if no_collision.toggle(&material) {
-                format!("material {material} collides again")
+            if collision {
+                if no_collision.toggle(&material) {
+                    format!("material {material}: no collision")
+                } else {
+                    format!("material {material} collides again")
+                }
+            } else if wires.toggle(&material) {
+                format!("material {material}: wire")
             } else {
-                format!("material {material}: no collision")
+                format!("material {material}: not a wire")
             }
         }
         _ => "no material under the crosshair".into(),
     };
 }
 
-/// A mesh's own material while [tint] draws it red.
+/// A mesh's own material while [tint] draws it in a tag colour.
 #[derive(Component)]
 enum Untinted {
     Standard(Handle<StandardMaterial>),
@@ -54,7 +64,7 @@ enum Untinted {
 }
 
 impl Untinted {
-    /// Puts the material back in place of the red one.
+    /// Puts the material back in place of the tag colour.
     fn restore(&self, e: &mut EntityCommands) {
         fn swap<M: Material>(e: &mut EntityCommands, material: &Handle<M>) {
             e.remove::<MeshMaterial3d<StandardMaterial>>()
@@ -71,14 +81,15 @@ impl Untinted {
     }
 }
 
-/// In collision mode, no-collision materials are drawn red; otherwise they get their own back.
+/// In tagging mode, no-collision materials are drawn red and wires green; otherwise they get their own back.
 #[allow(clippy::type_complexity)]
 fn tint(
     mut commands: Commands,
     inspect: Res<Inspect>,
     no_collision: Res<NoCollision>,
+    wires: Res<Wires>,
     mut shown: Local<bool>,
-    mut red: Local<Option<Handle<StandardMaterial>>>,
+    mut colours: Local<Option<[Handle<StandardMaterial>; 2]>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     meshes: Query<(
         Entity,
@@ -90,25 +101,35 @@ fn tint(
         Option<&Untinted>,
     )>,
 ) {
-    let show = inspect.mode == Some(Mode::Collision);
-    if show == *shown && !no_collision.is_changed() {
+    let show = inspect.mode == Some(Mode::Tagging);
+    if show == *shown && !no_collision.is_changed() && !wires.is_changed() {
         return;
     }
     *shown = show;
-    let red = red
+    let colours = colours
         .get_or_insert_with(|| {
-            materials.add(StandardMaterial {
-                base_color: Color::srgb(1.0, 0.0, 0.0),
-                unlit: true,
-                ..default()
+            [Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 1.0, 0.0)].map(|base_color| {
+                materials.add(StandardMaterial {
+                    base_color,
+                    unlit: true,
+                    ..default()
+                })
             })
         })
         .clone();
     for (entity, name, standard, layered, blend_standard, blend_layered, untinted) in &meshes {
-        let wanted = show && no_collision.0.contains(&name.0);
+        let wanted = if !show {
+            None
+        } else if no_collision.0.contains(&name.0) {
+            Some(&colours[0])
+        } else if wires.0.contains(&name.0) {
+            Some(&colours[1])
+        } else {
+            None
+        };
         let mut e = commands.entity(entity);
         match (wanted, untinted) {
-            (true, None) => {
+            (Some(colour), None) => {
                 let original = if let Some(m) = blend_standard {
                     e.remove::<MeshMaterial3d<BlendStandard>>();
                     Untinted::BlendStandard(m.0.clone())
@@ -123,9 +144,12 @@ fn tint(
                 } else {
                     continue;
                 };
-                e.insert((original, MeshMaterial3d(red.clone())));
+                e.insert((original, MeshMaterial3d(colour.clone())));
             }
-            (false, Some(original)) => {
+            (Some(colour), Some(_)) => {
+                e.insert(MeshMaterial3d(colour.clone()));
+            }
+            (None, Some(original)) => {
                 e.remove::<Untinted>();
                 original.restore(&mut e);
             }

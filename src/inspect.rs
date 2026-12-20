@@ -3,12 +3,12 @@
 //! through transparent and cut-out ones. Two modes use it, each toggled by its key (the other's key switches over;
 //! the drone turns both off):
 //! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
-//! - collision mode (C): which materials the drone flies through, see [`collision`].
+//! - tagging mode (C): material tags (no collision, wires), see [`tagging`].
 //!
-//! GI is off in both ([`crate::gi::GiSuppressed`]), so reports and `--screenshot` match.
+//! GI is off in report mode ([`crate::gi::GiSuppressed`]), so reports and `--screenshot` match.
 
-mod collision;
 mod report;
+mod tagging;
 
 use bevy::{
     camera::primitives::Aabb,
@@ -50,7 +50,7 @@ pub fn plugin(app: &mut App) {
                 suppress_gi,
             ),
         )
-        .add_plugins((report::plugin, collision::plugin));
+        .add_plugins((report::plugin, tagging::plugin));
 }
 
 /// `THPG_REPORT=1`: start in report mode (and so in free camera).
@@ -61,16 +61,16 @@ pub fn starts_in_report() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Report,
-    Collision,
+    Tagging,
 }
 
 impl Mode {
-    const ALL: [Mode; 2] = [Mode::Report, Mode::Collision];
+    const ALL: [Mode; 2] = [Mode::Report, Mode::Tagging];
 
     fn key(self) -> KeyCode {
         match self {
             Mode::Report => KeyCode::KeyX,
-            Mode::Collision => KeyCode::KeyC,
+            Mode::Tagging => KeyCode::KeyC,
         }
     }
 
@@ -78,7 +78,7 @@ impl Mode {
     fn header(self) -> &'static str {
         match self {
             Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
-            Mode::Collision => "COLLISION MODE  1 toggle collision  C close",
+            Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
         }
     }
 }
@@ -243,6 +243,7 @@ fn probe(
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<Readout>>,
     no_collision: Res<crate::drone::NoCollision>,
+    wires: Res<crate::drone::Wires>,
 ) {
     let Some(mode) = inspect.mode else { return };
     let (camera, transform) = *camera;
@@ -294,6 +295,16 @@ fn probe(
             distance: hit.distance,
         })
     });
+    let tags = |material: &str| {
+        let mut tags = String::new();
+        if no_collision.0.contains(material) {
+            tags += " (no collision)";
+        }
+        if wires.0.contains(material) {
+            tags += " (wire)";
+        }
+        tags
+    };
     let target = match &inspect.target {
         Some(t) => format!(
             "{} {}  object {}  material {}{}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
@@ -301,10 +312,10 @@ fn probe(
             if t.lod { "(LOD)" } else { "" },
             t.object,
             t.material,
-            if mode == Mode::Collision && no_collision.0.contains(&t.material) {
-                " (no collision)"
+            if mode == Mode::Tagging {
+                tags(&t.material)
             } else {
-                ""
+                String::new()
             },
             t.index + 1,
             t.hits,
@@ -321,9 +332,9 @@ fn probe(
     }
 }
 
-/// GI is off while a mode is on.
+/// GI is off in report mode.
 fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::gi::GiSuppressed>) {
-    let on = inspect.mode.is_some();
+    let on = inspect.mode == Some(Mode::Report);
     if gi.0 != on {
         gi.0 = on;
     }

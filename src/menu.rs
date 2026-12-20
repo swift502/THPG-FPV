@@ -225,6 +225,7 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
 fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Drone");
     button_row(p, f, Action::OpenOverlay, "Drone settings", "Open");
+    toggle(p, f, Setting::WireCollision, "Wire collision");
     heading(p, f, "World");
     slider(p, f, Setting::SunAzimuth, "Sun azimuth");
     slider(p, f, Setting::SunElevation, "Sun elevation");
@@ -272,7 +273,7 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     {
         heading(p, f, "Debug");
         shortcut(p, f, "Report mode (free camera)", "X");
-        shortcut(p, f, "Collision mode (free camera)", "C");
+        shortcut(p, f, "Tagging mode (free camera)", "C");
         shortcut(p, f, "Zone mode (free camera)", "Z");
     }
 }

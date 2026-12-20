@@ -84,7 +84,7 @@ impl Default for GiSettings {
     }
 }
 
-/// Turns GI off without touching the setting: report and collision mode set it, so reports are taken without GI. The bake is
+/// Turns GI off without touching the setting: report mode sets it, so reports are taken without GI. The bake is
 /// kept and resumes after; only a lighting change meanwhile rebakes it.
 #[derive(Resource, Default)]
 pub struct GiSuppressed(pub bool);
