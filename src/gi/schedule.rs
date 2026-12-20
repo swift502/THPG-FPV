@@ -20,6 +20,7 @@ use super::{
     GiProgress, GiSettings, GiSuppressed,
     albedo::{Materials, TextureCache},
     bake::Task,
+    cache,
     geometry::{Geometry, occupancy},
     trace::Scene,
     volume::{BRICK, SCALE, Shared, SharedInner, Uploads, Volume},
@@ -56,6 +57,20 @@ impl Inputs {
             bounces: settings.bounces,
         }
     }
+
+    fn bytes(&self) -> Vec<u8> {
+        let floats = [
+            self.sun.0,
+            self.sun.1,
+            self.sky,
+            self.spacing,
+            self.backfaces,
+        ];
+        let mut out: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+        out.extend_from_slice(&self.rays.to_le_bytes());
+        out.extend_from_slice(&self.bounces.to_le_bytes());
+        out
+    }
 }
 
 /// The probe grid: its corner, probe spacing, bricks per axis, and which bricks are kept (per brick, X fastest).
@@ -83,6 +98,24 @@ impl Layout {
             bricks,
             occupied: Arc::new(occupied),
         })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = self
+            .min
+            .to_array()
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+        out.extend_from_slice(&self.spacing.to_le_bytes());
+        out.extend(self.bricks.to_array().iter().flat_map(|b| b.to_le_bytes()));
+        // the kept bricks, as bits
+        out.extend(self.occupied.chunks(8).map(|c| {
+            c.iter()
+                .enumerate()
+                .fold(0u8, |b, (i, &o)| b | (o as u8) << i)
+        }));
+        out
     }
 }
 
@@ -161,7 +194,7 @@ pub(super) fn schedule(
 
     let now = time.elapsed_secs_f64();
     baker.watch(now, Inputs::new(&sun, &settings), geometry.version);
-    baker.collect(&settings);
+    baker.collect(&settings, &shared.0);
     if baker.job.is_some() || geometry.zones.is_empty() {
         return;
     }
@@ -248,6 +281,7 @@ impl Baker {
             if self.inputs.is_some() {
                 self.due = Some(now + SUN_DELAY);
                 self.cancel();
+                cache::delete();
             }
             self.inputs = Some(inputs);
         }
@@ -257,8 +291,9 @@ impl Baker {
         }
     }
 
-    /// Takes the finished job's result: marks its bricks baked, moving on to the next pass when all are.
-    fn collect(&mut self, settings: &GiSettings) {
+    /// Takes the finished job's result: marks its bricks baked, moving on to the next pass when all are, and saves
+    /// the bake once the last pass is done.
+    fn collect(&mut self, settings: &GiSettings, shared: &SharedInner) {
         let done = self
             .job
             .as_ref()
@@ -292,6 +327,12 @@ impl Baker {
                             settings.rays,
                             started.elapsed().as_secs_f32()
                         );
+                        if let Some(key) = self.cache_key()
+                            && let Some(volume) = &*shared.volume.read().unwrap()
+                        {
+                            let (data, valid) = volume.contents();
+                            cache::save(key, data, valid);
+                        }
                     }
                 }
             }
@@ -336,6 +377,43 @@ impl Baker {
         if self.layout.as_ref() != Some(&layout) {
             self.replace_volume(layout, intensity, commands, images, shared);
         }
+        self.load_cache(settings, shared);
+    }
+
+    /// The cache key for the current inputs and layout.
+    fn cache_key(&self) -> Option<Vec<u8>> {
+        let mut parts = self.inputs?.bytes();
+        parts.extend(self.layout.as_ref()?.bytes());
+        Some(cache::key(&parts))
+    }
+
+    /// Takes the saved bake when it matches, finishing the bake at once.
+    fn load_cache(&mut self, settings: &GiSettings, shared: &SharedInner) {
+        let Some(key) = self.cache_key() else {
+            return;
+        };
+        let started = Instant::now();
+        let Some((data, valid)) = cache::load(&key) else {
+            return;
+        };
+        let mut guard = shared.volume.write().unwrap();
+        let Some(volume) = guard.as_mut().filter(|v| v.serial == self.serial) else {
+            return;
+        };
+        if !volume.restore(data, valid) {
+            return;
+        }
+        let len = volume.len() as u32;
+        drop(guard);
+        shared.uploads.lock().unwrap().slots.extend(0..len);
+        self.quick_done = true;
+        self.pass = settings.bounces + 1;
+        self.baked.fill(self.generation);
+        self.started = None;
+        info!(
+            "GI loaded from the cache in {:.2} s",
+            started.elapsed().as_secs_f32()
+        );
     }
 
     fn replace_volume(

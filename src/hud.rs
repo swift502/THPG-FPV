@@ -29,11 +29,20 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Which overlays show; the pause menu edits them.
-#[derive(Resource, Clone, Copy, Default)]
+#[derive(Resource, Clone, Copy)]
 pub struct HudSettings {
     pub fps: bool,
     /// The lighting bake progress bar.
     pub bake: bool,
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        Self {
+            fps: false,
+            bake: true,
+        }
+    }
 }
 
 /// The translucent black box behind HUD texts.

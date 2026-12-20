@@ -336,6 +336,21 @@ impl Volume {
     pub fn validate_all(&mut self) {
         self.valid.fill(true);
     }
+
+    /// The probes' texels and validity, for the cache.
+    pub fn contents(&self) -> (Vec<u8>, Vec<bool>) {
+        (self.data.clone(), self.valid.clone())
+    }
+
+    /// Replaces the probes with cached ones; `false` when they're for another size.
+    pub fn restore(&mut self, data: Vec<u8>, valid: Vec<bool>) -> bool {
+        if data.len() != self.data.len() || valid.len() != self.valid.len() {
+            return false;
+        }
+        self.data = data;
+        self.valid = valid;
+        true
+    }
 }
 
 /// The atlas's blocks per axis and the index's Z layers for `n` kept bricks of a grid with `bricks` per axis; `None`

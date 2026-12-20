@@ -1,6 +1,7 @@
 //! Where the app keeps its files: one portable folder, `thpg_fpv\` next to the exe, so deleting it uninstalls.
 //!
-//! It holds `assets\` (the converted map), `libfpv\`, `config.ini` (`config`) and, in dev builds, `reports\`.
+//! It holds `assets\` (the converted map), `libfpv\`, `cache\` (the baked lighting), `config.ini` (`config`) and, in
+//! dev builds, `reports\`.
 //!
 //! The data files (`no_collision.json`, `wires.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe from `data\`.
 //! Dev builds (the `dev` feature) read and save them on disk, so tagging and zone mode can edit them: in `THPG_DATA`, else the
@@ -50,6 +51,11 @@ pub fn assets() -> PathBuf {
 /// libfpv's DLL and runtime.
 pub fn libfpv() -> PathBuf {
     home().join("libfpv")
+}
+
+/// Saved results that are slow to compute: the baked lighting (`gi`).
+pub fn cache() -> PathBuf {
+    home().join("cache")
 }
 
 /// Report mode's output.

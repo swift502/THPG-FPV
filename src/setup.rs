@@ -143,10 +143,14 @@ fn list_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Removes the map and libfpv (and any unfinished setup), keeping `config.ini`. Deletes file by file, calling
-/// `progress(done, total)` after each.
+/// Removes the map and libfpv (and any unfinished setup, and the baked lighting cache), keeping `config.ini`.
+/// Deletes file by file, calling `progress(done, total)` after each.
 pub fn uninstall(progress: &dyn Fn(usize, usize)) -> Result<(), String> {
-    let dirs = installed_dirs();
+    // the cache isn't part of `installed`: alone it isn't worth offering Uninstall for
+    let dirs: Vec<PathBuf> = installed_dirs()
+        .into_iter()
+        .chain([paths::cache()])
+        .collect();
     let mut files = Vec::new();
     for dir in &dirs {
         list_files(dir, &mut files);

@@ -12,7 +12,8 @@
 //! its old light until its rebake replaces it, again nearest first. Light
 //! bouncing off surfaces comes from the volume itself: the map is baked in
 //! [`GiSettings::bounces`] + 1 passes, the first without bounces, each later one adding a bounce.
-//! Baked bricks are written into the GPU texture in place.
+//! Baked bricks are written into the GPU texture in place. The finished bake is saved, and a later launch with the
+//! same map, sun and settings loads it instead of baking.
 //!
 //! - `geometry`: the zones' triangles, gathered as they load, and which bricks are kept
 //! - `albedo`: each mesh's surface colour
@@ -20,9 +21,11 @@
 //! - `bake`: bake jobs, the quick pass and brick batches
 //! - `schedule`: what to bake when, and the volume's entity
 //! - `volume`: the kept bricks in their texture layout (atlas, brick index), and their upload
+//! - `cache`: the finished bake on disk
 
 mod albedo;
 mod bake;
+mod cache;
 mod geometry;
 mod schedule;
 mod trace;
