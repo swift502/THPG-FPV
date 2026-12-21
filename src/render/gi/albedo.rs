@@ -5,7 +5,7 @@ use bevy::{
     render::render_resource::TextureFormat,
 };
 
-use crate::layers::{BlendLayered, BlendStandard, LayeredMaterial};
+use crate::render::layers::{BlendLayered, BlendStandard, LayeredMaterial};
 
 /// Albedo of meshes without a readable material or texture.
 const FALLBACK: f32 = 0.4;

@@ -18,7 +18,7 @@ use super::{
     geometry::ZoneGeo,
     volume::{Probe, SLOTS, Volume},
 };
-use crate::sky::SunAngles;
+use crate::render::sky::SunAngles;
 
 /// Furthest a probe's ray looks for geometry, and a shadow ray for an occluder.
 const PROBE_RAY: f32 = 300.0;

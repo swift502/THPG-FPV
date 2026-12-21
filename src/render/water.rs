@@ -11,7 +11,6 @@
 //! [`WaterQuality`] (menu: Display > Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
 use bevy::{
-    asset::embedded_asset,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
@@ -19,11 +18,10 @@ use bevy::{
 };
 use serde::Deserialize;
 
+use crate::shaders;
+
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
 pub type FlowMaterial = ExtendedMaterial<StandardMaterial, Flow>;
-
-const SHADER: &str = "embedded://thpg_fpv/water.wesl";
-const FLOW_SHADER: &str = "embedded://thpg_fpv/water_flow.wesl";
 
 /// Light lost per metre through the water (red, green, blue): a murky green river, about a metre of visibility.
 const EXTINCTION: Vec3 = Vec3::new(1.5, 0.85, 0.95);
@@ -38,8 +36,6 @@ const RIVER_FLOW: f32 = 0.55;
 const POOL_FLOW: f32 = 0.08;
 
 pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "water.wesl");
-    embedded_asset!(app, "water_flow.wesl");
     app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
         .add_plugins(MaterialPlugin::<FlowMaterial>::default())
         .init_resource::<WaterQuality>()
@@ -97,7 +93,7 @@ pub struct Water {
 
 impl MaterialExtension for Water {
     fn fragment_shader() -> ShaderRef {
-        SHADER.into()
+        shaders::WATER.into()
     }
 }
 
@@ -168,7 +164,7 @@ pub struct Flow {
 
 impl MaterialExtension for Flow {
     fn fragment_shader() -> ShaderRef {
-        FLOW_SHADER.into()
+        shaders::WATER_FLOW.into()
     }
 }
 

@@ -48,7 +48,7 @@ pub fn run() {
             }),
             ..default()
         }))
-        .add_plugins(crate::icon::plugin)
+        .add_plugins(crate::ui::window_icon::plugin)
         .insert_resource(ClearColor(PANEL))
         // about 60 frames a second, sooner on input, so the launcher doesn't spin without v-sync
         .insert_resource(WinitSettings {

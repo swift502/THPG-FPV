@@ -7,8 +7,8 @@ use bevy::{
 };
 
 use crate::{
-    drone::CamMode,
-    gi::GiProgress,
+    fpv::drone::CamMode,
+    render::gi::GiProgress,
     ui::{SLIDER_W, UiFonts, progress_bar, text},
 };
 

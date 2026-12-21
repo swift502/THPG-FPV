@@ -1,5 +1,5 @@
 //! Layered materials: a material composed like the game's shader (`recipes`), drawn by the app's layered material
-//! (`src/layers.rs`). The recipe goes into the glTF material's extras (`thpg_layers`) with its textures as linear
+//! (`src/render/layers.rs`). The recipe goes into the glTF material's extras (`thpg_layers`) with its textures as linear
 //! files of their own (`*_l.ktx2`, `*_ln.ktx2`) the glTF doesn't list. AGENTS.md "Layered materials".
 
 use std::{borrow::Cow, sync::Arc};

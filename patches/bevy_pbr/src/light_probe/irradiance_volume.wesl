@@ -9,7 +9,7 @@ import package::render::clustered_forward::ClusterableObjectIndexRanges;
 
 @if(LIGHTMAP) import package::render::mesh_view_types::LIGHT_PROBE_FLAG_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE;
 
-// THPG patch: probes per brick side of the app's sparse volume. Keep in sync with `gi::volume::BRICK`.
+// THPG patch: probes per brick side of the app's sparse volume. Keep in sync with `render::gi::volume::BRICK`.
 const BRICK: i32 = 4;
 
 @if(IRRADIANCE_VOLUMES_ARE_USABLE)
@@ -54,7 +54,7 @@ fn irradiance_volume_light(
         @else
         let irradiance_volume_texture = irradiance_volume;
 
-        // THPG patch: the app's volume is sparse (see `gi::volume::Volume`): bricks of
+        // THPG patch: the app's volume is sparse (see `render::gi::volume::Volume`): bricks of
         // BRICK? probes in an atlas, an index of the grid's bricks after it in Z, and a
         // header in the last texel (bricks per axis, the index's first Z). Each brick's
         // block holds Y doubled (positive faces, then negative) and Z quintupled: light

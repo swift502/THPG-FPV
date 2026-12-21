@@ -1,7 +1,9 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
-//! LOD scenes; which of them show is [`crate::zones`]' choice. As each scene loads, its meshes get their final materials:
-//! layered ([`crate::layers`]), still or flowing water ([`crate::water`]), glow, foliage, or the plain glTF one.
+//! LOD scenes; which of them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials:
+//! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), glow, foliage, or the plain glTF one.
 //! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
+
+pub mod zones;
 
 use std::collections::HashMap;
 
@@ -16,16 +18,16 @@ use bevy::{
 };
 use serde::Deserialize;
 
-use crate::layers::{
+use crate::render::layers::{
     self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, TextureLoader,
 };
-use crate::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
+use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
-        .add_systems(Startup, spawn_zones.after(crate::menu::load_settings))
+        .add_systems(Startup, spawn_zones.after(crate::ui::menu::load_settings))
         .add_systems(
             Update,
             (

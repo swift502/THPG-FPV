@@ -1,4 +1,4 @@
-//! The FPV drone, flown by libfpv (`fpv.rs`): real Betaflight on a simulated quad, with the
+//! The FPV drone, flown by libfpv (`fpv`): real Betaflight on a simulated quad, with the
 //! player's radio, gamepad or keyboard, set up in libfpv's overlay (F8). Space switches between
 //! the free camera and the drone; R respawns it at its launch point.
 //!
@@ -6,7 +6,7 @@
 //! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wires`], handed to libfpv
 //! on a worker thread whenever they change (loading
 //! takes about a second per million triangles). Each world segment has its own material, switched
-//! off while [`crate::zones`] has the segment off. The drone launches from the ground under the
+//! off while [`crate::world::zones`] has the segment off. The drone launches from the ground under the
 //! camera, and the camera rides on it with libfpv's FPV camera.
 
 use std::{
@@ -23,9 +23,9 @@ use bevy::{
 
 use crate::{
     fpv::{self, Api, Fpv, FpvDrone, Frame},
-    menu::MenuState,
+    ui::menu::MenuState,
+    world::zones::{Segments, ZoneCollision},
     world::{ShadowProxy, ZoneMesh, ZoneName},
-    zones::{Segments, ZoneCollision},
 };
 
 pub fn plugin(app: &mut App) {
@@ -43,10 +43,10 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                toggle_mode.run_if(crate::menu::controls_active),
+                toggle_mode.run_if(crate::ui::menu::controls_active),
                 (gather_collision, load_collision, zone_materials).chain(),
                 (
-                    respawn.run_if(crate::menu::controls_active),
+                    respawn.run_if(crate::ui::menu::controls_active),
                     launch,
                     hold,
                     tick,
@@ -94,7 +94,7 @@ impl NoCollision {
     fn load() -> Self {
         Self(load_materials(
             Self::FILE,
-            include_str!("../data/no_collision.json"),
+            include_str!("../../data/no_collision.json"),
         ))
     }
 
@@ -116,7 +116,7 @@ impl Wires {
     fn load() -> Self {
         Self(load_materials(
             Self::FILE,
-            include_str!("../data/wires.json"),
+            include_str!("../../data/wires.json"),
         ))
     }
 

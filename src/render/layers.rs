@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 
 use bevy::{
-    asset::embedded_asset,
     image::{ImageLoaderSettings, ImageSampler},
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
@@ -25,18 +24,13 @@ use bevy::{
 };
 use serde::Deserialize;
 
-use crate::world::Anisotropy;
+use crate::{shaders, world::Anisotropy};
 
 pub type LayeredMaterial = ExtendedMaterial<StandardMaterial, Layers>;
 pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
 pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
 
-const SHADER: &str = "embedded://thpg_fpv/layers.wesl";
-const PREPASS_SHADER: &str = "embedded://thpg_fpv/layers_prepass.wesl";
-
 pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "layers.wesl");
-    embedded_asset!(app, "layers_prepass.wesl");
     app.add_plugins((
         MaterialPlugin::<LayeredMaterial>::default(),
         MaterialPlugin::<BlendLayered>::default(),
@@ -253,16 +247,16 @@ impl From<&Layers> for LayerParams {
 
 impl MaterialExtension for Layers {
     fn vertex_shader() -> ShaderRef {
-        SHADER.into()
+        shaders::LAYERS.into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        SHADER.into()
+        shaders::LAYERS.into()
     }
 
     /// The cut-out, in the camera's depth prepass and the shadow pass.
     fn prepass_fragment_shader() -> ShaderRef {
-        PREPASS_SHADER.into()
+        shaders::LAYERS_PREPASS.into()
     }
 
     /// One-sided materials cull their back faces except in the sun's shadow pass (the only one with unclipped

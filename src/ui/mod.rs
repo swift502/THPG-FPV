@@ -1,6 +1,10 @@
 //! The look shared by the pause menu, the launcher and the HUD: the GitHub Copilot app's dark theme, Windows'
 //! Segoe UI fonts with Segoe MDL2 Assets icons, and the pieces every screen builds from.
 
+pub mod hud;
+pub mod menu;
+pub mod window_icon;
+
 use bevy::{
     prelude::*,
     text::{FontSize, FontSource},

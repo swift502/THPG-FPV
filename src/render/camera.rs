@@ -269,11 +269,11 @@ const NO_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
 
 /// Whether something needs the cursor: the pause menu, libfpv's overlay or a report note.
 fn cursor_free(
-    menu: &State<crate::menu::MenuState>,
+    menu: &State<crate::ui::menu::MenuState>,
     overlay: &crate::fpv::OverlayInput,
-    typing: &crate::menu::Typing,
+    typing: &crate::ui::menu::Typing,
 ) -> bool {
-    *menu.get() != crate::menu::MenuState::Closed
+    *menu.get() != crate::ui::menu::MenuState::Closed
         || overlay.open
         || overlay.wants_input
         || typing.active()
@@ -281,16 +281,16 @@ fn cursor_free(
 
 /// The free camera moves only in free camera mode, and while nothing else has the input.
 fn pause_camera(
-    cam_mode: Res<State<crate::drone::CamMode>>,
-    menu: Res<State<crate::menu::MenuState>>,
+    cam_mode: Res<State<crate::fpv::drone::CamMode>>,
+    menu: Res<State<crate::ui::menu::MenuState>>,
     overlay: Res<crate::fpv::OverlayInput>,
-    typing: crate::menu::Typing,
+    typing: crate::ui::menu::Typing,
     mut cameras: Query<&mut FreeCameraState>,
 ) {
     let enabled = !typing.active()
-        && *menu.get() == crate::menu::MenuState::Closed
+        && *menu.get() == crate::ui::menu::MenuState::Closed
         && !overlay.wants_input
-        && *cam_mode.get() == crate::drone::CamMode::Free;
+        && *cam_mode.get() == crate::fpv::drone::CamMode::Free;
     for mut camera in &mut cameras {
         if camera.enabled != enabled {
             camera.enabled = enabled;
@@ -301,9 +301,9 @@ fn pause_camera(
 /// Hides and locks the cursor while the window is focused and nothing needs it.
 fn grab_cursor(
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
-    menu: Res<State<crate::menu::MenuState>>,
+    menu: Res<State<crate::ui::menu::MenuState>>,
     overlay: Res<crate::fpv::OverlayInput>,
-    typing: crate::menu::Typing,
+    typing: crate::ui::menu::Typing,
     mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();

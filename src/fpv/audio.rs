@@ -9,7 +9,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{drone::CamMode, fpv, menu::MenuState};
+use crate::{fpv, fpv::drone::CamMode, ui::menu::MenuState};
 
 /// The format libfpv's audio is configured to.
 const RATE: u32 = 44100;

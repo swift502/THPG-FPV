@@ -55,7 +55,7 @@ fn watchdog() {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs_f32(WATCHDOG_SECS));
         eprintln!("screenshot: no result after {WATCHDOG_SECS} s, giving up");
-        crate::camera::release_cursor();
+        crate::render::camera::release_cursor();
         std::process::exit(2);
     });
 }
@@ -118,7 +118,7 @@ fn take_screenshot(
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     asset_server: Res<AssetServer>,
-    layered: Res<Assets<crate::layers::LayeredMaterial>>,
+    layered: Res<Assets<crate::render::layers::LayeredMaterial>>,
     mut ui: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>,
     time: Res<Time>,
 ) {
@@ -164,7 +164,7 @@ fn take_screenshot(
 }
 
 /// Reports are taken without GI, and the bake would outlast the shot.
-fn no_gi(mut gi: ResMut<crate::gi::GiSettings>) {
+fn no_gi(mut gi: ResMut<crate::render::gi::GiSettings>) {
     gi.enabled = false;
 }
 

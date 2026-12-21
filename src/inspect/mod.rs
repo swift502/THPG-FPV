@@ -5,7 +5,7 @@
 //! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
 //! - tagging mode (C): material tags (no collision, wires), see [`tagging`].
 //!
-//! GI is off in report mode ([`crate::gi::GiSuppressed`]), so reports and `--screenshot` match.
+//! GI is off in report mode ([`crate::render::gi::GiSuppressed`]), so reports and `--screenshot` match.
 
 mod report;
 mod tagging;
@@ -21,7 +21,7 @@ use bevy::{
 };
 
 use crate::{
-    drone::CamMode,
+    fpv::drone::CamMode,
     world::{ShadowProxy, ZoneMesh, ZoneName},
 };
 
@@ -38,13 +38,13 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 toggle
-                    .run_if(crate::menu::controls_active)
+                    .run_if(crate::ui::menu::controls_active)
                     .run_if(in_state(CamMode::Free)),
                 show_ui.after(toggle),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
-                    .run_if(crate::menu::controls_active)
+                    .run_if(crate::ui::menu::controls_active)
                     .run_if(|i: Res<Inspect>| i.mode.is_some()),
                 highlight.run_if(|i: Res<Inspect>| i.mode.is_some()),
                 suppress_gi,
@@ -242,8 +242,8 @@ fn probe(
     meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<Readout>>,
-    no_collision: Res<crate::drone::NoCollision>,
-    wires: Res<crate::drone::Wires>,
+    no_collision: Res<crate::fpv::drone::NoCollision>,
+    wires: Res<crate::fpv::drone::Wires>,
 ) {
     let Some(mode) = inspect.mode else { return };
     let (camera, transform) = *camera;
@@ -333,7 +333,7 @@ fn probe(
 }
 
 /// GI is off in report mode.
-fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::gi::GiSuppressed>) {
+fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::render::gi::GiSuppressed>) {
     let on = inspect.mode == Some(Mode::Report);
     if gi.0 != on {
         gi.0 = on;

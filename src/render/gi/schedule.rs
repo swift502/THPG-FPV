@@ -25,7 +25,7 @@ use super::{
     trace::Scene,
     volume::{BRICK, SCALE, Shared, SharedInner, Uploads, Volume},
 };
-use crate::sky::SunAngles;
+use crate::render::sky::SunAngles;
 
 /// Probes per brick job.
 const JOB_PROBES: u32 = 40_000;

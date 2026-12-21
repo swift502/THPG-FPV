@@ -18,7 +18,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 apply_sun.run_if(resource_changed::<SunAngles>),
-                apply_cascades.run_if(resource_changed::<crate::camera::DisplaySettings>),
+                apply_cascades.run_if(resource_changed::<crate::render::camera::DisplaySettings>),
                 freeze_env_map,
             ),
         );
@@ -84,7 +84,7 @@ fn setup(
 
 /// More cascades keep shadows sharp further out, but each one draws the scene again. None turns shadows off.
 fn apply_cascades(
-    settings: Res<crate::camera::DisplaySettings>,
+    settings: Res<crate::render::camera::DisplaySettings>,
     sun: Single<(Entity, &mut DirectionalLight), With<Sun>>,
     mut commands: Commands,
 ) {

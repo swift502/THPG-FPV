@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use bevy::{
     anti_alias::{fxaa::fxaa, smaa::smaa},
-    asset::embedded_asset,
     core_pipeline::{Core3d, Core3dSystems, FullscreenShader, tonemapping::tonemapping},
     platform::collections::HashMap,
     prelude::*,
@@ -41,20 +40,19 @@ use bevy::{
 };
 
 use crate::{
-    drone::{CamMode, Sim},
+    fpv::drone::{CamMode, Sim},
     fpv::{
         self, Api, DrawAssets, DrawLayer, Frame, OsdLayer, TEXTURE_OSD_FONT, VIDEO_DIGITAL,
         VIDEO_FEED_NOISE, VIDEO_FEED_OSD_IN_SIGNAL, VIDEO_FEED_RESOLUTION, VIDEO_PAL, VideoFeed,
     },
-    menu::MenuState,
+    shaders,
+    ui::menu::MenuState,
 };
 
-const SHADER: &str = "embedded://thpg_fpv/video.wesl";
 /// Analog with the resolution effect: the signal's pixels per sample and field line, each way.
 const UP: u32 = 2;
 
 pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "video.wesl");
     app.init_resource::<VideoInput>()
         .init_resource::<VideoEffect>()
         .add_systems(PostUpdate, update);
@@ -512,7 +510,7 @@ fn setup(
         min_filter: FilterMode::Linear,
         ..default()
     });
-    let shader: Handle<Shader> = asset_server.load(SHADER);
+    let shader: Handle<Shader> = asset_server.load(shaders::VIDEO);
     let signal_pipelines = SIGNAL_ENTRY_POINTS.map(|entry| {
         pipeline_cache.queue_render_pipeline(pipeline_descriptor(
             &layout,

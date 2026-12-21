@@ -9,9 +9,12 @@
 //! drawn the same way, under it (`video.rs`). The drone is in `drone.rs`, the sound in
 //! `audio.rs`, the video feed in `video.rs`.
 
+pub mod audio;
 mod draw;
+pub mod drone;
 mod ffi;
 mod input;
+pub mod video;
 
 use std::{
     ffi::{CStr, CString, c_char, c_void},

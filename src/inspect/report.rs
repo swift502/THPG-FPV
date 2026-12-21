@@ -1,7 +1,7 @@
 //! Report mode: bug reports about the targeted surface. 1 (texture / material) or 2 (object) asks for a typed
 //! description (Enter saves, Esc cancels) and logs that surface, appending a line to `reports/reports.jsonl` and
 //! saving `reports/<id>.png` (in `paths::reports`), taken with the UI and the outlines hidden. While typing, the other
-//! controls are paused (see [`crate::menu::Typing`]).
+//! controls are paused (see [`crate::ui::menu::Typing`]).
 //!
 //! Each line identifies the surface the way the converter does: zone, scene
 //! object (node checksum), material key, plus the hit point, its UV, the
@@ -21,12 +21,12 @@ use bevy::{
 };
 
 use super::{Inspect, InspectGizmos, Mode, Probe, Readout, Target, in_mode};
-use crate::{camera::ExposureCompensation, sky::SunAngles, world::Unlit};
+use crate::{render::camera::ExposureCompensation, render::sky::SunAngles, world::Unlit};
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Note>().add_systems(
         Update,
-        (text_entry, start.run_if(crate::menu::controls_active))
+        (text_entry, start.run_if(crate::ui::menu::controls_active))
             .chain()
             .after(Probe)
             .run_if(in_mode(Mode::Report)),
@@ -38,7 +38,7 @@ pub(super) fn plugin(app: &mut App) {
 pub struct Note(Option<(&'static str, String)>);
 
 impl Note {
-    /// A report note is being typed: the app's other key bindings are paused (see [`crate::menu::Typing`]).
+    /// A report note is being typed: the app's other key bindings are paused (see [`crate::ui::menu::Typing`]).
     pub fn typing(&self) -> bool {
         self.0.is_some()
     }

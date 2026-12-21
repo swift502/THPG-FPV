@@ -1,14 +1,14 @@
 //! Tagging mode: material tags, saved to `data/` (dev builds). 1 toggles whether the targeted material collides
-//! (`no_collision.json`, see [`crate::drone::NoCollision`]), 2 whether it is a wire (`wires.json`, see
-//! [`crate::drone::Wires`], which collide only with the menu's Wire collision on). No-collision materials are drawn
+//! (`no_collision.json`, see [`crate::fpv::drone::NoCollision`]), 2 whether it is a wire (`wires.json`, see
+//! [`crate::fpv::drone::Wires`], which collide only with the menu's Wire collision on). No-collision materials are drawn
 //! solid unlit red, wires green. Collision reloads on change.
 
 use bevy::{ecs::system::EntityCommands, gltf::GltfMaterialName, prelude::*};
 
 use super::{Inspect, Mode, Probe, in_mode};
 use crate::{
-    drone::{NoCollision, Wires},
-    layers::{BlendLayered, BlendStandard, LayeredMaterial},
+    fpv::drone::{NoCollision, Wires},
+    render::layers::{BlendLayered, BlendStandard, LayeredMaterial},
 };
 
 pub(super) fn plugin(app: &mut App) {
@@ -17,7 +17,7 @@ pub(super) fn plugin(app: &mut App) {
         (
             toggle
                 .after(Probe)
-                .run_if(crate::menu::controls_active)
+                .run_if(crate::ui::menu::controls_active)
                 .run_if(in_mode(Mode::Tagging)),
             tint,
         )

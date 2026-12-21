@@ -15,7 +15,7 @@ use bevy::{
 use KeyCode as K;
 
 use super::api;
-use crate::menu::{MenuState, Typing};
+use crate::ui::menu::{MenuState, Typing};
 
 /// The overlay's state at the start of the frame, before this frame's input reached it.
 #[derive(Resource, Default)]

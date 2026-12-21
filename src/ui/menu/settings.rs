@@ -7,15 +7,15 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    audio::AudioSettings,
-    camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
-    drone::DroneSettings,
-    gi::GiSettings,
-    hud::HudSettings,
+    fpv::audio::AudioSettings,
+    fpv::drone::DroneSettings,
+    fpv::video::VideoEffect,
+    render::camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
+    render::gi::GiSettings,
+    render::sky::SunAngles,
+    render::water::WaterQuality,
     screenshot::ScreenshotRequest,
-    sky::SunAngles,
-    video::VideoEffect,
-    water::WaterQuality,
+    ui::hud::HudSettings,
     world::Anisotropy,
 };
 

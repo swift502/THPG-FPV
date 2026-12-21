@@ -32,14 +32,14 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Panel>()
         .add_systems(Startup, spawn_panel)
         .add_systems(
-            OnEnter(crate::drone::CamMode::Drone),
+            OnEnter(crate::fpv::drone::CamMode::Drone),
             |mut p: ResMut<Panel>| p.open = false,
         )
         .add_systems(
             Update,
             (
-                edit.run_if(crate::menu::controls_active)
-                    .run_if(in_state(crate::drone::CamMode::Free)),
+                edit.run_if(crate::ui::menu::controls_active)
+                    .run_if(in_state(crate::fpv::drone::CamMode::Free)),
                 show_panel,
             )
                 .chain()
@@ -125,7 +125,7 @@ impl ZoneDisplay {
     fn load() -> Self {
         let text = crate::paths::read_data(
             "zone_display.json",
-            include_str!("../data/zone_display.json"),
+            include_str!("../../data/zone_display.json"),
         );
         match serde_json::from_str(&text) {
             Ok(table) => Self(table),
@@ -220,7 +220,7 @@ impl Grid {
     /// `zone_cells.bin`; its segments are matched to ours by name.
     fn load(segments: &Segments) -> Option<Grid> {
         let bytes =
-            crate::paths::read_data_bytes(GRID_FILE, include_bytes!("../data/zone_cells.bin"));
+            crate::paths::read_data_bytes(GRID_FILE, include_bytes!("../../data/zone_cells.bin"));
         let grid = Self::parse(&bytes, segments);
         if grid.is_none() {
             error!("{GRID_FILE}: not a zone cell grid for this cell size");

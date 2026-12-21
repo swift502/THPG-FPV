@@ -9,29 +9,18 @@
 
 #![windows_subsystem = "windows"]
 
-mod audio;
-mod camera;
 mod config;
 mod convert;
-mod drone;
 mod fpv;
-mod gi;
-mod hud;
-mod icon;
 #[cfg(feature = "dev")]
 mod inspect;
-mod launcher;
-mod layers;
-mod menu;
 mod paths;
+mod render;
 mod screenshot;
 mod setup;
-mod sky;
+mod shaders;
 mod ui;
-mod video;
-mod water;
 mod world;
-mod zones;
 
 use std::num::NonZero;
 
@@ -84,7 +73,7 @@ fn main() {
         );
         std::process::exit(1);
     } else {
-        launcher::run();
+        setup::launcher::run();
     }
 }
 
@@ -121,20 +110,21 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         AutoExposurePlugin,
     ));
     app.add_plugins((
-        layers::plugin,
-        water::plugin,
+        shaders::plugin,
+        render::layers::plugin,
+        render::water::plugin,
         world::plugin,
-        zones::plugin,
-        sky::plugin,
-        camera::plugin,
+        world::zones::plugin,
+        render::sky::plugin,
+        render::camera::plugin,
         fpv::plugin,
-        drone::plugin,
-        hud::plugin,
-        gi::plugin,
-        menu::plugin,
-        audio::plugin,
-        video::plugin,
-        icon::plugin,
+        fpv::drone::plugin,
+        ui::hud::plugin,
+        render::gi::plugin,
+        ui::menu::plugin,
+        fpv::audio::plugin,
+        fpv::video::plugin,
+        ui::window_icon::plugin,
     ));
     #[cfg(feature = "dev")]
     app.add_plugins(inspect::plugin);
@@ -149,5 +139,5 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         app.add_plugins(screenshot::plugin).insert_resource(request);
     }
     app.run();
-    camera::release_cursor();
+    render::camera::release_cursor();
 }
