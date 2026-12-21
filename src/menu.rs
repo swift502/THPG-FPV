@@ -246,7 +246,6 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     dropdown(p, f, Setting::VideoEffect, "Video effect");
     slider(p, f, Setting::Exposure, "Exposure");
     slider(p, f, Setting::MinExposure, "Darkness exposure");
-    toggle(p, f, Setting::Bloom, "Bloom");
     slider(p, f, Setting::MotionBlur, "Motion blur");
 }
 

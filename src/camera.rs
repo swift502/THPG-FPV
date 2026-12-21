@@ -1,5 +1,5 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
-//! settings (window mode, vsync, frame cap, anti-aliasing, bloom, motion blur; shadow cascades are applied by
+//! settings (window mode, vsync, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
 //! [`cursor_free`]); the free camera then looks around with the mouse.
 
@@ -101,8 +101,6 @@ pub struct DisplaySettings {
     pub anti_aliasing: AntiAliasing,
     /// Sun shadow cascades, 1 to 4, 0 for no shadows. Each draws the scene once more, the main CPU cost.
     pub shadow_cascades: u32,
-    /// Bloom on the brightest highlights only (the sun, its glints).
-    pub bloom: bool,
     /// Motion blur strength 0 to 1: the shutter angle, 0 off.
     pub motion_blur: f32,
     /// Auto exposure's metering floor in log2 luminance: how far dark scenes are brightened (lower: more).
@@ -124,7 +122,6 @@ impl Default for DisplaySettings {
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
-            bloom: true,
             motion_blur: 0.0,
             min_exposure: -3.5,
         }
@@ -183,11 +180,6 @@ fn apply_display(
                 preset: SmaaPreset::High,
             });
         }
-    }
-    if settings.bloom {
-        camera.insert(BLOOM);
-    } else {
-        camera.remove::<Bloom>();
     }
     if settings.motion_blur > 0.0 {
         camera.insert(MotionBlur {
@@ -257,6 +249,7 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
         },
         ColorGrading::default(),
         Tonemapping::AcesFitted,
+        BLOOM,
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
         // the bed's depth under water, and its screen-space reflections (water.rs)

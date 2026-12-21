@@ -31,7 +31,6 @@ pub(crate) enum Setting {
     Water,
     GiRays,
     Exposure,
-    Bloom,
     MinExposure,
     MotionBlur,
     SunAzimuth,
@@ -69,7 +68,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 19] = [
+    pub const ALL: [Setting; 18] = [
         Setting::WindowMode,
         Setting::Vsync,
         Setting::FpsCap,
@@ -79,7 +78,6 @@ impl Setting {
         Setting::Water,
         Setting::GiRays,
         Setting::Exposure,
-        Setting::Bloom,
         Setting::MinExposure,
         Setting::MotionBlur,
         Setting::SunAzimuth,
@@ -127,7 +125,6 @@ impl Setting {
                 Some("THPG_EV"),
                 slider(-8.0, 8.0, 0.5, |v| format!("{v:+.1} EV")),
             ),
-            Setting::Bloom => ("bloom", None, Toggle),
             Setting::MinExposure => (
                 "darkness_exposure",
                 None,
@@ -279,7 +276,6 @@ impl Settings<'_> {
                 _ => 0,
             }),
             Setting::Exposure => Number(self.ev.0),
-            Setting::Bloom => Bool(display.bloom),
             Setting::MinExposure => Number(display.min_exposure),
             Setting::MotionBlur => Number(display.motion_blur),
             Setting::SunAzimuth => {
@@ -327,7 +323,6 @@ impl Settings<'_> {
                 }
             }
             (Setting::Exposure, Number(v)) => put!(self.ev.0, v),
-            (Setting::Bloom, Bool(on)) => put!(display.bloom, on),
             (Setting::MinExposure, Number(v)) => put!(display.min_exposure, v),
             (Setting::MotionBlur, Number(v)) => put!(display.motion_blur, v),
             (Setting::SunAzimuth, Number(v)) => put!(self.sun.azimuth, v.to_radians()),
