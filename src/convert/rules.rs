@@ -344,7 +344,10 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
         "Z_MUSEUMS" => &[
             0x7A347625, 0x0D3346B3, 0xE33D279F, 0x943A1709, 0x7D59B23C, 0x0A5E82AA,
         ],
-        "Z_FDR" => &[0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949],
+        "Z_FDR" => &[
+            0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949, 0x0B719F8F,
+            0x9278CE35, // two gates
+        ],
         "Z_LANSDOWNE" => &[0xE63F3A87, 0x5A23E2EE, 0x6233F889],
         "Z_HARBOR" => &[0x70539BF7],
         _ => &[],
