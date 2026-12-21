@@ -60,7 +60,7 @@ impl ZoneObjects {
         removed.extend(chalk_objects(&scene::materials(scn)?, &scene::objects(scn)));
         removed.extend(trains());
         Ok(Self {
-            instances: node_instances(nodes, world, &removed),
+            instances: node_instances(nodes, world, &removed, opened_by_hand(zone)),
             gated: gated_objects(nodes, world),
             level_objects: level_objects(nodes),
             removed,
@@ -345,9 +345,7 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
             0x7A347625, 0x0D3346B3, 0xE33D279F, 0x943A1709, 0x7D59B23C, 0x0A5E82AA,
         ],
         "Z_FDR" => &[0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949],
-        "Z_LANSDOWNE" => &[
-            0xE63F3A87, 0x5A23E2EE, 0x6233F889, 0x6050FC2E, 0xF959AD94, // skatepark gate
-        ],
+        "Z_LANSDOWNE" => &[0xE63F3A87, 0x5A23E2EE, 0x6233F889],
         "Z_HARBOR" => &[0x70539BF7],
         _ => &[],
     }
@@ -357,6 +355,16 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
 /// names them (`object`, `material`, `triangle`). Indices count in the exported primitive (the object's mesh with
 /// that material), so they hold while the converter decodes that mesh the same way.
 pub type Faces = (u32, u32, &'static [usize]);
+
+/// Placed objects swung open by hand, so the drone can fly through: (placing node name, degrees added to its yaw,
+/// counter-clockwise seen from above). LevelObjects (gates) are modelled around their hinge.
+fn opened_by_hand(zone: &str) -> &'static [(u32, f64)] {
+    match zone {
+        // the skatepark gate's two halves, swung out of the park
+        "Z_LANSDOWNE" => &[(0x6050FC2E, -90.0), (0xF959AD94, 90.0)],
+        _ => &[],
+    }
+}
 
 /// Triangles removed by hand, see `Faces`.
 fn removed_faces(zone: &str) -> &'static [Faces] {
@@ -527,8 +535,13 @@ fn quaternion(angles: &[f64]) -> [f64; 4] {
 
 /// Placements of master objects: levelgeometry nodes with a `mastername`, and LevelObject nodes (their scene object,
 /// modelled around its own origin, is the master), created at level start or by a script variable that no mission
-/// sets, and not in `removed`.
-fn node_instances(nodes: &[Value], world: &WorldState, removed: &HashSet<u32>) -> Vec<Instance> {
+/// sets, and not in `removed`; `opened` turns some (see `opened_by_hand`).
+fn node_instances(
+    nodes: &[Value],
+    world: &WorldState,
+    removed: &HashSet<u32>,
+    opened: &[(u32, f64)],
+) -> Vec<Instance> {
     let (cfv, name, class, master) = (cfv(), qbkey("name"), qbkey("class"), qbkey("mastername"));
     let mut out = Vec::new();
     for n in nodes_iter(nodes) {
@@ -563,10 +576,13 @@ fn node_instances(nodes: &[Value], world: &WorldState, removed: &HashSet<u32>) -
             .get(qbkey("pos"))
             .and_then(Value::floats)
             .unwrap_or(vec![0.0; 3]);
-        let angles = n
+        let mut angles = n
             .get(qbkey("angles"))
             .and_then(Value::floats)
             .unwrap_or(vec![0.0; 3]);
+        if let Some((_, degrees)) = opened.iter().find(|(o, _)| n.key(name) == Some(*o)) {
+            angles[1] += degrees.to_radians();
+        }
         out.push(Instance {
             master: m,
             pos: [pos[0], pos[1], pos[2]],
