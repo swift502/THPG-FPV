@@ -49,7 +49,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 | Variable | Effect |
 | --- | --- |
 | `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target), in free camera |
-| `THPG_EV=1.5` | start exposure compensation (default -1.5) |
+| `THPG_EV=1.5` | absolute exposure compensation (default -1.7). The menu shows offsets from -1.7 for Exposure and from -3.5 for Darkness exposure, with positive offsets lowering the metering floor. |
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
 | `THPG_REPORT=1` | start in report mode (in free camera; dev builds) |

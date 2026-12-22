@@ -10,7 +10,10 @@ use crate::{
     fpv::audio::AudioSettings,
     fpv::drone::DroneSettings,
     fpv::video::VideoEffect,
-    render::camera::{AntiAliasing, DisplaySettings, ExposureCompensation, WindowChoice},
+    render::camera::{
+        AntiAliasing, DEFAULT_EV, DEFAULT_MIN_EXPOSURE, DisplaySettings, ExposureCompensation,
+        WindowChoice,
+    },
     render::gi::GiSettings,
     render::sky::SunAngles,
     render::water::WaterQuality,
@@ -117,16 +120,8 @@ impl Setting {
                 Some("THPG_NO_GI"),
                 Choice(&["Off", "Low", "Medium", "High", "Ultra"]),
             ),
-            Setting::Exposure => (
-                "exposure",
-                Some("THPG_EV"),
-                slider(-8.0, 8.0, 0.5, |v| format!("{v:+.1} EV")),
-            ),
-            Setting::MinExposure => (
-                "darkness_exposure",
-                None,
-                slider(-12.0, 4.0, 0.5, |v| format!("{v:+.1} EV")),
-            ),
+            Setting::Exposure => ("exposure_offset", Some("THPG_EV"), EV),
+            Setting::MinExposure => ("darkness_exposure_offset", None, EV),
             Setting::MotionBlur => ("motion_blur", None, PERCENT),
             Setting::SunAzimuth => (
                 "sun_azimuth",
@@ -175,6 +170,15 @@ const PERCENT: Kind = slider(0.0, 1.0, 0.01, |v| format!("{:.0} %", v * 100.0));
 fn degrees(v: f32) -> String {
     format!("{v:.0}°")
 }
+
+/// Both sliders show offsets from the camera defaults. Positive brightens.
+const EV: Kind = slider(-3.0, 3.0, 0.1, |v| {
+    if v == 0.0 {
+        "0 EV".into()
+    } else {
+        format!("{v:+.1} EV")
+    }
+});
 
 // The values behind the choices, in the order of their labels.
 const WINDOW_MODES: [WindowChoice; 3] = [
@@ -271,8 +275,8 @@ impl Settings<'_> {
                 Some(i) if self.gi.enabled => i + 1,
                 _ => 0,
             }),
-            Setting::Exposure => Number(self.ev.0),
-            Setting::MinExposure => Number(display.min_exposure),
+            Setting::Exposure => Number(self.ev.0 - DEFAULT_EV),
+            Setting::MinExposure => Number(DEFAULT_MIN_EXPOSURE - display.min_exposure),
             Setting::MotionBlur => Number(display.motion_blur),
             Setting::SunAzimuth => {
                 let d = self.sun.azimuth.to_degrees();
@@ -317,8 +321,10 @@ impl Settings<'_> {
                     put!(self.gi.rays, GI_RAYS[i - 1]);
                 }
             }
-            (Setting::Exposure, Number(v)) => put!(self.ev.0, v),
-            (Setting::MinExposure, Number(v)) => put!(display.min_exposure, v),
+            (Setting::Exposure, Number(v)) => put!(self.ev.0, DEFAULT_EV + v),
+            (Setting::MinExposure, Number(v)) => {
+                put!(display.min_exposure, DEFAULT_MIN_EXPOSURE - v)
+            }
             (Setting::MotionBlur, Number(v)) => put!(display.motion_blur, v),
             (Setting::SunAzimuth, Number(v)) => put!(self.sun.azimuth, v.to_radians()),
             (Setting::SunElevation, Number(v)) => put!(self.sun.elevation, v.to_radians()),
@@ -350,6 +356,9 @@ impl Settings<'_> {
     fn saved(&self, s: Setting) -> String {
         match self.get(s) {
             Value::Bool(on) => on.to_string(),
+            Value::Number(v) if matches!(s, Setting::Exposure | Setting::MinExposure) => {
+                format!("{v:.1}")
+            }
             Value::Number(v) => v.to_string(),
             Value::Choice(i) => s.options()[i].into(),
         }

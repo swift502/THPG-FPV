@@ -66,7 +66,7 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// Auto exposure compensation in EV; the pause menu edits it. Positive is brighter. `THPG_EV` sets the start value.
+/// Absolute compensation in EV for rendering, reports and `THPG_EV`. The menu edits an offset.
 #[derive(Resource)]
 pub struct ExposureCompensation(pub f32);
 
@@ -81,8 +81,9 @@ impl Default for ExposureCompensation {
     }
 }
 
-/// Start exposure compensation; the PBR lighting runs a little bright without GI.
-const DEFAULT_EV: f32 = -1.5;
+/// Camera compensation at zero on the exposure slider.
+pub const DEFAULT_EV: f32 = -1.7;
+pub const DEFAULT_MIN_EXPOSURE: f32 = -3.5;
 
 /// Applied as the camera's colour grading exposure, which the tonemapper adds
 /// to the auto exposure result.
@@ -137,7 +138,7 @@ impl Default for DisplaySettings {
             anti_aliasing: AntiAliasing::Smaa,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
             motion_blur: 0.0,
-            min_exposure: -3.5,
+            min_exposure: DEFAULT_MIN_EXPOSURE,
         }
     }
 }
@@ -250,7 +251,7 @@ fn setup(
         // sun patches don't hold dark scenes down.
         // Adaptation speed in stops per second; Bevy's defaults (3 up, 1 down) lag badly when flying in and out of shade.
         AutoExposure {
-            range: -3.5..=18.0,
+            range: DEFAULT_MIN_EXPOSURE..=18.0,
             filter: 0.05..=0.75,
             speed_brighten: 10.0,
             speed_darken: 8.0,
