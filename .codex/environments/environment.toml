@@ -1,0 +1,15 @@
+version = 1
+name = "THPG-FPV"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run.ps1"
+
+[[actions]]
+name = "Run launcher"
+icon = "run"
+command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-launcher.ps1"
