@@ -349,6 +349,13 @@ fn environment_map_light(
 
     var out: EnvironmentMapLight;
 
+    // THPG patch: when GI supplies the diffuse term and specular
+    // occlusion is zero (foliage), neither cubemap can contribute.
+    @if(!STANDARD_MATERIAL_CLEARCOAT)
+    if found_diffuse_indirect && all(mix(F0_dielectric, F0_metallic, metallic) == vec3(0.0)) {
+        return out;
+    }
+
     let radiances = compute_radiances(
         (*input).layers[LAYER_BASE],
         clusterable_object_index_ranges,

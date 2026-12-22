@@ -450,9 +450,11 @@ fn apply_pbr_lighting(
         view_bindings::view.view_from_world[2].z,
         view_bindings::view.view_from_world[3].z
     ), in.world_position);
-    let cluster_index = clustering::view_fragment_cluster_index(in.frag_coord.xy, view_z, in.is_orthographic);
-    var clusterable_object_index_ranges =
-        clustering::unpack_clusterable_object_index_ranges(cluster_index);
+    // THPG patch: a directional sun, the camera's environment map and
+    // one directly sampled irradiance volume. The map has no local lights
+    // or reflection probes. Keep all their ranges empty in the shader.
+    let cluster_index = 0u;
+    var clusterable_object_index_ranges: clustering::ClusterableObjectIndexRanges;
 
     @if(CONTACT_SHADOWS)
     let contact_shadow_steps = view_bindings::contact_shadows_settings.linear_steps;
@@ -708,7 +710,6 @@ fn apply_pbr_lighting(
         let irradiance_volume_light = irradiance_volume::irradiance_volume_light(
             in.world_position.xyz,
             in.N,
-            &clusterable_object_index_ranges,
         );
         indirect_light += irradiance_volume_light.rgb * diffuse_color * diffuse_occlusion;
         found_diffuse_indirect = true;
@@ -718,7 +719,6 @@ fn apply_pbr_lighting(
             let reflected = irradiance_volume::irradiance_volume_light(
                 in.world_position.xyz,
                 lighting_input.layers[LAYER_BASE].R,
-                &clusterable_object_index_ranges,
             );
             sky_visibility = saturate(reflected.a);
             reflected_bounce = reflected.rgb * F0 * (1.0 - sky_visibility);

@@ -95,7 +95,7 @@ fn ign(p: vec2<f32>) -> f32 {
 }
 
 // What Bevy's lighting added as the sky's reflection (water.wesl), so screen-space hits can stand in for it.
-fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness: f32, frag: vec4<f32>) -> vec3<f32> {
+fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness: f32) -> vec3<f32> {
     var out = vec3(0.0);
 @if(ENVIRONMENT_MAP) {
     let NdotV = max(dot(N, V), 0.0001);
@@ -113,15 +113,13 @@ fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness
     input.F0_dielectric = vec3(F0);
     input.F0_metallic = vec3(0.0);
     input.F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-    let view_z = dot(vec4(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z,
-        view.view_from_world[3].z), vec4(P, 1.0));
-    let cluster = clustered_forward::view_fragment_cluster_index(frag.xy, view_z, false);
-    var ranges = clustered_forward::unpack_clusterable_object_index_ranges(cluster);
+    // The camera's cubemap is the only reflection probe.
+    var ranges: clustered_forward::ClusterableObjectIndexRanges;
     let env = environment_map::environment_map_light(&input, &ranges, true);
     var sky = 1.0;
     var bounce = vec3(0.0);
 @if(IRRADIANCE_VOLUME) {
-    let r = irradiance_volume::irradiance_volume_light(P, R, &ranges);
+    let r = irradiance_volume::irradiance_volume_light(P, R);
     sky = saturate(r.a);
     bounce = r.rgb * F0 * (1.0 - sky);
 }
@@ -218,7 +216,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let fade = smoothstep(0.0, 0.08, edge.x) * smoothstep(0.0, 0.08, edge.y);
             let F_ab = lighting::F_AB(ROUGHNESS, NdotV);
             let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv, 0.0).rgb;
-            let sky = sky_reflection(P, N, V, ROUGHNESS, in.position);
+            let sky = sky_reflection(P, N, V, ROUGHNESS);
             lit = vec4(max(lit.rgb + fade * (scene * (F0 * F_ab.x + F_ab.y) - sky), vec3(0.0)), lit.a);
         }
     }

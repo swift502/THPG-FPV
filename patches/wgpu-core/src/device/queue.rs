@@ -2107,7 +2107,18 @@ fn validate_command_buffer(
         // TODO(<https://github.com/gfx-rs/wgpu/issues/8510>): Optimize this.
         {
             profiling::scope!("bind groups");
+            // THPG patch: the tracker includes every rebind. Under this
+            // snatch guard each distinct group needs one resource check.
+            // Avoid hashing small groups that are cheaper to check directly.
+            let mut checked = SmallVec::<[_; 8]>::new();
             for bind_group in &cmd_buf_data.trackers.bind_groups {
+                if bind_group.texture_init_actions.len() >= 32 {
+                    let ptr = Arc::as_ptr(bind_group);
+                    if checked.contains(&ptr) {
+                        continue;
+                    }
+                    checked.push(ptr);
+                }
                 // This checks the bind group and all resources it references.
                 bind_group.try_raw(snatch_guard)?;
             }
