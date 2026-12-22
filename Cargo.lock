@@ -5647,7 +5647,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spin_sleep",
  "ureq",
+ "windows-sys 0.52.0",
  "zip",
 ]
 

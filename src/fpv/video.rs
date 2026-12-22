@@ -4,7 +4,8 @@
 //!
 //! A render system after tonemapping draws the signal into a ping-pong texture only when a new
 //! field (analog) or frame (digital) arrives, so the feed runs at the link's rate, then scales it
-//! onto the screen (`video.wesl`). An analog OSD goes into the signal, built here on the CPU from
+//! onto the screen (`video.wesl`). Lens-only video bypasses the signal and draws straight to the view.
+//! An analog OSD goes into the signal, built here on the CPU from
 //! the OSD grid and libfpv's OSD font as the OSD chip would; otherwise libfpv's OSD draw data is
 //! drawn over the picture on the overlay camera, under the F8 overlay.
 //!
@@ -21,6 +22,7 @@ use bevy::{
     prelude::*,
     render::{
         Extract, ExtractSchedule, RenderApp, RenderStartup,
+        diagnostic::RecordDiagnostics,
         render_resource::{
             BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
             Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState,
@@ -55,7 +57,7 @@ const UP: u32 = 2;
 pub fn plugin(app: &mut App) {
     app.init_resource::<VideoInput>()
         .init_resource::<VideoEffect>()
-        .add_systems(PostUpdate, update);
+        .add_systems(PostUpdate, update.before(super::draw::overlay_camera));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -426,20 +428,13 @@ impl Target {
     }
 }
 
-/// The signal's pipelines ([`Video::signal_pipelines`]), by entry point: the lens only, an analog
+/// The signal's pipelines ([`Video::signal_pipelines`]), by entry point: an analog
 /// field, a digital frame, the camera's sensor, the link's noise.
-const SIGNAL_ENTRY_POINTS: [&str; 5] = [
-    "fs_lens",
-    "fs_analog",
-    "fs_digital",
-    "fs_sensor",
-    "fs_noise",
-];
-const LENS: usize = 0;
-const ANALOG: usize = 1;
-const DIGITAL: usize = 2;
-const SENSOR: usize = 3;
-const NOISE: usize = 4;
+const SIGNAL_ENTRY_POINTS: [&str; 4] = ["fs_analog", "fs_digital", "fs_sensor", "fs_noise"];
+const ANALOG: usize = 0;
+const DIGITAL: usize = 1;
+const SENSOR: usize = 2;
+const NOISE: usize = 3;
 
 /// Uniforms, one buffer a pass.
 struct ParamBuffers {
@@ -456,7 +451,7 @@ struct Video {
     sampler: Sampler,
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
-    signal_pipelines: [CachedRenderPipelineId; 5],
+    signal_pipelines: [CachedRenderPipelineId; 4],
     /// `fs_present` and `fs_tryp`, which draw onto the view, by its format.
     present_pipelines: HashMap<TextureFormat, CachedRenderPipelineId>,
     tryp_pipelines: HashMap<TextureFormat, CachedRenderPipelineId>,
@@ -746,10 +741,11 @@ fn render(
     let flags = vf.flags;
     let noise = flags & VIDEO_FEED_NOISE != 0;
     let res = flags & VIDEO_FEED_RESOLUTION != 0;
-    let mode = match (flags, vf.system == VIDEO_DIGITAL) {
-        (0, _) => LENS,
-        (_, false) => ANALOG,
-        (_, true) => DIGITAL,
+    let lens_only = flags == 0;
+    let mode = if vf.system == VIDEO_DIGITAL {
+        DIGITAL
+    } else {
+        ANALOG
     };
     let osd_in = mode == ANALOG && frame.chip.is_some();
     let active = active_lines(vf);
@@ -772,7 +768,9 @@ fn render(
     .max(UVec2::ONE);
 
     let usage = TextureUsages::RENDER_ATTACHMENT;
-    if video
+    if lens_only {
+        video.have = false;
+    } else if video
         .signal
         .iter()
         .any(|t| t.as_ref().is_none_or(|t| t.size != raster))
@@ -781,14 +779,17 @@ fn render(
         video.have = false;
     }
 
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "fpv_video");
     let post_process = view_target.post_process_write();
-    let fresh = !video.have || flags == 0 || vf.field != video.field || flags != video.flags;
+    let fresh = !video.have || vf.field != video.field || flags != video.flags;
     let hold = mode == DIGITAL && noise && vf.frozen != 0 && video.have;
     let zoom = if frame.zoom > 0.0 { frame.zoom } else { 1.0 };
     let scene_aspect = screen.x / screen.y;
     let luma_cycles = above(vf.luma_cycles, 1.0, 250.0);
 
-    if fresh && !hold {
+    if !lens_only && fresh && !hold {
         if osd_in {
             let chip = frame.chip.as_ref().expect("osd_in");
             if !video.chip.as_ref().is_some_and(|c| Arc::ptr_eq(c, chip)) {
@@ -942,8 +943,14 @@ fn render(
         video.flags = flags;
     }
 
-    // the goggles
+    // With no link effects the picture fills the view. Sample the lens here, avoiding
+    // an intermediate full-screen image and a round trip through 8-bit sRGB.
     let params = Params {
+        direct: lens_only as u32 as f32,
+        k: frame.k,
+        zoom,
+        pic_aspect,
+        scene_aspect,
         rect,
         rows: Vec2::new(
             if res && mode == ANALOG {
@@ -963,11 +970,17 @@ fn render(
         &video.buffers.present,
         &params,
         Inputs {
-            scene: video.signal[video.cur].as_ref().map(|t| &t.view),
+            scene: if lens_only {
+                Some(post_process.source)
+            } else {
+                video.signal[video.cur].as_ref().map(|t| &t.view)
+            },
             ..default()
         },
         post_process.destination,
     );
+
+    span.end(ctx.command_encoder());
 
     // TRYP Digital's goggles over the lens' picture, the OSD inside it
     let Some((image, time)) = &frame.tryp else {
@@ -988,6 +1001,7 @@ fn render(
         );
         video.tryp_image = Some(image.clone());
     }
+    let span = diagnostics.time_span(ctx.command_encoder(), "fpv_tryp");
     let post_process = view_target.post_process_write();
     let params = Params {
         seed: *time,
@@ -1005,4 +1019,5 @@ fn render(
         },
         post_process.destination,
     );
+    span.end(ctx.command_encoder());
 }

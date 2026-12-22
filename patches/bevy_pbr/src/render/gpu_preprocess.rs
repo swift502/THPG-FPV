@@ -572,6 +572,15 @@ impl Plugin for GpuMeshPreprocessPlugin {
                             Without<SkipGpuPreprocess>,
                             Without<NoIndirectDrawing>,
                         )>)
+                        // THPG patch: the early build emits commands for every
+                        // phase. Reuse them unless a late occlusion pass can
+                        // change the counts. Ignore unrelated overlay views.
+                        .run_if(
+                            |view: ViewQuery<Has<DepthPrepass>>,
+                             occluded: Query<(), With<OcclusionCulling>>| {
+                                !view.into_inner() || !occluded.is_empty()
+                            },
+                        )
                         .after(late_prepass_build_indirect_parameters)
                         .after(late_deferred_prepass)
                         .before(Core3dSystems::MainPass),
@@ -2187,7 +2196,8 @@ impl UniformAllocationPipelines {
 )]
 pub fn prepare_preprocess_bind_groups(
     mut commands: Commands,
-    views: Query<(Entity, &ExtractedView)>,
+    // THPG patch: cached shadow views won't dispatch any of these jobs.
+    views: Query<(Entity, &ExtractedView), Without<SkipGpuPreprocess>>,
     view_depth_pyramids: Query<(&ViewDepthPyramid, &PreviousViewUniformOffset)>,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,

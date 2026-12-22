@@ -57,22 +57,13 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
     pub(crate) dynamic_offset_count: usize,
 
     pub(crate) string_offset: usize,
+
+    // THPG patch: pipeline switches rebind large bindless groups. The command
+    // tracker keeps groups alive, so pointers identify them for this pass.
+    pub(crate) merged: crate::FastHashSet<usize>,
+    pub(crate) initialized: crate::FastHashSet<usize>,
 }
 
-// THPG patch: a pass that switches pipelines keeps rebinding the same huge bindless material groups, and wgpu
-// re-merges their usage and re-checks every texture's init state each time (tens of thousands of checks a frame).
-// Both are idempotent within a pass, so each bind group is only processed the first time it's seen in a pass.
-std::thread_local! {
-    static SEEN_MERGE: core::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
-    static SEEN_INIT: core::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
-}
-
-/// Called at the start of each pass. Bind groups are kept alive by the command buffer's tracker, so their
-/// addresses can't be reused within a pass.
-pub(crate) fn dedupe_reset() {
-    SEEN_MERGE.with_borrow_mut(|s| s.clear());
-    SEEN_INIT.with_borrow_mut(|s| s.clear());
-}
 pub(crate) fn set_bind_group<E>(
     state: &mut PassState,
     device: &Arc<Device>,
@@ -127,7 +118,7 @@ where
             // for render passes. For compute passes it is done per dispatch in
             // [`flush_bindings`].
             let key = Arc::as_ptr(bind_group) as usize;
-            if SEEN_MERGE.with_borrow_mut(|s| s.insert(key)) {
+            if state.merged.insert(key) {
                 unsafe {
                     state.scope.merge_bind_group(&bind_group.used)?;
                 }
@@ -174,7 +165,7 @@ pub(super) fn flush_bindings_helper(state: &mut PassState) -> Result<(), Destroy
             }),
         );
         let key = Arc::as_ptr(bind_group) as usize;
-        let fresh = SEEN_INIT.with_borrow_mut(|s| s.insert(key));
+        let fresh = state.initialized.insert(key);
         for action in bind_group.texture_init_actions.iter().filter(|_| fresh) {
             state.pending_discard_init_fixups.extend(
                 state
@@ -192,7 +183,18 @@ pub(super) fn flush_bindings_helper(state: &mut PassState) -> Result<(), Destroy
 
         state.base.as_actions.extend(used_resource);
 
-        let raw_bg = bind_group.try_raw(state.base.snatch_guard)?;
+        // THPG patch: the same read guard covers the whole pass. Destruction
+        // requires its write lock, so the first successful resource check holds
+        // until the pass ends. Submission checks again under its own guard.
+        let raw_bg = if fresh {
+            bind_group.try_raw(state.base.snatch_guard)?
+        } else {
+            bind_group
+                .raw
+                .get(state.base.snatch_guard)
+                .map(|raw| raw.as_ref())
+                .ok_or_else(|| DestroyedResourceError(bind_group.error_ident()))?
+        };
         unsafe {
             state.base.raw_encoder.set_bind_group(
                 pipeline_layout

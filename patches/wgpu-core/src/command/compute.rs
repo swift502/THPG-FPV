@@ -659,7 +659,6 @@ pub(super) fn encode_compute_pass(
     mut base: BasePass<ArcComputeCommand, Infallible>,
     mut timestamp_writes: Option<ArcPassTimestampWrites>,
 ) -> Result<(), ComputePassError> {
-    pass::dedupe_reset();
     let pass_scope = PassErrorScope::Pass;
 
     let device = parent_state.device;
@@ -697,6 +696,8 @@ pub(super) fn encode_compute_pass(
                 deferred_query_set_resolves: parent_state.deferred_query_set_resolves,
             },
             binder: Binder::new(),
+            merged: Default::default(),
+            initialized: Default::default(),
             temp_offsets: Vec::new(),
             dynamic_offset_count: 0,
             pending_discard_init_fixups: SurfacesInDiscardState::new(),

@@ -2,7 +2,7 @@
 //! control); [`Settings`] reads and writes the resources behind them.
 //!
 //! They are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose `THPG_*`
-//! override is set keeps the override. Screenshot runs neither load nor save them.
+//! override is set keeps the override. Screenshot runs neither load nor save them. Timed benchmarks load but never save.
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
@@ -409,11 +409,12 @@ pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<Scree
 pub(super) fn save_settings(
     settings: Settings,
     screenshot: Option<Res<ScreenshotRequest>>,
+    benchmark: Option<Res<crate::ui::hud::Benchmark>>,
     time: Res<Time<Real>>,
     mut exit: MessageReader<AppExit>,
     mut dirty_since: Local<Option<f32>>,
 ) {
-    if screenshot.is_some() {
+    if screenshot.is_some() || benchmark.is_some() {
         return;
     }
     let now = time.elapsed_secs();

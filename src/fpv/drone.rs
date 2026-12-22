@@ -611,6 +611,8 @@ fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
 
 /// Advances the drone and puts the camera on it.
 fn tick(
+    pacer: Res<crate::render::latency::Clock>,
+    #[cfg(feature = "dev")] timing: Option<ResMut<crate::render::latency::Sample>>,
     time: Res<Time<Real>>,
     mut sim: ResMut<Sim>,
     camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
@@ -619,11 +621,14 @@ fn tick(
     let Some(drone) = sim.drone.as_ref().map(|d| d.0) else {
         return;
     };
+    pacer.wait_for_pose();
     let Ok(_lock) = SIM.try_lock() else {
         return;
     };
     let sim = &mut *sim;
     let frame = &mut *sim.frame;
+    #[cfg(feature = "dev")]
+    let sampled = timing.as_ref().map(|_| std::time::Instant::now());
     if !fpv::check("tick", unsafe {
         (api.drone_tick)(drone, time.delta_secs(), frame)
     }) {
@@ -634,6 +639,10 @@ fn tick(
         return;
     }
     sim.shown = true;
+    #[cfg(feature = "dev")]
+    if let Some(mut timing) = timing {
+        timing.pose = sampled;
+    }
     let (mut transform, mut projection) = camera.into_inner();
     let cam = &frame.camera;
     transform.translation = Vec3::from_array(cam.position);

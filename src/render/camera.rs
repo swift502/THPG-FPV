@@ -14,7 +14,10 @@ use bevy::{
         tonemapping::Tonemapping,
     },
     input::{keyboard::NativeKeyCode, mouse::AccumulatedMouseMotion},
-    light::AtmosphereEnvironmentMapLight,
+    light::{
+        AtmosphereEnvironmentMapLight,
+        cluster::{ClusterConfig, GlobalClusterSettings},
+    },
     pbr::{AtmosphereSettings, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
     post_process::{
         auto_exposure::AutoExposure,
@@ -28,11 +31,25 @@ use bevy::{
         VideoModeSelection, WindowMode,
     },
 };
-use bevy_framepace::{FramepaceSettings, Limiter};
 
 use crate::world::{WorldManifest, spawn_point};
 
 pub fn plugin(app: &mut App) {
+    #[cfg(feature = "dev")]
+    if std::env::var_os("THPG_BENCH_MOVE").is_some()
+        && let Some(start) = start_view()
+    {
+        app.add_systems(
+            Update,
+            (move |time: Res<Time<Real>>, mut camera: Single<&mut Transform, With<Camera3d>>| {
+                // THPG_FPS_LOG=24 gives 12 seconds to settle, then 12 in motion.
+                let t = (time.elapsed_secs() - 12.0).clamp(0.0, 12.0);
+                camera.translation = start.translation + Vec3::X * (10.0 * t);
+                camera.rotation = Quat::from_rotation_y(t * 0.25) * start.rotation;
+            })
+            .after(free_look),
+        );
+    }
     app.add_plugins(FreeCameraPlugin)
         .init_resource::<ExposureCompensation>()
         .init_resource::<DisplaySettings>()
@@ -109,7 +126,7 @@ pub struct DisplaySettings {
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read.
+        // FPV wants low input lag: no vsync and a paced main thread (see `latency`).
         // `THPG_FPS_CAP` (0 for none) and `THPG_CASCADES` override, for benchmarking.
         let env = |name| {
             std::env::var(name)
@@ -131,7 +148,6 @@ impl Default for DisplaySettings {
 fn apply_display(
     settings: Res<DisplaySettings>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
-    mut framepace: ResMut<FramepaceSettings>,
     camera: Single<Entity, With<Camera3d>>,
     mut exposures: Query<&mut AutoExposure>,
     mut commands: Commands,
@@ -159,10 +175,6 @@ fn apply_display(
             exposure.range = settings.min_exposure..=*exposure.range.end();
         }
     }
-    framepace.limiter = match settings.fps_cap {
-        0 => Limiter::Off,
-        fps => Limiter::from_framerate(fps as f64),
-    };
     let mut camera = commands.entity(*camera);
     match settings.anti_aliasing {
         AntiAliasing::Off => {
@@ -205,7 +217,14 @@ const BLOOM: Bloom = Bloom {
     ..Bloom::NATURAL
 };
 
-fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
+fn setup(
+    mut commands: Commands,
+    manifest: Res<WorldManifest>,
+    mut lighting: ResMut<GlobalClusterSettings>,
+) {
+    // The sun is directional and a single irradiance volume covers the map.
+    // One CPU cluster avoids rebuilding GPU light lists for thousands of tiles.
+    lighting.gpu_clustering = None;
     let spawn = spawn_point(&manifest);
     let transform = start_view().unwrap_or_else(|| {
         Transform::from_translation(spawn + Vec3::new(0.0, 6.0, 0.0))
@@ -213,6 +232,7 @@ fn setup(mut commands: Commands, manifest: Res<WorldManifest>) {
     });
     commands.spawn((
         Camera3d::default(),
+        ClusterConfig::Single,
         // no MSAA (Bevy's default is 4x): anti-aliasing is post-process only
         Msaa::Off,
         // the libfpv overlay's 2D camera draws later

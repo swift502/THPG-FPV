@@ -1,71 +1,106 @@
 diff --git a/src/command/compute.rs b/src/command/compute.rs
 --- a/src/command/compute.rs
 +++ b/src/command/compute.rs
-@@ -659,6 +659,7 @@
-     mut base: BasePass<ArcComputeCommand, Infallible>,
-     mut timestamp_writes: Option<ArcPassTimestampWrites>,
- ) -> Result<(), ComputePassError> {
-+    pass::dedupe_reset();
-     let pass_scope = PassErrorScope::Pass;
- 
-     let device = parent_state.device;
+@@ -696,6 +696,8 @@
+                 deferred_query_set_resolves: parent_state.deferred_query_set_resolves,
+             },
+             binder: Binder::new(),
++            merged: Default::default(),
++            initialized: Default::default(),
+             temp_offsets: Vec::new(),
+             dynamic_offset_count: 0,
+             pending_discard_init_fixups: SurfacesInDiscardState::new(),
 diff --git a/src/command/pass.rs b/src/command/pass.rs
 --- a/src/command/pass.rs
 +++ b/src/command/pass.rs
-@@ -59,6 +59,20 @@
+@@ -57,6 +57,11 @@
+     pub(crate) dynamic_offset_count: usize,
+
      pub(crate) string_offset: usize,
++
++    // THPG patch: pipeline switches rebind large bindless groups. The command
++    // tracker keeps groups alive, so pointers identify them for this pass.
++    pub(crate) merged: crate::FastHashSet<usize>,
++    pub(crate) initialized: crate::FastHashSet<usize>,
  }
  
-+// THPG patch: a pass that switches pipelines keeps rebinding the same huge bindless material groups, and wgpu
-+// re-merges their usage and re-checks every texture's init state each time (tens of thousands of checks a frame).
-+// Both are idempotent within a pass, so each bind group is only processed the first time it's seen in a pass.
-+std::thread_local! {
-+    static SEEN_MERGE: core::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
-+    static SEEN_INIT: core::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
-+}
-+
-+/// Called at the start of each pass. Bind groups are kept alive by the command buffer's tracker, so their
-+/// addresses can't be reused within a pass.
-+pub(crate) fn dedupe_reset() {
-+    SEEN_MERGE.with_borrow_mut(|s| s.clear());
-+    SEEN_INIT.with_borrow_mut(|s| s.clear());
-+}
  pub(crate) fn set_bind_group<E>(
-     state: &mut PassState,
-     device: &Arc<Device>,
-@@ -112,8 +126,11 @@
+@@ -112,8 +117,11 @@
              // Merge the bind group's resources into the tracker. We only do this
              // for render passes. For compute passes it is done per dispatch in
              // [`flush_bindings`].
 -            unsafe {
 -                state.scope.merge_bind_group(&bind_group.used)?;
 +            let key = Arc::as_ptr(bind_group) as usize;
-+            if SEEN_MERGE.with_borrow_mut(|s| s.insert(key)) {
++            if state.merged.insert(key) {
 +                unsafe {
 +                    state.scope.merge_bind_group(&bind_group.used)?;
 +                }
              }
          }
          //Note: stateless trackers are not merged: the lifetime reference
-@@ -156,7 +173,9 @@
+@@ -156,7 +164,9 @@
                      .check_action(action)
              }),
          );
 -        for action in bind_group.texture_init_actions.iter() {
 +        let key = Arc::as_ptr(bind_group) as usize;
-+        let fresh = SEEN_INIT.with_borrow_mut(|s| s.insert(key));
++        let fresh = state.initialized.insert(key);
 +        for action in bind_group.texture_init_actions.iter().filter(|_| fresh) {
              state.pending_discard_init_fixups.extend(
                  state
                      .base
+@@ -173,7 +183,18 @@
+
+         state.base.as_actions.extend(used_resource);
+
+-        let raw_bg = bind_group.try_raw(state.base.snatch_guard)?;
++        // THPG patch: the same read guard covers the whole pass. Destruction
++        // requires its write lock, so the first successful resource check holds
++        // until the pass ends. Submission checks again under its own guard.
++        let raw_bg = if fresh {
++            bind_group.try_raw(state.base.snatch_guard)?
++        } else {
++            bind_group
++                .raw
++                .get(state.base.snatch_guard)
++                .map(|raw| raw.as_ref())
++                .ok_or_else(|| DestroyedResourceError(bind_group.error_ident()))?
++        };
+         unsafe {
+             state.base.raw_encoder.set_bind_group(
+                 pipeline_layout
 diff --git a/src/command/render.rs b/src/command/render.rs
 --- a/src/command/render.rs
 +++ b/src/command/render.rs
-@@ -2298,6 +2298,7 @@
- ) -> Result<(), RenderPassError> {
-     let pass_scope = PassErrorScope::Pass;
+@@ -2379,6 +2379,8 @@
+                 pending_discard_init_fixups,
+                 scope: device.new_usage_scope(),
+                 binder: Binder::new(),
++                merged: Default::default(),
++                initialized: Default::default(),
  
-+    pass::dedupe_reset();
-     let device = parent_state.device;
- 
-     let mut indirect_draw_validation_batcher = crate::indirect_validation::DrawBatcher::new();
+                 temp_offsets: Vec::new(),
+                 dynamic_offset_count: 0,
+diff --git a/src/device/queue.rs b/src/device/queue.rs
+--- a/src/device/queue.rs
++++ b/src/device/queue.rs
+@@ -2107,7 +2107,18 @@
+         // TODO(<https://github.com/gfx-rs/wgpu/issues/8510>): Optimize this.
+         {
+             profiling::scope!("bind groups");
++            // THPG patch: the tracker includes every rebind. Under this
++            // snatch guard each distinct group needs one resource check.
++            // Avoid hashing small groups that are cheaper to check directly.
++            let mut checked = SmallVec::<[_; 8]>::new();
+             for bind_group in &cmd_buf_data.trackers.bind_groups {
++                if bind_group.texture_init_actions.len() >= 32 {
++                    let ptr = Arc::as_ptr(bind_group);
++                    if checked.contains(&ptr) {
++                        continue;
++                    }
++                    checked.push(ptr);
++                }
+                 // This checks the bind group and all resources it references.
+                 bind_group.try_raw(snatch_guard)?;
+             }

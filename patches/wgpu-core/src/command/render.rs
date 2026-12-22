@@ -2298,7 +2298,6 @@ pub(super) fn encode_render_pass(
 ) -> Result<(), RenderPassError> {
     let pass_scope = PassErrorScope::Pass;
 
-    pass::dedupe_reset();
     let device = parent_state.device;
 
     let mut indirect_draw_validation_batcher = crate::indirect_validation::DrawBatcher::new();
@@ -2380,6 +2379,8 @@ pub(super) fn encode_render_pass(
                 pending_discard_init_fixups,
                 scope: device.new_usage_scope(),
                 binder: Binder::new(),
+                merged: Default::default(),
+                initialized: Default::default(),
 
                 temp_offsets: Vec::new(),
                 dynamic_offset_count: 0,

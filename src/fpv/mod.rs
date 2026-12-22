@@ -36,6 +36,12 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, draw::setup)
         .add_systems(PreUpdate, forward_input.after(InputSystems))
         .add_systems(PostUpdate, draw::draw_overlay)
+        .add_systems(
+            PostUpdate,
+            draw::overlay_camera
+                .after(draw::draw_overlay)
+                .before(bevy::camera::CameraUpdateSystems),
+        )
         .add_systems(Last, terminate.run_if(on_message::<AppExit>));
 }
 
