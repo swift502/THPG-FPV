@@ -3,11 +3,12 @@
 
 use bevy::{
     light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
-    pbr::{SkipGpuPreprocess, ViewLightEntities, ViewShadowBindings},
+    pbr::{Shadow, SkipGpuPreprocess, ViewLightEntities, ViewShadowBindings},
     prelude::*,
     render::{
         Render, RenderApp, RenderSystems,
         extract_resource::{ExtractResource, ExtractResourcePlugin},
+        render_phase::ViewBinnedRenderPhases,
         render_resource::{PipelineCache, TextureId},
         view::ExtractedView,
     },
@@ -24,12 +25,17 @@ pub fn plugin(app: &mut App) {
                 .after(SimulationLightSystems::UpdateDirectionalLightCascades)
                 .before(SimulationLightSystems::UpdateLightFrusta),
         );
-    app.sub_app_mut(RenderApp).add_systems(
-        Render,
-        reuse
-            .after(RenderSystems::PrepareResources)
-            .before(RenderSystems::PrepareBindGroups),
-    );
+    app.sub_app_mut(RenderApp)
+        .init_resource::<CachedPhases>()
+        .add_systems(
+            Render,
+            (
+                reuse
+                    .after(RenderSystems::Queue)
+                    .before(RenderSystems::PhaseSort),
+                restore.in_set(RenderSystems::Cleanup),
+            ),
+        );
 }
 
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -102,13 +108,22 @@ fn stabilize(
     previous.clone_from(slices);
 }
 
-/// Bevy prepares and queues the shadow views as usual. Omit clean layers from the
-/// render graph's GPU preprocessing and shadow passes, leaving their depth intact.
+/// Keep Bevy's persistent mesh bins up to date through queue and sweep. Set clean
+/// views aside before sorting, batching and uploading their indirect draw data.
+#[derive(Resource, Default)]
+struct CachedPhases(ViewBinnedRenderPhases<Shadow>);
+
+fn restore(mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>, mut cached: ResMut<CachedPhases>) {
+    phases.extend(cached.0.drain());
+}
+
 fn reuse(
     mut commands: Commands,
     camera: Single<(&ViewShadowBindings, &mut ViewLightEntities), With<Camera3d>>,
     views: Query<(&ExtractedView, Has<SkipGpuPreprocess>)>,
     pipelines: Res<PipelineCache>,
+    mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
+    mut cached: ResMut<CachedPhases>,
     state: Res<ShadowState>,
     mut cache: Local<Vec<Option<(TextureId, Mat4, f32)>>>,
 ) {
@@ -148,6 +163,9 @@ fn reuse(
             }
         } else {
             cache[i] = None;
+        }
+        if reuse && let Some(phase) = phases.remove(&view.retained_view_entity) {
+            cached.0.insert(view.retained_view_entity, phase);
         }
         if reuse && !skipped {
             commands.entity(entity).insert(SkipGpuPreprocess);

@@ -33,6 +33,7 @@ pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
 pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
 
 pub fn plugin(app: &mut App) {
+    app.add_plugins(super::samplers::plugin);
     app.add_plugins((
         MaterialPlugin::<LayeredMaterial>::default(),
         MaterialPlugin::<BlendLayered>::default(),

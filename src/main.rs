@@ -129,6 +129,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
     #[cfg(feature = "dev")]
     app.add_plugins(inspect::plugin);
     if std::env::var("THPG_PROFILE").is_ok() {
+        app.add_plugins(render::batches::plugin);
         app.add_plugins((
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
             bevy::diagnostic::EntityCountDiagnosticsPlugin::default(),
