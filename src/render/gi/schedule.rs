@@ -134,9 +134,6 @@ pub(super) struct Baker {
     job: Option<Job>,
     pool: Option<Arc<rayon::ThreadPool>>,
     entity: Option<Entity>,
-    /// The volume's texture, kept while hidden so the bake survives GI off and report mode.
-    image: Option<Handle<Image>>,
-    hidden: bool,
     layout: Option<Layout>,
     /// The last fitted layout, for the geometry version and spacing it was fitted to.
     fitted: Option<(u32, f32, Layout)>,
@@ -174,22 +171,27 @@ pub(super) fn schedule(
     materials: Materials,
     shared: Res<Shared>,
     mut images: ResMut<Assets<Image>>,
-    mut volumes: Query<&mut IrradianceVolume>,
+    mut volumes: Query<(&mut IrradianceVolume, &mut Visibility)>,
     mut baker: ResMut<Baker>,
 ) {
     let baker = &mut *baker;
     let intensity = SCALE * settings.strength;
-    // off, or suppressed (report mode): hide the volume and pause, keeping the bake; a lighting change meanwhile
-    // is caught on return
     let active = settings.enabled && !suppressed.0;
-    baker.show(&mut commands, active, intensity);
-    if !active {
-        return;
+    // Hide the whole probe. Removing only IrradianceVolume leaves a LightProbe
+    // that Bevy still assigns to clusters but can't extract.
+    if let Some((mut volume, mut visibility)) = baker.entity.and_then(|e| volumes.get_mut(e).ok()) {
+        visibility.set_if_neq(if active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if volume.intensity != intensity {
+            volume.intensity = intensity;
+        }
     }
-    if let Some(mut volume) = baker.entity.and_then(|e| volumes.get_mut(e).ok())
-        && volume.intensity != intensity
-    {
-        volume.intensity = intensity;
+    if !active {
+        baker.cancel();
+        return;
     }
 
     let now = time.elapsed_secs_f64();
@@ -250,28 +252,6 @@ impl Baker {
     fn cancel(&self) {
         if let Some(job) = &self.job {
             job.cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Shows or hides the volume; hiding also cancels the running job.
-    fn show(&mut self, commands: &mut Commands, show: bool, intensity: f32) {
-        if !show {
-            self.cancel();
-            if let Some(entity) = self.entity
-                && !self.hidden
-            {
-                commands.entity(entity).remove::<IrradianceVolume>();
-                self.hidden = true;
-            }
-        } else if self.hidden {
-            self.hidden = false;
-            if let (Some(entity), Some(image)) = (self.entity, &self.image) {
-                commands.entity(entity).insert(IrradianceVolume {
-                    voxels: image.clone(),
-                    intensity,
-                    affects_lightmapped_meshes: true,
-                });
-            }
         }
     }
 
@@ -448,7 +428,6 @@ impl Baker {
         );
         image.sampler = ImageSampler::linear();
         let image = images.add(image);
-        self.image = Some(image.clone());
         let bundle = (
             LightProbe {
                 falloff: Vec3::splat(0.01),
