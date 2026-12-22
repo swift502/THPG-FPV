@@ -97,15 +97,15 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "THPG FPV".into(),
-                    // FPV wants low input lag: no vsync. Two frames in flight let the CPU record the next frame
-                    // while the GPU draws this one; with one, they take turns (58 vs 74 FPS here)
+                    // With a single frame in flight the CPU and GPU take turns,
+                    // increasing pose-to-completion latency on the RTX 3070.
                     present_mode: PresentMode::AutoNoVsync,
                     desired_maximum_frame_latency: NonZero::new(2),
                     ..default()
                 }),
                 ..default()
             }),
-        // caps the framerate by sleeping before input is read, not after (see camera::DisplaySettings)
+        // Limits the render thread. The main thread is paced in render::latency.
         bevy_framepace::FramepacePlugin,
         AutoExposurePlugin,
     ));
@@ -126,6 +126,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         fpv::video::plugin,
         ui::window_icon::plugin,
     ));
+    app.add_plugins(render::latency::plugin);
     #[cfg(feature = "dev")]
     app.add_plugins(inspect::plugin);
     if std::env::var("THPG_PROFILE").is_ok() {

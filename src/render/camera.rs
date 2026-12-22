@@ -127,7 +127,7 @@ pub struct DisplaySettings {
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        // FPV wants low input lag: no vsync, and a frame cap that sleeps before input is read.
+        // FPV wants low input lag: no vsync and a paced main thread (see `latency`).
         // `THPG_FPS_CAP` (0 for none) and `THPG_CASCADES` override, for benchmarking.
         let env = |name| {
             std::env::var(name)
