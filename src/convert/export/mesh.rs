@@ -119,6 +119,7 @@ impl SceneExport<'_> {
         let mut repair: Vec<normals::Mesh> = meshes
             .iter_mut()
             .map(|m| normals::Mesh {
+                material: m.key,
                 pos: &m.p,
                 tris: &m.idx,
                 nrm: &mut m.nrm,

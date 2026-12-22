@@ -1,6 +1,7 @@
-//! Repairs stored vertex normals that don't match their faces. Both faults light a surface as if it faced sideways:
-//! a billboard goes dark in full sun while the wall around it is lit.
+//! Repairs stored vertex normals that don't match their faces.
 //!
+//! - **FDR billboards** have world-space normals on local panels and scrambled frame normals. Each flat face
+//!   has its own vertices, so both can use face normals.
 //! - **Turned objects** (billboards, ad panels, posters, lamp posts, news boxes, a few trees; ~80 map-wide) store
 //!   every normal turned a quarter about the vertical. They're turned back, which keeps their smoothing.
 //! - **Sideways meshes** (~30 map-wide after the turn: ad panels, gates, signs) store normals lying in their faces'
@@ -11,10 +12,14 @@ use super::cross;
 
 /// A decoded mesh's positions and triangles, and its normals to repair.
 pub struct Mesh<'a> {
+    pub material: u32,
     pub pos: &'a [f64],
     pub tris: &'a [u32],
     pub nrm: &'a mut [f32],
 }
+
+/// Shared by the FDR billboard frames. Their panels use different ad materials.
+const FDR_BILLBOARD_FRAME: u32 = 0x331ACE99;
 
 /// An object's turn is taken when its stored normals barely agree with the faces (area-weighted alignment below
 /// this) ...
@@ -24,9 +29,15 @@ const TURN_MIN: f64 = 0.8;
 /// A vertex normal this far from its face (|cos| below) lies nearly in the face's plane.
 const SIDEWAYS_COS: f64 = 0.3;
 
-/// Repairs an object's meshes: first the quarter turn, scored over the whole object, then each mesh that is still
-/// mostly sideways.
+/// Rebuilds FDR billboards directly. Otherwise try a quarter turn over the whole object, then rebuild each
+/// mesh that is still mostly sideways.
 pub fn repair(meshes: &mut [Mesh]) {
+    if meshes.iter().any(|m| m.material == FDR_BILLBOARD_FRAME) {
+        for mesh in meshes {
+            face_normals(mesh);
+        }
+        return;
+    }
     let quarter = object_turn(meshes);
     for mesh in meshes {
         if quarter != 0 {
