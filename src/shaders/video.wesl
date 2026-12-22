@@ -153,12 +153,6 @@ fn osd_chip(x_in: f32, line: f32) -> vec4<f32> {
     );
 }
 
-// Mode 0: the lens only.
-@fragment
-fn fs_lens(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    return vec4(tap(gl_uv(in)), 1.0);
-}
-
 // Mode 1: an analog field.
 @fragment
 fn fs_analog(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
@@ -435,6 +429,13 @@ fn fs_noise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 // lines and parity (0 lines: progressive).
 @fragment
 fn fs_present(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    if u.direct > 0.5 {
+        let uv = scene_uv(gl_uv(in));
+        if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
+            return vec4(0.0, 0.0, 0.0, 1.0);
+        }
+        return vec4(samp(scene, uv).rgb, 1.0);
+    }
     let frag = vec2(in.position.x, u.target_size.y - in.position.y);
     var p = (frag - u.rect.xy) / u.rect.zw;
     if p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 {

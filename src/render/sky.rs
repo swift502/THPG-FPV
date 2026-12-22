@@ -11,7 +11,8 @@ use bevy::{
 };
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(GlobalAmbientLight::NONE)
+    app.add_plugins(super::shadows::plugin)
+        .insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(SunAngles::from_env())
         .add_systems(Startup, setup)
         .add_systems(

@@ -363,8 +363,14 @@ fn shape(bricks: UVec3, n: usize) -> Option<(UVec3, u32)> {
     // roughly a cube of texels
     let side = ((n as usize * BLOCK_BYTES / TEXEL) as f32).cbrt();
     let max = UVec3::splat(MAX_TEXELS) / BLOCK;
-    let x = ((side / BLOCK.x as f32).ceil() as u32).clamp(1, max.x);
-    let y = ((side / BLOCK.y as f32).ceil() as u32).clamp(1, max.y);
+    // Power-of-two rows and planes let the shader address the brick index with shifts.
+    let axis = |block, limit| {
+        ((side / block as f32).ceil() as u32)
+            .next_power_of_two()
+            .min(limit)
+    };
+    let x = axis(BLOCK.x, max.x);
+    let y = axis(BLOCK.y, max.y);
     let atlas = UVec3::new(x, y, n.div_ceil(x * y));
     // the header takes the last texel
     let cells = bricks.x * bricks.y * bricks.z + 1;

@@ -79,6 +79,18 @@ fn get_params(slot: u32) -> LayerParams {
     return layer_params;
 }
 
+// Match the base colour sample in layers.wesl, including its half-texel inset.
+fn base_address(slot: u32, uv: vec2<f32>, bits: f32) -> vec2<f32> {
+    let b = u32(bits);
+    if b == 0u { return uv; }
+@if(BINDLESS)
+    let size = textureDimensions(bindless_textures_2d[layer_indices[slot].base]);
+@else
+    let size = textureDimensions(base_texture);
+    let h = 0.5 / vec2<f32>(size);
+    return select(uv, clamp(uv, h, 1.0 - h), (vec2(b) & vec2(1u, 2u)) != vec2(0u));
+}
+
 fn channel(v: vec4<f32>, c: f32) -> f32 {
     let i = u32(c);
     if i == 1u { return v.y; }
@@ -143,10 +155,14 @@ fn cut_out(in: VertexOutput) {
     var alpha = p.base_tint.w;
     var dx = vec2<f32>(0.0);
     var dy = vec2<f32>(0.0);
+    var base_uv = vec2<f32>(0.0);
+    let has_base = uv_set(in, g, p.base.x, &base_uv, &dx, &dy);
+    let coord = base_address(slot, (base_uv + wibble(p.wibble)) * p.base.y, p.base.z);
+    let base_dx = dpdx(coord);
+    let base_dy = dpdy(coord);
     if p.alpha.x > 0.5 {
-        var uv = vec2<f32>(0.0);
-        if !uv_set(in, g, p.base.x, &uv, &dx, &dy) { discard; }
-        alpha *= sample(slot, 0u, (uv + wibble(p.wibble)) * p.base.y, dx * p.base.y, dy * p.base.y).a;
+        if !has_base { discard; }
+        alpha *= sample(slot, 0u, coord, base_dx, base_dy).a;
     }
 @if(VERTEX_COLORS) {
     if p.alpha.y > 0.5 { alpha *= in.color.a; }

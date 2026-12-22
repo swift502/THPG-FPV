@@ -4,6 +4,7 @@
 //! extras (`thpg_layers`); `world.rs` replaces such meshes' `StandardMaterial`
 //! with this extension of it ([`LayeredCache::material`]), drawn by `layers.wesl`.
 //!
+//! Cut-outs with matching prepass alpha tests use the prepass depth to reject holes before shading.
 //! Also the non-bindless wrapper blended materials draw through ([`Unbindless`], [`BlendCache`]), and the glTF
 //! extras flags.
 
@@ -18,7 +19,8 @@ use bevy::{
     },
     prelude::*,
     render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+        AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType,
+        SpecializedMeshPipelineError,
     },
     shader::ShaderRef,
 };
@@ -182,9 +184,11 @@ enum LayerKind {
 /// 50-68 (binding 100), parameters in an array at binding 101; without bindless
 /// support the same numbers are the bindings.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[bind_group_data(LayersKey)]
 #[data(50, LayerParams, binding_array(101))]
 #[bindless(index_table(range(50..69), binding(100)))]
 pub struct Layers {
+    match_depth: bool,
     params: LayerParams,
     #[texture(51)]
     #[sampler(52)]
@@ -213,6 +217,20 @@ pub struct Layers {
     #[texture(67)]
     #[sampler(68)]
     normal: Option<Handle<Image>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct LayersKey {
+    match_depth: bool,
+}
+
+impl From<&Layers> for LayersKey {
+    fn from(layers: &Layers) -> Self {
+        Self {
+            match_depth: layers.match_depth,
+        }
+    }
 }
 
 impl Layers {
@@ -273,6 +291,19 @@ impl MaterialExtension for Layers {
             .contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
         {
             descriptor.primitive.cull_mode = None;
+        }
+        // A hole in a leaf card is closer than the depth behind it. Reject it before
+        // shading, but only where the depth prepass ran the same alpha test.
+        if key.bind_group_data.match_depth
+            && key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
+            && !descriptor
+                .vertex
+                .shader_defs
+                .contains(&"PREPASS_PIPELINE".into())
+            && let Some(depth) = &mut descriptor.depth_stencil
+        {
+            depth.depth_compare = Some(CompareFunction::Equal);
+            depth.depth_write_enabled = Some(false);
         }
         Ok(())
     }
@@ -442,6 +473,14 @@ fn build(mut base: StandardMaterial, r: Recipe, textures: &TextureLoader) -> Lay
         ..default()
     };
     let mut ext = Layers {
+        // The depth shader has two UV sets, a repeating mask sampler and no glazing layers.
+        match_depth: matches!(base.alpha_mode, AlphaMode::Mask(_))
+            && (!r.alpha.tex || r.base.uv <= 1)
+            && r.alpha
+                .mask
+                .as_ref()
+                .is_none_or(|m| m.uv <= 1 && m.clamp == 0)
+            && r.layers.iter().all(|l| !l.solid && !l.glaze),
         base: Some(load(&r.base.tex)),
         alpha_mask: r.alpha.mask.as_ref().map(|m| load(&m.tex)),
         normal: r.normal.as_ref().map(|n| load(&n.tex)),

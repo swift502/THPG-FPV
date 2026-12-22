@@ -712,13 +712,17 @@ fn apply_pbr_lighting(
         );
         indirect_light += irradiance_volume_light.rgb * diffuse_color * diffuse_occlusion;
         found_diffuse_indirect = true;
-        let reflected = irradiance_volume::irradiance_volume_light(
-            in.world_position.xyz,
-            lighting_input.layers[LAYER_BASE].R,
-            &clusterable_object_index_ranges,
-        );
-        sky_visibility = saturate(reflected.a);
-        reflected_bounce = reflected.rgb * F0 * (1.0 - sky_visibility);
+        // THPG patch: foliage has zero F0. Both its reflected bounce and
+        // environment_map_light's specular occlusion factor are then zero.
+        if any(F0 != vec3(0.0)) {
+            let reflected = irradiance_volume::irradiance_volume_light(
+                in.world_position.xyz,
+                lighting_input.layers[LAYER_BASE].R,
+                &clusterable_object_index_ranges,
+            );
+            sky_visibility = saturate(reflected.a);
+            reflected_bounce = reflected.rgb * F0 * (1.0 - sky_visibility);
+        }
     }
 
     // Environment map light (indirect)

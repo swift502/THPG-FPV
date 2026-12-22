@@ -1,5 +1,6 @@
 //! The HUD: frame rate readout, free camera label and the lighting bake progress bar, each on a translucent black
-//! box. The pause menu's Debug section turns the readout and the bar on.
+//! box. The pause menu's Debug section turns the readout and the bar on. Timed runs (`THPG_FPS_LOG`)
+//! log frame time and percentiles even when the readout is hidden.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
@@ -26,6 +27,50 @@ pub fn plugin(app: &mut App) {
                 bake_progress,
             ),
         );
+    if let Some(seconds) = std::env::var("THPG_FPS_LOG")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        app.insert_resource(Benchmark {
+            seconds,
+            ..default()
+        })
+        .add_systems(Update, log_frames);
+    }
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct Benchmark {
+    seconds: f32,
+    last: u32,
+    frames: Vec<f32>,
+}
+
+/// THPG_FPS_LOG records real frame intervals in one-second windows, including stalls.
+fn log_frames(time: Res<Time<Real>>, mut log: ResMut<Benchmark>, mut exit: MessageWriter<AppExit>) {
+    let t = time.elapsed_secs();
+    if time.delta().is_zero() {
+        return;
+    }
+    log.frames.push(time.delta_secs() * 1000.0);
+    if t as u32 == log.last {
+        return;
+    }
+    log.last = t as u32;
+    let frames = &mut log.frames;
+    frames.sort_unstable_by(f32::total_cmp);
+    let n = frames.len();
+    let mean = frames.iter().sum::<f32>() / n as f32;
+    info!(
+        "fps {:.1} frame {mean:.2} ms p95 {:.2} ms p99 {:.2} ms ({n} frames)",
+        1000.0 / mean,
+        frames[n * 95 / 100],
+        frames[n * 99 / 100]
+    );
+    frames.clear();
+    if t >= log.seconds {
+        exit.write(AppExit::Success);
+    }
 }
 
 /// Which overlays show; the pause menu edits them.
@@ -145,14 +190,15 @@ fn fps_visibility(settings: Res<HudSettings>, mut fps: Single<&mut Visibility, W
     **fps = shown(settings.fps);
 }
 
-/// Smoothed FPS and frame time, top right. `THPG_FPS_LOG=<seconds>` also logs it
-/// every second and quits after that many seconds (for measurements).
+/// Smoothed FPS and frame time, top right.
 fn fps(
     diagnostics: Res<DiagnosticsStore>,
-    time: Res<Time>,
+    settings: Res<HudSettings>,
     mut text: Single<&mut Text, With<FpsText>>,
-    mut exit: MessageWriter<AppExit>,
 ) {
+    if !settings.fps {
+        return;
+    }
     let Some(fps) = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
         .and_then(|d| d.smoothed())
@@ -164,17 +210,6 @@ fn fps(
         .and_then(|d| d.smoothed())
         .unwrap_or(0.0);
     text.0 = format!("{fps:.0} FPS  {ms:.1} ms");
-    let t = time.elapsed_secs();
-    if let Some(limit) = std::env::var("THPG_FPS_LOG")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-        && (t - time.delta_secs()).floor() != t.floor()
-    {
-        info!("fps {fps:.1} frame {ms:.2} ms");
-        if t > limit {
-            exit.write(AppExit::Success);
-        }
-    }
 }
 
 fn bake_progress(

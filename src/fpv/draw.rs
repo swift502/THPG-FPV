@@ -1,6 +1,6 @@
 //! libfpv's Dear ImGui draw data (the F8 overlay, the Betaflight OSD) as 2D meshes on an overlay
 //! camera drawn over everything. Draw commands are clipped to their rectangles on the CPU, so each
-//! layer is one mesh.
+//! layer is one mesh. The overlay camera only runs when a layer is visible.
 
 use std::sync::OnceLock;
 
@@ -108,6 +108,17 @@ pub(super) fn draw_overlay(
     // SAFETY: the draw data stays valid until the next call
     let data = unsafe { (api.overlay_render)(time.delta_secs()).as_ref() };
     assets.draw(api, data, window.size(), &mut layer, &mut visibility);
+}
+
+/// Avoid clearing and compositing a transparent window-sized image when both layers are empty.
+pub(super) fn overlay_camera(
+    mut camera: Single<&mut Camera, With<Camera2d>>,
+    layers: Query<&Visibility, With<DrawLayer>>,
+) {
+    let active = layers.iter().any(|v| *v != Visibility::Hidden);
+    if camera.is_active != active {
+        camera.is_active = active;
+    }
 }
 
 /// What drawing a [`DrawLayer`] changes.

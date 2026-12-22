@@ -155,7 +155,7 @@ const SPINNING: &[(&str, &str, f32)] = &[
 
 /// Turns its entity about the vertical, rad/s.
 #[derive(Component)]
-struct Spin(f32);
+pub(crate) struct Spin(f32);
 
 fn spin(time: Res<Time>, mut spinning: Query<(&Spin, &mut Transform)>) {
     for (spin, mut transform) in &mut spinning {
