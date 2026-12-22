@@ -241,7 +241,6 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Window");
     dropdown(p, f, Setting::WindowMode, "Window mode");
     dropdown(p, f, Setting::FpsCap, "Frame rate cap");
-    toggle(p, f, Setting::Vsync, "V-sync");
     heading(p, f, "Image");
     dropdown(p, f, Setting::VideoEffect, "Video effect");
     slider(p, f, Setting::Exposure, "Exposure");

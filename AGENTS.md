@@ -77,7 +77,7 @@ src/                  Bevy app
     layers.rs         the game's layered materials (extension of StandardMaterial, bindless)
     water.rs          still water (waves, Fresnel, refracted bed fading with depth, screen-space reflections) and sloped water
     sky.rs            atmosphere, sun, cascaded shadows
-    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (v-sync, frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
+    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
     gi/               baked GI: CPU ray-traced irradiance volume (geometry, albedo, trace, bake, schedule, volume, cache), progress in GiProgress
   shaders/            every WESL shader, embedded by mod.rs (paths as consts there)
     layers.wesl       layered materials; layers_prepass.wesl: their cut-out in prepass / shadows

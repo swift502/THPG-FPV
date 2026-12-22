@@ -23,7 +23,6 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Setting {
     WindowMode,
-    Vsync,
     FpsCap,
     AntiAliasing,
     Anisotropy,
@@ -68,9 +67,8 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 18] = [
+    pub const ALL: [Setting; 17] = [
         Setting::WindowMode,
-        Setting::Vsync,
         Setting::FpsCap,
         Setting::AntiAliasing,
         Setting::Anisotropy,
@@ -97,7 +95,6 @@ impl Setting {
                 None,
                 Choice(&["Windowed", "Windowed borderless", "Fullscreen"]),
             ),
-            Setting::Vsync => ("vsync", None, Toggle),
             Setting::FpsCap => (
                 "fps_cap",
                 Some("THPG_FPS_CAP"),
@@ -259,7 +256,6 @@ impl Settings<'_> {
         let display = &self.display;
         match s {
             Setting::WindowMode => Choice(index(&WINDOW_MODES, &display.window_mode)),
-            Setting::Vsync => Bool(display.vsync),
             Setting::FpsCap => Choice(index(&FPS_CAPS, &display.fps_cap)),
             Setting::AntiAliasing => Choice(index(&ANTI_ALIASING, &display.anti_aliasing)),
             Setting::Anisotropy => Choice(index(&ANISOTROPY, &self.anisotropy.0)),
@@ -308,7 +304,6 @@ impl Settings<'_> {
         let display = &mut self.display;
         match (s, value) {
             (Setting::WindowMode, Choice(i)) => put!(display.window_mode, WINDOW_MODES[i]),
-            (Setting::Vsync, Bool(on)) => put!(display.vsync, on),
             (Setting::FpsCap, Choice(i)) => put!(display.fps_cap, FPS_CAPS[i]),
             (Setting::AntiAliasing, Choice(i)) => put!(display.anti_aliasing, ANTI_ALIASING[i]),
             (Setting::Anisotropy, Choice(i)) => put!(self.anisotropy.0, ANISOTROPY[i]),

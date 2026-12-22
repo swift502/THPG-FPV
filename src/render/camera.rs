@@ -1,5 +1,5 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
-//! settings (window mode, vsync, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
+//! settings (window mode, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
 //! [`cursor_free`]); the free camera then looks around with the mouse.
 
@@ -27,8 +27,8 @@ use bevy::{
     prelude::*,
     render::view::ColorGrading,
     window::{
-        CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow,
-        VideoModeSelection, WindowMode,
+        CursorGrabMode, CursorOptions, MonitorSelection, PrimaryWindow, VideoModeSelection,
+        WindowMode,
     },
 };
 
@@ -112,7 +112,6 @@ pub enum WindowChoice {
 #[derive(Resource, Clone, Copy)]
 pub struct DisplaySettings {
     pub window_mode: WindowChoice,
-    pub vsync: bool,
     /// Frame rate limit, 0 for none.
     pub fps_cap: u32,
     pub anti_aliasing: AntiAliasing,
@@ -126,7 +125,6 @@ pub struct DisplaySettings {
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        // FPV wants low input lag: no vsync and a paced main thread (see `latency`).
         // `THPG_FPS_CAP` (0 for none) and `THPG_CASCADES` override, for benchmarking.
         let env = |name| {
             std::env::var(name)
@@ -135,7 +133,6 @@ impl Default for DisplaySettings {
         };
         Self {
             window_mode: WindowChoice::Borderless,
-            vsync: false,
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
@@ -152,14 +149,6 @@ fn apply_display(
     mut exposures: Query<&mut AutoExposure>,
     mut commands: Commands,
 ) {
-    let present_mode = if settings.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
-    if window.present_mode != present_mode {
-        window.present_mode = present_mode;
-    }
     let mode = match settings.window_mode {
         WindowChoice::Windowed => WindowMode::Windowed,
         WindowChoice::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Current),

@@ -124,7 +124,7 @@ fn update_limit(
     *last = Some(now);
     let primary_display = monitor.is_some_and(|m| primary.contains(m.0));
     #[cfg(windows)]
-    let refresh = if primary_display && !settings.vsync && settings.fps_cap != 0 {
+    let refresh = if primary_display && settings.fps_cap != 0 {
         refresh_hz()
     } else {
         None
