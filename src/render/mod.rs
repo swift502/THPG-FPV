@@ -1,6 +1,6 @@
 //! Rendering: camera and display settings (`camera`), sun, sky and cached cascades (`sky`, `shadows`),
 //! materials (`layers`, `water`) and baked global illumination (`gi`).
-//! `latency` paces the main thread before input.
+//! `latency` paces input, pose sampling and GPU submission.
 //! `samplers` shares GPU samplers. `batches` reports draw counts. Shaders are in `crate::shaders`.
 
 pub mod batches;

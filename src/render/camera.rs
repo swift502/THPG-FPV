@@ -31,7 +31,6 @@ use bevy::{
         VideoModeSelection, WindowMode,
     },
 };
-use bevy_framepace::{FramepaceSettings, Limiter};
 
 use crate::world::{WorldManifest, spawn_point};
 
@@ -149,7 +148,6 @@ impl Default for DisplaySettings {
 fn apply_display(
     settings: Res<DisplaySettings>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
-    mut framepace: ResMut<FramepaceSettings>,
     camera: Single<Entity, With<Camera3d>>,
     mut exposures: Query<&mut AutoExposure>,
     mut commands: Commands,
@@ -177,10 +175,6 @@ fn apply_display(
             exposure.range = settings.min_exposure..=*exposure.range.end();
         }
     }
-    framepace.limiter = match settings.fps_cap {
-        0 => Limiter::Off,
-        fps => Limiter::from_framerate(fps as f64),
-    };
     let mut camera = commands.entity(*camera);
     match settings.anti_aliasing {
         AntiAliasing::Off => {

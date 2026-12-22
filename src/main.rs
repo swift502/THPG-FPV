@@ -105,8 +105,6 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
                 }),
                 ..default()
             }),
-        // Limits the render thread. The main thread is paced in render::latency.
-        bevy_framepace::FramepacePlugin,
         AutoExposurePlugin,
     ));
     app.add_plugins((

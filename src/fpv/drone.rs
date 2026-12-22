@@ -611,6 +611,7 @@ fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
 
 /// Advances the drone and puts the camera on it.
 fn tick(
+    pacer: Res<crate::render::latency::Clock>,
     #[cfg(feature = "dev")] timing: Option<ResMut<crate::render::latency::Sample>>,
     time: Res<Time<Real>>,
     mut sim: ResMut<Sim>,
@@ -620,6 +621,7 @@ fn tick(
     let Some(drone) = sim.drone.as_ref().map(|d| d.0) else {
         return;
     };
+    pacer.wait_for_pose();
     let Ok(_lock) = SIM.try_lock() else {
         return;
     };

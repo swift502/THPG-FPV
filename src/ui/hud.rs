@@ -61,15 +61,22 @@ fn log_frames(time: Res<Time<Real>>, mut log: ResMut<Benchmark>, mut exit: Messa
     frames.sort_unstable_by(f32::total_cmp);
     let n = frames.len();
     let mean = frames.iter().sum::<f32>() / n as f32;
-    info!(
-        "fps {:.1} frame {mean:.2} ms p95 {:.2} ms p99 {:.2} ms ({n} frames)",
+    // A console write can block for over a frame on Windows. Keep it out
+    // of the measured interval and flush the final summary before exit.
+    let summary = format!(
+        "fps {:.1} frame {mean:.2} ms p95 {:.2} ms p99 {:.2} ms max {:.2} ms ({n} frames)",
         1000.0 / mean,
         frames[n * 95 / 100],
-        frames[n * 99 / 100]
+        frames[n * 99 / 100],
+        frames[n - 1]
     );
     frames.clear();
+    let write = bevy::tasks::IoTaskPool::get().spawn(async move { info!("{summary}") });
     if t >= log.seconds {
+        bevy::tasks::block_on(write);
         exit.write(AppExit::Success);
+    } else {
+        write.detach();
     }
 }
 
