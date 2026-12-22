@@ -1,7 +1,7 @@
 {
   "Z_BCITY": {
     "Z_BCITY": "full",
-    "Z_BELL": "full",
+    "Z_BELL": "lod",
     "Z_BW_BRIDGE": "full",
     "Z_FDR": "full",
     "Z_HARBOR": "full",
@@ -11,13 +11,13 @@
     "Z_MUSEUMS": "lod",
     "Z_PB_BRIDGE": "full",
     "Z_SECRET": "off",
-    "Z_SLUMS": "full",
+    "Z_SLUMS": "lod",
     "Z_WP_BRIDGE": "off"
   },
   "Z_BELL": {
     "Z_BCITY": "lod",
     "Z_BELL": "full",
-    "Z_BW_BRIDGE": "full",
+    "Z_BW_BRIDGE": "lod",
     "Z_FDR": "full",
     "Z_HARBOR": "lod",
     "Z_LANSDOWNE": "lod",
@@ -69,7 +69,7 @@
     "Z_LOVE": "lod",
     "Z_MONUMENTS": "both",
     "Z_MUSEUMS": "full",
-    "Z_PB_BRIDGE": "full",
+    "Z_PB_BRIDGE": "lod",
     "Z_SECRET": "off",
     "Z_SLUMS": "lod",
     "Z_WP_BRIDGE": "lod"
@@ -86,13 +86,13 @@
     "Z_MUSEUMS": "lod",
     "Z_PB_BRIDGE": "full",
     "Z_SECRET": "off",
-    "Z_SLUMS": "off",
-    "Z_WP_BRIDGE": "off"
+    "Z_SLUMS": "lod",
+    "Z_WP_BRIDGE": "lod"
   },
   "Z_LOVE": {
     "Z_BCITY": "lod",
     "Z_BELL": "full",
-    "Z_BW_BRIDGE": "full",
+    "Z_BW_BRIDGE": "lod",
     "Z_FDR": "full",
     "Z_HARBOR": "lod",
     "Z_LANSDOWNE": "lod",
@@ -152,7 +152,7 @@
   "Z_SLUMS": {
     "Z_BCITY": "full",
     "Z_BELL": "full",
-    "Z_BW_BRIDGE": "full",
+    "Z_BW_BRIDGE": "lod",
     "Z_FDR": "full",
     "Z_HARBOR": "lod",
     "Z_LANSDOWNE": "lod",
