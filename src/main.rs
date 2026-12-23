@@ -99,7 +99,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
                     title: "THPG FPV".into(),
                     // With a single frame in flight the CPU and GPU take turns,
                     // increasing pose-to-completion latency on the RTX 3070.
-                    present_mode: PresentMode::AutoNoVsync,
+                    present_mode: PresentMode::Immediate,
                     desired_maximum_frame_latency: NonZero::new(2),
                     ..default()
                 }),
@@ -124,7 +124,7 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         fpv::video::plugin,
         ui::window_icon::plugin,
     ));
-    app.add_plugins(render::latency::plugin);
+    app.add_plugins((render::warmup::plugin, render::latency::plugin));
     #[cfg(feature = "dev")]
     app.add_plugins(inspect::plugin);
     if std::env::var("THPG_PROFILE").is_ok() {

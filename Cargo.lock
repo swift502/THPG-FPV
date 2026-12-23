@@ -955,25 +955,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bevy_framepace"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82e46f10dd1c72808645849ddc81ab0f725c7db27f92f14ec5ddc3b982621792"
-dependencies = [
- "bevy_app",
- "bevy_diagnostic",
- "bevy_ecs",
- "bevy_log",
- "bevy_platform",
- "bevy_reflect",
- "bevy_render",
- "bevy_time",
- "bevy_window",
- "bevy_winit",
- "spin_sleep",
-]
-
-[[package]]
 name = "bevy_gilrs"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5633,7 +5614,6 @@ name = "thpg_fpv"
 version = "0.7.0"
 dependencies = [
  "bevy",
- "bevy_framepace",
  "crc32fast",
  "half",
  "indexmap",

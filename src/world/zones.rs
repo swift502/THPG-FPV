@@ -8,6 +8,7 @@
 //! LOD shell, full detail or both. Segments missing from it draw only themselves, in full detail. Zones that are part of a
 //! segment (`lod_parent`) go with it. Off disables collision except at a nearby portal’s destination.
 //!
+//! Detail changes in other visible segments are spread over successive frames.
 //! Zone mode (dev builds; Z in free camera, the drone turns it off) shows the table's row for the segment the camera
 //! is in: Up / Down pick a segment, Left / Right change how it draws, Enter gives the camera's cell to the picked
 //! segment (growing the grid if the cell is outside it). Both save at once.
@@ -323,17 +324,23 @@ fn apply(
     display: Res<ZoneDisplay>,
     segments: Res<Segments>,
     mut collision: ResMut<ZoneCollision>,
+    mut shown: Local<Vec<ZoneMode>>,
     mut roots: Query<(&ZoneMesh, &ZoneName, &mut Visibility), With<WorldAssetRoot>>,
 ) {
     let mode = |s: usize| match current.0 {
         Some(here) => display.mode(&segments.names[here], &segments.names[s]),
         None => ZoneMode::Full,
     };
+    // Swap each segment's whole hierarchy together. A single cell boundary
+    // can otherwise put nine full-detail/LOD swaps on the same frame.
+    let instant = display.is_changed() || shown.len() != segments.names.len();
+    shown.resize(segments.names.len(), ZoneMode::Off);
+    step_detail(&mut shown, current.0, current.is_changed(), instant, mode);
     for (zone, name, mut visibility) in &mut roots {
         let Some(segment) = segments.of(&name.0) else {
             continue;
         };
-        let shown = match mode(segment) {
+        let shown = match shown[segment] {
             ZoneMode::Full => !zone.lod,
             ZoneMode::Lod => zone.lod,
             ZoneMode::Off => false,
@@ -357,6 +364,53 @@ fn apply(
         }
     }
     collision.set_if_neq(ZoneCollision(solid));
+}
+
+/// Change the local zone, visibility and manual edits immediately. Distant zones
+/// keep their previous detail until their turn, one per following frame.
+fn step_detail(
+    shown: &mut [ZoneMode],
+    here: Option<usize>,
+    crossed: bool,
+    instant: bool,
+    mode: impl Fn(usize) -> ZoneMode,
+) {
+    let mut busy = crossed;
+    for (s, old) in shown.iter_mut().enumerate() {
+        let next = mode(s);
+        if *old == next {
+            continue;
+        }
+        if !instant && Some(s) != here && *old != ZoneMode::Off && next != ZoneMode::Off {
+            if busy {
+                continue;
+            }
+            busy = true;
+        }
+        *old = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ZoneMode::*, step_detail};
+
+    #[test]
+    fn local_and_hidden_zones_switch_immediately_and_distant_detail_follows_the_latest_row() {
+        let mut shown = [Full, Lod, Full, Off, Lod];
+        let row = [Lod, Full, Off, Both, Full];
+        step_detail(&mut shown, Some(1), true, false, |i| row[i]);
+        assert_eq!(shown, [Full, Full, Off, Both, Lod]);
+        step_detail(&mut shown, Some(1), false, false, |i| row[i]);
+        assert_eq!(shown, [Lod, Full, Off, Both, Lod]);
+        let back = [Full, Lod, Full, Off, Lod];
+        step_detail(&mut shown, Some(0), true, false, |i| back[i]);
+        assert_eq!(shown, [Full, Full, Full, Off, Lod]);
+        step_detail(&mut shown, Some(0), false, false, |i| back[i]);
+        assert_eq!(shown, back);
+        step_detail(&mut shown, Some(0), false, true, |i| row[i]);
+        assert_eq!(shown, row);
+    }
 }
 
 // --- zone mode: the table's and the grid's editor

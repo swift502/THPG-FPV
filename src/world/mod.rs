@@ -130,7 +130,7 @@ struct ZoneDir(String);
 /// Render layer of [ShadowProxy] meshes: the sun sees it, cameras don't.
 pub const SHADOW_LAYER: usize = 1;
 
-/// Casts the shadow of a blended mesh (its parent) without being drawn.
+/// Casts the shadow of a blended mesh or the spinning globe without being drawn.
 #[derive(Component)]
 pub struct ShadowProxy;
 
@@ -149,7 +149,7 @@ const FOLIAGE_TRANSMISSION: f32 = 0.35;
 const LOD_DEPTH_BIAS: f32 = -40_000.0;
 
 /// Objects that turn about the vertical in the game, as (zone, node name, rad/s; positive is counter-clockwise
-/// from above). Their origin is their centre (placed level objects). Collision and GI stay as converted.
+/// from above). Only the visible primitives rotate. Shadows, collision and GI stay as converted.
 const SPINNING: &[(&str, &str, f32)] = &[
     // Harbor fountain globe: one turn in two minutes
     ("Z_HARBOR", "d2b0d66b", std::f32::consts::TAU / 120.0),
@@ -157,7 +157,7 @@ const SPINNING: &[(&str, &str, f32)] = &[
 
 /// Turns its entity about the vertical, rad/s.
 #[derive(Component)]
-pub(crate) struct Spin(f32);
+struct Spin(f32);
 
 fn spin(time: Res<Time>, mut spinning: Query<(&Spin, &mut Transform)>) {
     for (spin, mut transform) in &mut spinning {
@@ -219,6 +219,7 @@ struct ZoneNode<'a> {
 /// A glTF mesh and its material.
 type GltfMesh = (
     &'static Mesh3d,
+    &'static Transform,
     &'static MeshMaterial3d<StandardMaterial>,
     Option<&'static GltfMaterialName>,
     Option<&'static GltfMaterialExtras>,
@@ -242,9 +243,28 @@ fn prepare_zone_meshes(
                 .iter()
                 .find(|(z, n, _)| *z == zone_name.0 && *n == name.as_str())
         {
-            setup.commands.entity(entity).insert(Spin(speed));
+            // The globe is opaque and spherical. The sun sees a stationary
+            // sibling sharing its mesh, so spinning never invalidates a cascade.
+            for child in children.get(entity).into_iter().flatten() {
+                let Ok((mesh, transform, material, _, _)) = nodes.get(*child) else {
+                    continue;
+                };
+                setup
+                    .commands
+                    .entity(*child)
+                    .insert((Spin(speed), NotShadowCaster));
+                setup.commands.spawn((
+                    ShadowProxy,
+                    mesh.clone(),
+                    *transform,
+                    material.clone(),
+                    RenderLayers::layer(SHADOW_LAYER),
+                    zone,
+                    ChildOf(entity),
+                ));
+            }
         }
-        let Ok((mesh, MeshMaterial3d(material), name, extras)) = nodes.get(entity) else {
+        let Ok((mesh, _, MeshMaterial3d(material), name, extras)) = nodes.get(entity) else {
             continue;
         };
         let node = ZoneNode {

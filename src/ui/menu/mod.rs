@@ -240,6 +240,7 @@ fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
 fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Window");
     dropdown(p, f, Setting::WindowMode, "Window mode");
+    toggle(p, f, Setting::Vsync, "VSync");
     dropdown(p, f, Setting::FpsCap, "Frame rate cap");
     heading(p, f, "Image");
     dropdown(p, f, Setting::VideoEffect, "Video effect");

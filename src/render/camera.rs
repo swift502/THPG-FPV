@@ -1,5 +1,5 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
-//! settings (window mode, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
+//! settings (window mode, VSync, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
 //! [`cursor_free`]); the free camera then looks around with the mouse.
 
@@ -29,29 +29,14 @@ use bevy::{
     prelude::*,
     render::view::ColorGrading,
     window::{
-        CursorGrabMode, CursorOptions, MonitorSelection, PrimaryWindow, VideoModeSelection,
-        WindowMode,
+        CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow,
+        VideoModeSelection, WindowMode,
     },
 };
 
 use crate::world::{WorldManifest, spawn_point};
 
 pub fn plugin(app: &mut App) {
-    #[cfg(feature = "dev")]
-    if std::env::var_os("THPG_BENCH_MOVE").is_some()
-        && let Some(start) = start_view()
-    {
-        app.add_systems(
-            Update,
-            (move |time: Res<Time<Real>>, mut camera: Single<&mut Transform, With<Camera3d>>| {
-                // THPG_FPS_LOG=24 gives 12 seconds to settle, then 12 in motion.
-                let t = (time.elapsed_secs() - 12.0).clamp(0.0, 12.0);
-                camera.translation = start.translation + Vec3::X * (10.0 * t);
-                camera.rotation = Quat::from_rotation_y(t * 0.25) * start.rotation;
-            })
-            .after(free_look),
-        );
-    }
     app.add_plugins(FreeCameraPlugin)
         .init_resource::<ExposureCompensation>()
         .init_resource::<DisplaySettings>()
@@ -108,8 +93,6 @@ pub enum AntiAliasing {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowChoice {
     Windowed,
-    /// Borderless window covering the monitor.
-    Borderless,
     /// Exclusive fullscreen at the monitor's current video mode.
     Fullscreen,
 }
@@ -118,6 +101,7 @@ pub enum WindowChoice {
 #[derive(Resource, Clone, Copy)]
 pub struct DisplaySettings {
     pub window_mode: WindowChoice,
+    pub vsync: bool,
     /// Frame rate limit, 0 for none.
     pub fps_cap: u32,
     pub anti_aliasing: AntiAliasing,
@@ -138,7 +122,8 @@ impl Default for DisplaySettings {
                 .and_then(|v| v.trim().parse::<u32>().ok())
         };
         Self {
-            window_mode: WindowChoice::Borderless,
+            window_mode: WindowChoice::Fullscreen,
+            vsync: false,
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
@@ -157,13 +142,20 @@ fn apply_display(
 ) {
     let mode = match settings.window_mode {
         WindowChoice::Windowed => WindowMode::Windowed,
-        WindowChoice::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
         WindowChoice::Fullscreen => {
             WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current)
         }
     };
     if window.mode != mode {
         window.mode = mode;
+    }
+    let present_mode = if settings.vsync {
+        PresentMode::Fifo
+    } else {
+        PresentMode::Immediate
+    };
+    if window.present_mode != present_mode {
+        window.present_mode = present_mode;
     }
     for mut exposure in &mut exposures {
         if *exposure.range.start() != settings.min_exposure {

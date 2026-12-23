@@ -1,4 +1,4 @@
-//! Pace input, the drone pose and GPU submission from one frame clock.
+//! Pace input, the drone pose and presentation from one frame clock.
 //! Uncapped, use spare time measured at render handoff to sample input late.
 //! libfpv keeps polling the radio and advancing the drone while we wait.
 
@@ -16,18 +16,15 @@ use bevy::{
 use spin_sleep::SpinSleeper;
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "dev")]
-mod diagnostics;
-#[cfg(feature = "dev")]
-pub use diagnostics::Sample;
-
 // Allow winit to collect events before First, then run input systems before
 // reading libfpv. These offsets are inside the frame period. Missed slots
 // run immediately, so the waits disappear under load.
 const EVENTS: Duration = Duration::from_micros(300);
 const POSE: Duration = Duration::from_micros(750);
 fn sleep_until(target: Instant) {
-    SpinSleeper::new(1_100_000).sleep_until(target);
+    SpinSleeper::new(1_400_000)
+        .with_spin_strategy(spin_sleep::SpinStrategy::SpinLoopHint)
+        .sleep_until(target);
 }
 
 #[derive(Resource, Default, Clone, Copy)]
@@ -141,28 +138,17 @@ fn update_limit(
     limit.0 = next;
 }
 
-// Absorb short CPU fluctuations just before the render graph submits its
-// command buffers. Only use time still available in this frame.
 fn copy_clock(clock: Extract<Res<Clock>>, mut target: ResMut<Clock>) {
     *target = **clock;
 }
 
-fn pace_submit(clock: Res<Clock>, mut cost: Local<Duration>) {
-    let Some(update) = clock.update else {
-        *cost = Duration::ZERO;
-        return;
-    };
-    let now = Instant::now();
-    let elapsed = now.saturating_duration_since(update);
-    if elapsed >= clock.period {
-        return;
+/// Submit as soon as the commands are ready. Pace only the presentation
+/// request while the GPU and the next main update run in parallel.
+fn pace_present(clock: Res<Clock>) {
+    if let Some(update) = clock.update {
+        let margin = (clock.period / 4).min(Duration::from_micros(2100));
+        sleep_until(update + clock.period + margin);
     }
-    let average = if cost.is_zero() { elapsed } else { *cost };
-    let delta = (elapsed.as_secs_f64() - average.as_secs_f64()).clamp(-0.001, 0.001);
-    *cost = Duration::from_secs_f64(average.as_secs_f64() + delta * 0.04);
-    let margin = Duration::from_micros(400);
-    let target = update + (*cost + margin).min(clock.period);
-    sleep_until(target.min(now + margin * 2));
 }
 
 /// The main thread finishes its update, waits for the previous render, then
@@ -196,22 +182,10 @@ pub fn plugin(app: &mut App) {
         return;
     }
 
-    app.init_resource::<Clock>().init_resource::<Limit>();
-    #[cfg(feature = "dev")]
-    let mode = std::env::var("THPG_LATENCY").unwrap_or_default();
-    #[cfg(feature = "dev")]
-    let legacy = matches!(mode.as_str(), "baseline" | "v4");
-    #[cfg(not(feature = "dev"))]
-    let legacy = false;
-    #[cfg(feature = "dev")]
-    if legacy || mode == "1" {
-        diagnostics::install(app, legacy);
-    }
-
-    if !legacy {
-        app.add_systems(First, begin_update.before(TimeSystems))
-            .add_systems(Last, update_limit);
-    }
+    app.init_resource::<Clock>()
+        .init_resource::<Limit>()
+        .add_systems(First, begin_update.before(TimeSystems))
+        .add_systems(Last, update_limit);
     let now = Instant::now();
     app.insert_resource(Handoff {
         waiting: now,
@@ -219,17 +193,10 @@ pub fn plugin(app: &mut App) {
     });
 
     let render = app.sub_app_mut(RenderApp);
-    if !legacy {
-        render
-            .init_resource::<Clock>()
-            .add_systems(ExtractSchedule, copy_clock)
-            .add_systems(
-                RenderGraph,
-                pace_submit
-                    .after(RenderGraphSystems::Render)
-                    .before(RenderGraphSystems::Submit),
-            );
-    }
+    render
+        .init_resource::<Clock>()
+        .add_systems(ExtractSchedule, copy_clock)
+        .add_systems(RenderGraph, pace_present.in_set(RenderGraphSystems::Finish));
     // Preserve Bevy's normal main-thread work and render synchronization.
     let mut extract = render.take_extract().expect("Bevy render extraction");
     render.set_extract(move |main, sub| {
@@ -243,10 +210,6 @@ pub fn plugin(app: &mut App) {
     sync.set_extract(move |main, sub| {
         main.resource_mut::<Handoff>().waiting = Instant::now();
         handoff(main, sub);
-        #[cfg(feature = "dev")]
-        if mode == "baseline" {
-            return;
-        }
 
         let period = main.resource::<Limit>().0;
         let mut clock = main.resource_mut::<Clock>();

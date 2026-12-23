@@ -25,7 +25,7 @@ pub(super) struct Shell {
     pub aabb: Aabb,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Geometry {
     pub zones: Vec<Arc<ZoneGeo>>,
     pub shells: Vec<Arc<Shell>>,

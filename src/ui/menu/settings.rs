@@ -27,6 +27,7 @@ use crate::{
 pub(crate) enum Setting {
     WindowMode,
     FpsCap,
+    Vsync,
     AntiAliasing,
     Anisotropy,
     ShadowCascades,
@@ -70,9 +71,10 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 17] = [
+    pub const ALL: [Setting; 18] = [
         Setting::WindowMode,
         Setting::FpsCap,
+        Setting::Vsync,
         Setting::AntiAliasing,
         Setting::Anisotropy,
         Setting::ShadowCascades,
@@ -93,11 +95,8 @@ impl Setting {
     pub fn spec(self) -> Spec {
         use Kind::{Choice, Toggle};
         let (key, env, kind) = match self {
-            Setting::WindowMode => (
-                "window_mode",
-                None,
-                Choice(&["Windowed", "Windowed borderless", "Fullscreen"]),
-            ),
+            Setting::WindowMode => ("window_mode", None, Choice(&["Windowed", "Fullscreen"])),
+            Setting::Vsync => ("vsync", None, Toggle),
             Setting::FpsCap => (
                 "fps_cap",
                 Some("THPG_FPS_CAP"),
@@ -181,11 +180,7 @@ const EV: Kind = slider(-3.0, 3.0, 0.1, |v| {
 });
 
 // The values behind the choices, in the order of their labels.
-const WINDOW_MODES: [WindowChoice; 3] = [
-    WindowChoice::Windowed,
-    WindowChoice::Borderless,
-    WindowChoice::Fullscreen,
-];
+const WINDOW_MODES: [WindowChoice; 2] = [WindowChoice::Windowed, WindowChoice::Fullscreen];
 const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
 const ANTI_ALIASING: [AntiAliasing; 3] =
     [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
@@ -260,6 +255,7 @@ impl Settings<'_> {
         let display = &self.display;
         match s {
             Setting::WindowMode => Choice(index(&WINDOW_MODES, &display.window_mode)),
+            Setting::Vsync => Bool(display.vsync),
             Setting::FpsCap => Choice(index(&FPS_CAPS, &display.fps_cap)),
             Setting::AntiAliasing => Choice(index(&ANTI_ALIASING, &display.anti_aliasing)),
             Setting::Anisotropy => Choice(index(&ANISOTROPY, &self.anisotropy.0)),
@@ -308,6 +304,7 @@ impl Settings<'_> {
         let display = &mut self.display;
         match (s, value) {
             (Setting::WindowMode, Choice(i)) => put!(display.window_mode, WINDOW_MODES[i]),
+            (Setting::Vsync, Bool(on)) => put!(display.vsync, on),
             (Setting::FpsCap, Choice(i)) => put!(display.fps_cap, FPS_CAPS[i]),
             (Setting::AntiAliasing, Choice(i)) => put!(display.anti_aliasing, ANTI_ALIASING[i]),
             (Setting::Anisotropy, Choice(i)) => put!(self.anisotropy.0, ANISOTROPY[i]),

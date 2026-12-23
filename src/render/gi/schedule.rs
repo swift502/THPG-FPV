@@ -14,6 +14,7 @@ use bevy::{
     light::{IrradianceVolume, LightProbe},
     prelude::*,
     render::render_resource::{TextureDimension, TextureFormat},
+    tasks::{AsyncComputeTaskPool, futures::check_ready},
 };
 
 use super::{
@@ -119,6 +120,18 @@ impl Layout {
     }
 }
 
+/// Fit and decompress away from the frame loop. A changed input drops the task.
+struct Prepared {
+    layout: Layout,
+    cached: Option<(Vec<u8>, Vec<bool>)>,
+}
+
+fn cache_key(inputs: Inputs, layout: &Layout) -> Vec<u8> {
+    let mut parts = inputs.bytes();
+    parts.extend(layout.bytes());
+    cache::key(&parts)
+}
+
 struct Job {
     task: Arc<Task>,
     /// The lighting generation it bakes for.
@@ -132,6 +145,9 @@ struct Job {
 #[derive(Resource, Default)]
 pub(super) struct Baker {
     job: Option<Job>,
+    preparing: Option<bevy::tasks::Task<Option<Prepared>>>,
+    /// Reveal the first complete cache or coarse bake together.
+    initial_upload: bool,
     pool: Option<Arc<rayon::ThreadPool>>,
     entity: Option<Entity>,
     layout: Option<Layout>,
@@ -177,10 +193,14 @@ pub(super) fn schedule(
     let baker = &mut *baker;
     let intensity = SCALE * settings.strength;
     let active = settings.enabled && !suppressed.0;
+    if baker.initial_upload && baker.quick_done && shared.0.uploads.lock().unwrap().slots.is_empty()
+    {
+        baker.initial_upload = false;
+    }
     // Hide the whole probe. Removing only IrradianceVolume leaves a LightProbe
     // that Bevy still assigns to clusters but can't extract.
     if let Some((mut volume, mut visibility)) = baker.entity.and_then(|e| volumes.get_mut(e).ok()) {
-        visibility.set_if_neq(if active {
+        visibility.set_if_neq(if active && !baker.initial_upload {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -201,14 +221,20 @@ pub(super) fn schedule(
         return;
     }
     if baker.due.is_some_and(|t| now >= t) {
+        let Some(prepared) = baker.prepare(&geometry) else {
+            return;
+        };
         baker.restart(
-            &geometry,
+            prepared,
             &settings,
             intensity,
             &mut commands,
             &mut images,
             &shared.0,
         );
+    }
+    if baker.initial_upload && baker.quick_done {
+        return;
     }
     let Some(layout) = baker.layout.clone() else {
         return;
@@ -263,9 +289,11 @@ impl Baker {
                 self.cancel();
                 cache::delete();
             }
+            self.preparing = None;
             self.inputs = Some(inputs);
         }
         if self.geometry_version != geometry_version {
+            self.preparing = None;
             self.geometry_version = geometry_version;
             self.due = Some(now + GEOMETRY_DELAY);
         }
@@ -307,11 +335,11 @@ impl Baker {
                             settings.rays,
                             started.elapsed().as_secs_f32()
                         );
-                        if let Some(key) = self.cache_key()
+                        if let (Some(inputs), Some(layout)) = (self.inputs, &self.layout)
                             && let Some(volume) = &*shared.volume.read().unwrap()
                         {
                             let (data, valid) = volume.contents();
-                            cache::save(key, data, valid);
+                            cache::save(cache_key(inputs, layout), data, valid);
                         }
                     }
                 }
@@ -320,60 +348,53 @@ impl Baker {
         }
     }
 
+    /// Poll once per frame after the geometry and lighting have settled.
+    fn prepare(&mut self, geometry: &Geometry) -> Option<Prepared> {
+        let inputs = self.inputs?;
+        let task = self.preparing.get_or_insert_with(|| {
+            let fitted = self
+                .fitted
+                .as_ref()
+                .filter(|(version, spacing, _)| {
+                    *version == geometry.version && *spacing == inputs.spacing
+                })
+                .map(|(_, _, layout)| layout.clone());
+            let geometry = geometry.clone();
+            AsyncComputeTaskPool::get().spawn(async move {
+                let started = Instant::now();
+                let layout = fitted.or_else(|| Layout::fit(&geometry, inputs.spacing))?;
+                let cached = cache::load(&cache_key(inputs, &layout));
+                debug!("GI prepared in {:.2} s", started.elapsed().as_secs_f32());
+                Some(Prepared { layout, cached })
+            })
+        });
+        let result = check_ready(task)?;
+        self.preparing = None;
+        self.due = None;
+        let prepared = result?;
+        self.fitted = Some((geometry.version, inputs.spacing, prepared.layout.clone()));
+        Some(prepared)
+    }
+
     /// Starts a full bake: every brick goes stale, and the volume is replaced if the geometry or spacing moved it.
     fn restart(
         &mut self,
-        geometry: &Geometry,
+        prepared: Prepared,
         settings: &GiSettings,
         intensity: f32,
         commands: &mut Commands,
         images: &mut Assets<Image>,
         shared: &SharedInner,
     ) {
-        self.due = None;
         self.generation += 1;
         self.pass = 1;
         self.albedo = None;
         self.started = Some(Instant::now());
-        let layout = match &self.fitted {
-            Some((version, spacing, layout))
-                if *version == geometry.version && *spacing == settings.spacing =>
-            {
-                layout.clone()
-            }
-            _ => {
-                let started = Instant::now();
-                let Some(layout) = Layout::fit(geometry, settings.spacing) else {
-                    return;
-                };
-                debug!(
-                    "GI layout fitted in {:.2} s",
-                    started.elapsed().as_secs_f32()
-                );
-                self.fitted = Some((geometry.version, settings.spacing, layout.clone()));
-                layout
-            }
-        };
+        let Prepared { layout, cached } = prepared;
         if self.layout.as_ref() != Some(&layout) {
             self.replace_volume(layout, intensity, commands, images, shared);
         }
-        self.load_cache(settings, shared);
-    }
-
-    /// The cache key for the current inputs and layout.
-    fn cache_key(&self) -> Option<Vec<u8>> {
-        let mut parts = self.inputs?.bytes();
-        parts.extend(self.layout.as_ref()?.bytes());
-        Some(cache::key(&parts))
-    }
-
-    /// Takes the saved bake when it matches, finishing the bake at once.
-    fn load_cache(&mut self, settings: &GiSettings, shared: &SharedInner) {
-        let Some(key) = self.cache_key() else {
-            return;
-        };
-        let started = Instant::now();
-        let Some((data, valid)) = cache::load(&key) else {
+        let Some((data, valid)) = cached else {
             return;
         };
         let mut guard = shared.volume.write().unwrap();
@@ -386,14 +407,12 @@ impl Baker {
         let len = volume.len() as u32;
         drop(guard);
         shared.uploads.lock().unwrap().slots.extend(0..len);
+        self.initial_upload = true;
         self.quick_done = true;
         self.pass = settings.bounces + 1;
         self.baked.fill(self.generation);
         self.started = None;
-        info!(
-            "GI loaded from the cache in {:.2} s",
-            started.elapsed().as_secs_f32()
-        );
+        info!("GI loaded from the cache");
     }
 
     fn replace_volume(
@@ -429,6 +448,7 @@ impl Baker {
         image.sampler = ImageSampler::linear();
         let image = images.add(image);
         let bundle = (
+            Visibility::Hidden,
             LightProbe {
                 falloff: Vec3::splat(0.01),
             },
@@ -464,6 +484,7 @@ impl Baker {
             }
             None => self.entity = Some(commands.spawn(bundle).id()),
         }
+        self.initial_upload = true;
         self.quick_done = false;
     }
 

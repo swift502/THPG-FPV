@@ -424,6 +424,17 @@ pub(super) struct Uploads {
     pub slots: Vec<u32>,
 }
 
+impl Uploads {
+    /// A restored cache can contain over 14,000 writes. Limit the cost per frame.
+    fn take_batch(&mut self) -> Vec<u32> {
+        const LIMIT: usize = 384;
+        if self.slots.len() <= LIMIT {
+            return std::mem::take(&mut self.slots);
+        }
+        self.slots.drain(..LIMIT).collect()
+    }
+}
+
 /// Writes the brick index and changed blocks into the volume's texture.
 pub(super) fn upload(
     shared: Res<Shared>,
@@ -442,7 +453,7 @@ pub(super) fn upload(
         (
             uploads.serial,
             std::mem::take(&mut uploads.index),
-            std::mem::take(&mut uploads.slots),
+            uploads.take_batch(),
             gpu,
         )
     };
@@ -483,5 +494,27 @@ pub(super) fn upload(
     for slot in slots {
         let (origin, bytes) = volume.block(slot);
         write(origin, size, bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_uploads_span_frames_without_dropping_bricks() {
+        let mut uploads = Uploads {
+            slots: (0..14_378).collect(),
+            ..default()
+        };
+        let mut sent = uploads.take_batch();
+        assert!(!uploads.slots.is_empty());
+        uploads.slots.push(14_378);
+        while !uploads.slots.is_empty() {
+            let batch = uploads.take_batch();
+            assert!(!batch.is_empty());
+            sent.extend(batch);
+        }
+        assert!(sent.into_iter().eq(0..14_379));
     }
 }

@@ -17,7 +17,7 @@ use bevy::{
     camera::primitives::Aabb,
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     gltf::GltfMaterialName,
-    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
+    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
     prelude::*,
     shape::Aabb3d,
     text::FontSize,
@@ -279,6 +279,8 @@ fn probe(
     };
     let filter = |e: Entity| meshes.contains(e);
     let settings = MeshRayCastSettings::default()
+        // Hidden zones stay extracted for pipeline warmup. Pick only shown geometry.
+        .with_visibility(RayCastVisibility::Visible)
         .with_filter(&filter)
         .never_early_exit();
     let hits = ray_cast.cast_ray(ray, &settings);
