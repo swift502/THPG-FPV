@@ -4,7 +4,11 @@
 //! They are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose `THPG_*`
 //! override is set keeps the override. Screenshot runs neither load nor save them. Timed benchmarks load but never save.
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    anti_alias::dlss::{DlssPerfQualityMode, DlssSuperResolutionSupported},
+    ecs::system::SystemParam,
+    prelude::*,
+};
 
 use crate::{
     fpv::audio::AudioSettings,
@@ -29,6 +33,7 @@ pub(crate) enum Setting {
     FpsCap,
     Vsync,
     AntiAliasing,
+    DlssMode,
     Anisotropy,
     ShadowCascades,
     Water,
@@ -71,11 +76,12 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 18] = [
+    pub const ALL: [Setting; 19] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
         Setting::AntiAliasing,
+        Setting::DlssMode,
         Setting::Anisotropy,
         Setting::ShadowCascades,
         Setting::Water,
@@ -102,7 +108,22 @@ impl Setting {
                 Some("THPG_FPS_CAP"),
                 Choice(&["Off", "60", "120", "144", "165", "240"]),
             ),
-            Setting::AntiAliasing => ("anti_aliasing", None, Choice(&["Off", "FXAA", "SMAA"])),
+            Setting::AntiAliasing => (
+                "anti_aliasing",
+                Some("THPG_AA"),
+                Choice(&["Off", "FXAA", "SMAA", "DLSS"]),
+            ),
+            Setting::DlssMode => (
+                "dlss_mode",
+                Some("THPG_DLSS_MODE"),
+                Choice(&[
+                    "Ultra Performance",
+                    "Performance",
+                    "Balanced",
+                    "Quality",
+                    "DLAA",
+                ]),
+            ),
             Setting::Anisotropy => (
                 "anisotropic_filtering",
                 None,
@@ -182,8 +203,19 @@ const EV: Kind = slider(-3.0, 3.0, 0.1, |v| {
 // The values behind the choices, in the order of their labels.
 const WINDOW_MODES: [WindowChoice; 2] = [WindowChoice::Windowed, WindowChoice::Fullscreen];
 const FPS_CAPS: [u32; 6] = [0, 60, 120, 144, 165, 240];
-const ANTI_ALIASING: [AntiAliasing; 3] =
-    [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
+const ANTI_ALIASING: [AntiAliasing; 4] = [
+    AntiAliasing::Off,
+    AntiAliasing::Fxaa,
+    AntiAliasing::Smaa,
+    AntiAliasing::Dlss,
+];
+const DLSS_MODES: [DlssPerfQualityMode; 5] = [
+    DlssPerfQualityMode::UltraPerformance,
+    DlssPerfQualityMode::Performance,
+    DlssPerfQualityMode::Balanced,
+    DlssPerfQualityMode::Quality,
+    DlssPerfQualityMode::Dlaa,
+];
 const ANISOTROPY: [u16; 5] = [1, 2, 4, 8, 16];
 /// Off, then Low to High.
 const SHADOW_CASCADES: [u32; 4] = [0, 2, 3, 4];
@@ -227,6 +259,7 @@ impl Value {
 /// The resources behind the settings.
 #[derive(SystemParam)]
 pub(crate) struct Settings<'w> {
+    dlss: Option<Res<'w, DlssSuperResolutionSupported>>,
     display: ResMut<'w, DisplaySettings>,
     hud: ResMut<'w, HudSettings>,
     ev: ResMut<'w, ExposureCompensation>,
@@ -250,6 +283,14 @@ macro_rules! put {
 }
 
 impl Settings<'_> {
+    pub fn enabled(&self, s: Setting, i: usize) -> bool {
+        s != Setting::AntiAliasing || ANTI_ALIASING[i] != AntiAliasing::Dlss || self.dlss.is_some()
+    }
+
+    pub fn using_dlss(&self) -> bool {
+        self.display.anti_aliasing == AntiAliasing::Dlss
+    }
+
     pub fn get(&self, s: Setting) -> Value {
         use Value::*;
         let display = &self.display;
@@ -258,6 +299,7 @@ impl Settings<'_> {
             Setting::Vsync => Bool(display.vsync),
             Setting::FpsCap => Choice(index(&FPS_CAPS, &display.fps_cap)),
             Setting::AntiAliasing => Choice(index(&ANTI_ALIASING, &display.anti_aliasing)),
+            Setting::DlssMode => Choice(index(&DLSS_MODES, &display.dlss_mode)),
             Setting::Anisotropy => Choice(index(&ANISOTROPY, &self.anisotropy.0)),
             Setting::ShadowCascades => Choice(index(
                 &SHADOW_CASCADES,
@@ -296,6 +338,7 @@ impl Settings<'_> {
     pub fn set(&mut self, s: Setting, value: Value) {
         use Value::*;
         let value = match (s.spec().kind, value) {
+            (Kind::Choice(_), Choice(i)) if !self.enabled(s, i) => return,
             (Kind::Slider { min, max, step, .. }, Number(v)) => {
                 Number(((v / step).round() * step).clamp(min, max))
             }
@@ -307,6 +350,7 @@ impl Settings<'_> {
             (Setting::Vsync, Bool(on)) => put!(display.vsync, on),
             (Setting::FpsCap, Choice(i)) => put!(display.fps_cap, FPS_CAPS[i]),
             (Setting::AntiAliasing, Choice(i)) => put!(display.anti_aliasing, ANTI_ALIASING[i]),
+            (Setting::DlssMode, Choice(i)) => put!(display.dlss_mode, DLSS_MODES[i]),
             (Setting::Anisotropy, Choice(i)) => put!(self.anisotropy.0, ANISOTROPY[i]),
             (Setting::ShadowCascades, Choice(i)) => {
                 put!(display.shadow_cascades, SHADOW_CASCADES[i])
@@ -391,6 +435,12 @@ impl Settings<'_> {
 }
 
 pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<ScreenshotRequest>>) {
+    // AA overrides also work for report reproductions, which skip config.ini.
+    for s in [Setting::AntiAliasing, Setting::DlssMode] {
+        if let Some(text) = s.spec().env.and_then(|key| std::env::var(key).ok()) {
+            settings.load(s, &text);
+        }
+    }
     if screenshot.is_some() {
         return;
     }
@@ -432,5 +482,86 @@ pub(super) fn save_settings(
         if let Err(e) = crate::config::set("settings", &entries) {
             warn!("saving the settings: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{
+        UiFonts,
+        menu::{controls, setup},
+    };
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::ui::InteractionDisabled;
+
+    fn dlss_row(world: &mut World) -> Display {
+        world.run_system_once(controls::sync).unwrap();
+        world
+            .query::<(&controls::Part, &Node)>()
+            .iter(world)
+            .find(|(part, _)| matches!(part, controls::Part::DlssRow))
+            .unwrap()
+            .1
+            .display
+    }
+
+    #[test]
+    fn dlss_requires_support_and_remembers_its_mode() {
+        let mut world = World::new();
+        world.init_resource::<DisplaySettings>();
+        world.init_resource::<HudSettings>();
+        world.init_resource::<ExposureCompensation>();
+        world.insert_resource(SunAngles::DEFAULT);
+        world.init_resource::<GiSettings>();
+        world.init_resource::<AudioSettings>();
+        world.init_resource::<VideoEffect>();
+        world.init_resource::<Anisotropy>();
+        world.init_resource::<WaterQuality>();
+        world.init_resource::<DroneSettings>();
+        world.insert_resource(UiFonts {
+            regular: default(),
+            semibold: default(),
+            icons: default(),
+        });
+        world.run_system_once(setup).unwrap();
+        world.run_system_once(controls::disable_options).unwrap();
+        assert_eq!(
+            world
+                .query_filtered::<&controls::DropdownOption, With<InteractionDisabled>>()
+                .iter(&world)
+                .count(),
+            1
+        );
+        world
+            .run_system_once(|mut settings: Settings| {
+                settings.load(Setting::AntiAliasing, "DLSS");
+                assert_eq!(settings.shown(Setting::AntiAliasing), "SMAA");
+                assert!(!settings.using_dlss());
+            })
+            .unwrap();
+        assert_eq!(dlss_row(&mut world), Display::None);
+        world.insert_resource(DlssSuperResolutionSupported);
+        world
+            .run_system_once(|mut settings: Settings| {
+                assert_eq!(settings.shown(Setting::AntiAliasing), "SMAA");
+                assert!(!Setting::DlssMode.options().contains(&"Auto"));
+                settings.load(Setting::DlssMode, "Auto");
+                settings.load(Setting::AntiAliasing, "DLSS");
+                assert!(settings.using_dlss());
+                assert_eq!(settings.shown(Setting::DlssMode), "Balanced");
+                settings.load(Setting::DlssMode, "performance");
+                assert_eq!(settings.display.dlss_mode, DlssPerfQualityMode::Performance);
+            })
+            .unwrap();
+        assert_eq!(dlss_row(&mut world), Display::Flex);
+        world
+            .run_system_once(|mut settings: Settings| {
+                settings.load(Setting::AntiAliasing, "FXAA");
+                assert!(!settings.using_dlss());
+                assert_eq!(settings.saved(Setting::DlssMode), "Performance");
+            })
+            .unwrap();
+        assert_eq!(dlss_row(&mut world), Display::None);
     }
 }

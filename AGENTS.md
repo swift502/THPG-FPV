@@ -26,6 +26,8 @@ The release is one exe on GitHub Releases, built from main and published by the 
 
 ## Commands
 
+Windows x64 builds use Bevy's DLSS feature. Set `DLSS_SDK` to NVIDIA/DLSS v310.9.1, `VULKAN_SDK` to the Vulkan SDK and `LIBCLANG_PATH` to LLVM's bin directory. The release workflow supplies these. Play extracts the embedded Super Resolution DLL and notices into `cache\dlss`, also for existing installs. No SDK is needed at runtime.
+
 All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-Cargo` (cargo on PATH, else rustup's default location); dot-source it first.
 
 ```powershell
@@ -49,6 +51,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 | Variable | Effect |
 | --- | --- |
 | `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target), in free camera |
+| `THPG_AA=DLSS`, `THPG_DLSS_MODE=Balanced` | AA and DLSS mode by menu label, including screenshot runs. Defaults are SMAA and Balanced. DLSS requires Bevy's runtime support flag. |
 | `THPG_EV=1.5` | absolute exposure compensation (default -1.7). The menu shows offsets from -1.7 for Exposure and from -3.5 for Darkness exposure, with positive offsets lowering the metering floor. |
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
@@ -77,7 +80,7 @@ src/                  Bevy app
     layers.rs         the game's layered materials (extension of StandardMaterial, bindless)
     water.rs          still water (waves, Fresnel, refracted bed fading with depth, screen-space reflections) and sloped water
     sky.rs            atmosphere, sun, cascaded shadows
-    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (frame cap, anti-aliasing: FXAA / SMAA at High, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
+    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (frame cap, anti-aliasing: FXAA / SMAA at High or DLSS Super Resolution, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
     gi/               baked GI: CPU ray-traced irradiance volume (geometry, albedo, trace, bake, schedule, volume, cache), progress in GiProgress
   shaders/            every WESL shader, embedded by mod.rs (paths as consts there)
     layers.wesl       layered materials; layers_prepass.wesl: their cut-out in prepass / shadows
@@ -156,6 +159,8 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 - `patches/wgpu-core` (30.0.2): dedupes bind group merge / init per pass in `src/command/pass.rs`. Worth ~20% FPS; without it the render thread is the bottleneck.
 - `patches/bevy_pbr` (0.20.1): irradiance volumes read the app's sparse GI texture, blending the 8 nearest probes by hand with depth-moment visibility (`src/light_probe/irradiance_volume.wesl`; its `BRICK` matches `render::gi::volume::BRICK`), and also occlude environment-map reflections (`src/render/pbr_functions.wesl`); `StandardMaterial` draws both faces in directional shadow passes, without its depth bias (`src/pbr_material.rs`).
 - `patches/bevy_post_process` (0.20.1): bloom applies its threshold per sample before the first downsample's firefly (Karis) average (`src/bloom/bloom.wesl`); otherwise the average caps the sun near the sky's brightness and no threshold separates them. The first downsample also clamps to 0, not Bevy's 0.0001 floor, which added a haze to the whole image whatever the threshold, visible in dark scenes.
+
+The DLSS viewport also applies to the transmission pass (`bevy_pbr/src/transmission/node.rs`). Motion blur scales its depth and velocity lookups to that viewport after upscaling (`bevy_post_process/src/motion_blur/`).
 
 ## Reports
 

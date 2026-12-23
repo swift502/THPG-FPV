@@ -78,7 +78,13 @@ fn main() {
 }
 
 fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
+    if let Err(e) = setup::dlss::install() {
+        eprintln!("DLSS runtime unavailable: {e}");
+    }
     let mut app = App::new();
+    app.insert_resource(bevy::anti_alias::dlss::DlssProjectId(
+        bevy::asset::uuid::uuid!("79d7c635-c69e-43b9-841d-fb69cccc36f5"),
+    ));
     app.add_plugins((
         DefaultPlugins
             .set(AssetPlugin {

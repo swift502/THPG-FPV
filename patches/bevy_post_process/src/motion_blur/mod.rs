@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
-use bevy_camera::{Camera, Camera3d};
+use bevy_camera::{Camera, Camera3d, MainPassResolutionOverride};
 use bevy_core_pipeline::{
     prepass::{MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
@@ -20,8 +20,9 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs,
     system::{Query, Res},
 };
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use bevy_render::{
+    GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
     diagnostic::RecordDiagnostics,
     extract_component::{
         ComponentUniforms, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
@@ -33,8 +34,7 @@ use bevy_render::{
     },
     renderer::{RenderContext, ViewQuery},
     sync_component::SyncComponent,
-    view::{prepare_view_targets, Msaa, ViewDepthStencilTexture, ViewTarget},
-    GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
+    view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, prepare_view_targets},
 };
 
 pub mod pipeline;
@@ -128,8 +128,7 @@ impl ExtractComponent<RenderApp> for MotionBlur {
         Some(MotionBlurUniform {
             shutter_angle: item.shutter_angle,
             samples: item.samples,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-            _webgl2_padding: Default::default(),
+            prepass_scale: bevy_math::Vec2::ONE,
         })
     }
 }
@@ -139,9 +138,8 @@ impl ExtractComponent<RenderApp> for MotionBlur {
 pub struct MotionBlurUniform {
     shutter_angle: f32,
     samples: u32,
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-    // WebGL2 structs must be 16 byte aligned.
-    _webgl2_padding: bevy_math::Vec2,
+    // THPG patch: DLSS upscales colour before motion blur, but not depth or velocity.
+    prepass_scale: bevy_math::Vec2,
 }
 
 /// Adds support for per-object motion blur to the app. See [`MotionBlur`] for details.
@@ -269,9 +267,18 @@ pub fn motion_blur(
 }
 
 fn prepare_view_depth_texture_usages_for_motion_blur(
-    mut view_targets: Query<&mut Camera3d, With<MotionBlurUniform>>,
+    mut view_targets: Query<(
+        &mut Camera3d,
+        &mut MotionBlurUniform,
+        &ExtractedView,
+        Option<&MainPassResolutionOverride>,
+    )>,
 ) {
-    for mut camera in view_targets.iter_mut() {
+    for (mut camera, mut settings, view, resolution) in view_targets.iter_mut() {
         camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        if let Some(size) = resolution {
+            settings.prepass_scale = size.0.as_vec2()
+                / bevy_math::Vec2::new(view.viewport.z as f32, view.viewport.w as f32);
+        }
     }
 }
