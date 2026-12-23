@@ -2,6 +2,7 @@
 //! the GitHub release pinned in [`LIBFPV_VERSION`] and checked against its hashes. Each is built in a temporary folder beside its place and swapped in when complete,
 //! so a failed or cancelled setup never leaves half of one. Used by the launcher and `--install-libfpv`.
 
+pub mod dlss;
 pub mod launcher;
 
 use std::{

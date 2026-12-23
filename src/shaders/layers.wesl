@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_bindings::mesh,
     mesh_functions,
-    mesh_view_bindings::globals,
+    mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -85,42 +85,12 @@ struct LayerIndices {
 }
 
 // texture k: 0 base, 1/2 layer 0 colour/mask, 3/4 layer 1, 5/6 layer 2, 7 alpha mask, 8 normal map
-fn sample(slot: u32, k: u32, uv: vec2<f32>) -> vec4<f32> {
-@if(BINDLESS) {
-    let t = layer_indices[slot];
-    var tex = t.base;
-    var smp = t.base_sampler;
-    switch k {
-        case 1u: { tex = t.layer0; smp = t.layer0_sampler; }
-        case 2u: { tex = t.mask0; smp = t.mask0_sampler; }
-        case 3u: { tex = t.layer1; smp = t.layer1_sampler; }
-        case 4u: { tex = t.mask1; smp = t.mask1_sampler; }
-        case 5u: { tex = t.layer2; smp = t.layer2_sampler; }
-        case 6u: { tex = t.mask2; smp = t.mask2_sampler; }
-        case 7u: { tex = t.alpha_mask; smp = t.alpha_mask_sampler; }
-        case 8u: { tex = t.normal; smp = t.normal_sampler; }
-        default: {}
-    }
-    return textureSample(bindless_textures_2d[tex], bindless_samplers_filtering[smp], uv);
-}
-@else {
-    switch k {
-        case 1u: { return textureSample(layer0_texture, layer0_sampler, uv); }
-        case 2u: { return textureSample(mask0_texture, mask0_sampler, uv); }
-        case 3u: { return textureSample(layer1_texture, layer1_sampler, uv); }
-        case 4u: { return textureSample(mask1_texture, mask1_sampler, uv); }
-        case 5u: { return textureSample(layer2_texture, layer2_sampler, uv); }
-        case 6u: { return textureSample(mask2_texture, mask2_sampler, uv); }
-        case 7u: { return textureSample(alpha_mask_texture, alpha_mask_sampler, uv); }
-        case 8u: { return textureSample(normal_texture, normal_sampler, uv); }
-        default: { return textureSample(base_texture, base_sampler, uv); }
-    }
-}
-}
-
 // Inside per-material branches, implicit derivatives are not allowed: the UV gradients come from
 // `Grads`, taken in uniform control flow, so mip selection and anisotropic filtering still work.
-fn sample_grad(slot: u32, k: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+fn sample_grad(slot: u32, k: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let mip_scale = exp2(view.mip_bias);
+    let ddx = dx * mip_scale;
+    let ddy = dy * mip_scale;
 @if(BINDLESS) {
     let t = layer_indices[slot];
     var tex = t.base;
@@ -333,7 +303,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     let params = get_params(slot);
 
-    let base = sample(slot, 0u, address(slot, 0u, (uv_set(in, params.base.x) + wibble(params.wibble)) * params.base.y, params.base.z));
+    let base_uv = address(slot, 0u, (uv_set(in, params.base.x) + wibble(params.wibble)) * params.base.y, params.base.z);
+    let base = sample_grad(slot, 0u, base_uv, dpdx(base_uv), dpdy(base_uv));
     // derivatives in uniform control flow, for the normal map below
     let normal_uv = uv_set(in, params.normal.x) * params.normal.y;
     let dp1 = dpdx(in.world_position.xyz);

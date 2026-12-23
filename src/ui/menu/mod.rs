@@ -34,7 +34,10 @@ pub fn plugin(app: &mut App) {
         .init_resource::<MenuTab>()
         .init_resource::<UiFonts>()
         .add_plugins(controls::plugin)
-        .add_systems(Startup, (setup, load_settings))
+        .add_systems(
+            Startup,
+            (setup, load_settings, controls::disable_options.after(setup)),
+        )
         .add_systems(Last, settings::save_settings.before(crate::fpv::terminate))
         .add_systems(
             PreUpdate,
@@ -252,6 +255,15 @@ fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
 fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Quality");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
+    p.spawn((
+        controls::Part::DlssRow,
+        Node {
+            display: Display::None,
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+    ))
+    .with_children(|row| dropdown(row, f, Setting::DlssMode, "DLSS mode"));
     dropdown(p, f, Setting::GiRays, "Global illumination");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
     dropdown(p, f, Setting::Water, "Water");

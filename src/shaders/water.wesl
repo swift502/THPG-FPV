@@ -16,7 +16,7 @@ import bevy_pbr::{
         pbr_fragment::pbr_input_from_standard_material,
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
         mesh_view_bindings::{view, globals, view_transmission_texture, view_transmission_sampler},
-        view_transformations::{position_world_to_ndc, position_ndc_to_world, frag_coord_to_ndc, ndc_to_uv, uv_to_ndc},
+        view_transformations::{position_world_to_ndc, position_ndc_to_world, uv_to_ndc},
         pbr_lighting as lighting,
         pbr_lighting::LAYER_BASE,
         clustered_forward,
@@ -167,15 +167,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let fresnel = F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0);
 
     // below the surface
-    let ndc = frag_coord_to_ndc(in.position);
-    let uv = ndc_to_uv(ndc.xy);
+    // DLSS renders into the top left of full-size depth and transmission textures.
+    let size = view.main_pass_viewport.zw;
+    let scene_scale = size / view.viewport.zw;
+    let uv = in.position.xy / size;
     var bed = vec3(0.0);
     var transmittance = vec3(0.0);
     var sample_uv = uv;
 @if(DEPTH_PREPASS) {
-    let size = vec2<f32>(textureDimensions(depth_prepass_texture));
     let d0 = textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0);
-    let bed0 = position_ndc_to_world(vec3(ndc.xy, d0));
+    let bed0 = position_ndc_to_world(vec3(uv_to_ndc(uv), d0));
     // offset by the waves' slope seen from the camera, stronger where the water is deeper (up to a metre)
     let depth_below = select(10.0, max(P.y - bed0.y, 0.0), d0 > 0.0);
     let n_view = (view.view_from_world * vec4(N - up, 0.0)).xy;
@@ -191,7 +192,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let floor = position_ndc_to_world(vec3(uv_to_ndc(sample_uv), d));
     let path = select(1.0e4, distance(floor, P) + max(P.y - floor.y, 0.0) * 1.5, d > 0.0);
     transmittance = exp(-water.extinction.rgb * path);
-    bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, sample_uv, 0.0).rgb;
+    bed = textureSampleLevel(view_transmission_texture, view_transmission_sampler, sample_uv * scene_scale, 0.0).rgb;
 }
 
     // lighting: the scattered light as a diffuse colour, the bed as emissive light (already exposed: alpha 0)
@@ -208,7 +209,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(DEPTH_PREPASS) {
     if water.flow.w > 0.5 {
         let R = reflect(-V, N);
-        var march = depth_ray_march_new_from_depth(vec2<f32>(textureDimensions(depth_prepass_texture)));
+        var march = depth_ray_march_new_from_depth(size);
         depth_ray_march_from_cs(&march, position_world_to_ndc(P));
         depth_ray_march_to_ws_dir(&march, R);
         march.linear_steps = 32u;
@@ -224,7 +225,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let fade = smoothstep(0.0, 0.08, edge.x) * smoothstep(0.0, 0.08, edge.y)
                 * (1.0 - smoothstep(0.35, 0.45, perceptual_roughness));
             let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-            let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv, 0.0).rgb;
+            let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv * scene_scale, 0.0).rgb;
             let sky = sky_reflection(P, N, V, perceptual_roughness);
             colour = vec4(max(colour.rgb + fade * (scene * (F0 * F_ab.x + F_ab.y) - sky), vec3(0.0)), colour.a);
         }

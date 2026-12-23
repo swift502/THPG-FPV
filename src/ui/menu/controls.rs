@@ -5,7 +5,7 @@
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
-    ui::Checked,
+    ui::{Checked, InteractionDisabled},
     ui_widgets::{
         Activate, Button as WButton, Checkbox, Slider, SliderRange, SliderStep, SliderThumb,
         SliderValue, TrackClick, ValueChange,
@@ -35,6 +35,7 @@ pub(super) struct ValueLabel(Setting);
 /// The moving parts of a setting's toggle or slider.
 #[derive(Component)]
 pub(super) enum Part {
+    DlssRow,
     Knob(Setting),
     Fill(Setting),
     Thumb(Setting),
@@ -53,6 +54,22 @@ pub(super) struct DropdownOption(Setting, usize);
 /// An option's text, lit while it is the setting's value.
 #[derive(Component)]
 pub(super) struct OptionText(Setting, usize);
+
+/// GPU support is known by Startup. Disabled options stay visible without hover feedback.
+pub(super) fn disable_options(
+    mut commands: Commands,
+    settings: Settings,
+    options: Query<(Entity, &DropdownOption)>,
+) {
+    for (entity, &DropdownOption(s, i)) in &options {
+        if !settings.enabled(s, i) {
+            commands
+                .entity(entity)
+                .insert(InteractionDisabled)
+                .remove::<HoverBg>();
+        }
+    }
+}
 
 pub(super) fn plugin(app: &mut App) {
     app.add_observer(on_toggle)
@@ -334,6 +351,16 @@ pub(super) fn sync(
     }
     for (part, mut node) in &mut parts {
         match *part {
+            Part::DlssRow => {
+                let display = if settings.using_dlss() {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                if node.display != display {
+                    node.display = display;
+                }
+            }
             Part::Knob(s) => {
                 let inset = (TOGGLE_H - KNOB) / 2.0;
                 let on = settings.get(s).on();
@@ -364,7 +391,13 @@ pub(super) fn sync(
     }
     for (&OptionText(s, i), mut color) in &mut options {
         let selected = settings.get(s).choice() == i;
-        color.set_if_neq(TextColor(if selected { ACCENT } else { TEXT }));
+        color.set_if_neq(TextColor(if !settings.enabled(s, i) {
+            MUTED
+        } else if selected {
+            ACCENT
+        } else {
+            TEXT
+        }));
     }
 }
 

@@ -36,18 +36,25 @@ const TITLE_BAR: f32 = 32.0;
 
 pub fn run() {
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "THPG FPV".into(),
-                resolution: (640, 480).into(),
-                resizable: false,
-                decorations: false,
-                // v-sync waits stall Windows' move loop: dragging the window stutters
-                present_mode: PresentMode::AutoNoVsync,
-                ..default()
-            }),
-            ..default()
-        }))
+        // The launcher has no 3D view and needs neither NGX nor its Vulkan extensions.
+        .add_plugins(
+            DefaultPlugins
+                .build()
+                .disable::<bevy::anti_alias::dlss::DlssInitPlugin>()
+                .disable::<bevy::anti_alias::AntiAliasPlugin>()
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "THPG FPV".into(),
+                        resolution: (640, 480).into(),
+                        resizable: false,
+                        decorations: false,
+                        // v-sync waits stall Windows' move loop: dragging the window stutters
+                        present_mode: PresentMode::AutoNoVsync,
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
         .add_plugins(crate::ui::window_icon::plugin)
         .insert_resource(ClearColor(PANEL))
         // about 60 frames a second, sooner on input, so the launcher doesn't spin without v-sync

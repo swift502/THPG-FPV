@@ -32,10 +32,31 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # dlss_wgpu 6.0.1 uses bindgen and the Vulkan headers. Embed only the release SR runtime.
+      - uses: actions/checkout@v7
+        with:
+          repository: NVIDIA/DLSS
+          ref: 374959484e79a640feaba44c93ac8cfb0a03f5b5 # v310.9.1
+          path: sdk/dlss
+          sparse-checkout: |
+            include
+            lib/Windows_x86_64/x64
+            lib/Windows_x86_64/rel
+      - uses: actions/checkout@v7
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: v1.4.321
+          path: sdk/vulkan
+          sparse-checkout: include
+
       - uses: Swatinem/rust-cache@v2
 
       # without the default `dev` feature: no report mode or data file editing in the published exe
       - name: Build
+        env:
+          DLSS_SDK: ${{ github.workspace }}\sdk\dlss
+          VULKAN_SDK: ${{ github.workspace }}\sdk\vulkan
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: cargo build --release --locked --no-default-features
 
       - name: Publish
