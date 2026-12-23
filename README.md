@@ -20,4 +20,3 @@ AI-developed [libfpv](https://github.com/hammerill/libfpv) drone simulator set i
 ## ToDo
 
 - implement teleport triggers from the original game
-- improve performance
