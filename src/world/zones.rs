@@ -6,7 +6,7 @@
 //!
 //! `zone_display.json` (also in `data/`) says, for each segment the camera is in, how every segment draws: off, its
 //! LOD shell, full detail or both. Segments missing from it draw only themselves, in full detail. Zones that are part of a
-//! segment (`lod_parent`) go with it. A segment that's off doesn't collide either (`drone.rs`).
+//! segment (`lod_parent`) go with it. Off disables collision except at a nearby portal’s destination.
 //!
 //! Zone mode (dev builds; Z in free camera, the drone turns it off) shows the table's row for the segment the camera
 //! is in: Up / Down pick a segment, Left / Right change how it draws, Enter gives the camera's cell to the picked
@@ -27,7 +27,12 @@ pub fn plugin(app: &mut App) {
         .insert_resource(ZoneDisplay::load())
         .insert_resource(CellGrid(grid))
         .init_resource::<CurrentZone>()
-        .add_systems(Update, (locate, apply).chain());
+        .add_systems(
+            PostUpdate,
+            (locate, apply)
+                .chain()
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        );
     #[cfg(feature = "dev")]
     app.init_resource::<Panel>()
         .add_systems(Startup, spawn_panel)
@@ -36,7 +41,7 @@ pub fn plugin(app: &mut App) {
             |mut p: ResMut<Panel>| p.open = false,
         )
         .add_systems(
-            Update,
+            PostUpdate,
             (
                 edit.run_if(crate::ui::menu::controls_active)
                     .run_if(in_state(crate::fpv::drone::CamMode::Free)),
@@ -165,7 +170,7 @@ impl ZoneDisplay {
 #[derive(Resource, Default, PartialEq)]
 pub struct CurrentZone(pub Option<usize>);
 
-/// Per segment: whether it collides (it isn't off). Read by `drone.rs`.
+/// Per segment: whether it collides, including nearby portals' destinations. Read by `drone.rs`.
 #[derive(Resource, PartialEq)]
 pub struct ZoneCollision(pub Vec<bool>);
 
@@ -303,16 +308,18 @@ struct CellGrid(Option<Grid>);
 /// Finds the camera's segment.
 fn locate(
     cells: Res<CellGrid>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<&Transform, With<Camera3d>>,
     mut current: ResMut<CurrentZone>,
 ) {
-    let zone = cells.0.as_ref().and_then(|g| g.at(camera.translation()));
+    let zone = cells.0.as_ref().and_then(|g| g.at(camera.translation));
     current.set_if_neq(CurrentZone(zone));
 }
 
 /// Shows each zone's full-detail scene or LOD shell (or neither) as the table says for the camera's segment.
 fn apply(
     current: Res<CurrentZone>,
+    portals: Res<super::portals::Portals>,
+    camera: Single<&Transform, With<Camera3d>>,
     display: Res<ZoneDisplay>,
     segments: Res<Segments>,
     mut collision: ResMut<ZoneCollision>,
@@ -338,11 +345,18 @@ fn apply(
             Visibility::Hidden
         });
     }
-    collision.set_if_neq(ZoneCollision(
-        (0..segments.names.len())
-            .map(|s| mode(s) != ZoneMode::Off)
-            .collect(),
-    ));
+    // libfpv can cross between frames. Make the far side solid before the camera swaps zones.
+    let mut solid: Vec<_> = (0..segments.names.len())
+        .map(|s| mode(s) != ZoneMode::Off)
+        .collect();
+    for (entry, exit, size) in portals.directions() {
+        if camera.translation.distance_squared(entry.position.into()) < (size + 5.0).powi(2)
+            && let Some(s) = segments.of(&exit.zone)
+        {
+            solid[s] = true;
+        }
+    }
+    collision.set_if_neq(ZoneCollision(solid));
 }
 
 // --- zone mode: the table's and the grid's editor
@@ -479,7 +493,7 @@ fn edit(
     segments: Res<Segments>,
     mut display: ResMut<ZoneDisplay>,
     mut grid: ResMut<CellGrid>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<&Transform, With<Camera3d>>,
 ) {
     if keys.just_pressed(KeyCode::KeyZ) {
         panel.open = !panel.open;
@@ -495,7 +509,7 @@ fn edit(
         panel.selected = (panel.selected + count - 1) % count;
     }
     if keys.just_pressed(KeyCode::Enter) {
-        let (cell, s) = (cell_of(camera.translation()), panel.selected as u8);
+        let (cell, s) = (cell_of(camera.translation), panel.selected as u8);
         let grid = grid.0.get_or_insert_with(|| Grid {
             min: cell,
             dims: UVec3::ONE,
@@ -528,7 +542,7 @@ fn show_panel(
     current: Res<CurrentZone>,
     segments: Res<Segments>,
     display: Res<ZoneDisplay>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<&Transform, With<Camera3d>>,
     mut gizmos: Gizmos,
     mut parts: Query<(
         &PanelPart,
@@ -539,7 +553,7 @@ fn show_panel(
     )>,
 ) {
     let open = panel.open;
-    let cell = cell_of(camera.translation());
+    let cell = cell_of(camera.translation);
     if open {
         gizmos.aabb_3d(
             bevy::shape::Aabb3d::new((cell.as_vec3() + 0.5) * CELL, Vec3::splat(CELL / 2.0)),

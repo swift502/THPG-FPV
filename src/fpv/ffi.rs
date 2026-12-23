@@ -11,6 +11,7 @@ use bevy::log::error;
 pub const ABI_VERSION: u32 = 1;
 
 pub const INIT_VIDEO_FEED: u32 = 1 << 4;
+pub const DRONE_REPLAY: u32 = 1 << 13;
 pub const MATERIAL_NO_COLLISION: u32 = 1 << 1;
 pub const TEXTURE_OVERLAY_FONT: u64 = 1;
 pub const TEXTURE_OSD_FONT: u64 = 2;
@@ -57,6 +58,17 @@ pub struct GlobalConfig {
     pub host_url: *const c_char,
     pub host_title: *const c_char,
 }
+
+#[repr(C)]
+pub struct Portal {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub half_width: f32,
+    pub half_height: f32,
+}
+
+/// fpv_portal_link is two consecutive portals.
+pub type PortalLink = [Portal; 2];
 
 #[repr(C)]
 pub struct Material {
@@ -231,6 +243,10 @@ pub struct Frame {
     pub camera_kind: u32,
     pub reserved: FpvCamera,
     pub ghost: Ghost,
+    // libfpv 1.10 returns its full struct_size. The next tick reuses this buffer.
+    pub osd_canvas_cols: u32,
+    pub osd_canvas_rows: u32,
+    pub osd_canvas: [u8; 60 * 22],
 }
 
 impl Frame {
@@ -286,11 +302,12 @@ pub struct Texture {
     pub revision: u32,
 }
 
-// Checked against libfpv.h 1.9.1 (x64) with clang.
+// libfpv.h 1.10.0 (x64).
 const _: () = {
     use std::mem::offset_of;
     assert!(size_of::<GlobalConfig>() == 104);
     assert!(offset_of!(GlobalConfig, flags) == 68);
+    assert!(size_of::<PortalLink>() == 72);
     assert!(size_of::<FpvMesh>() == 48);
     assert!(size_of::<DroneDesc>() == 56);
     assert!(size_of::<FpvCamera>() == 88);
@@ -298,15 +315,17 @@ const _: () = {
     assert!(size_of::<Impact>() == 44);
     assert!(size_of::<VideoFeed>() == 2680);
     assert!(size_of::<Ghost>() == 136);
-    assert!(size_of::<Frame>() == 4864);
+    assert!(size_of::<Frame>() == 6192);
     assert!(offset_of!(Frame, position) == 120);
     assert!(offset_of!(Frame, speed_kmh) == 172);
     assert!(offset_of!(Frame, camera) == 180);
     assert!(offset_of!(Frame, battery) == 620);
     assert!(offset_of!(Frame, osd) == 1368);
+    assert!(offset_of!(Frame, portal_passes) == 1904);
     assert!(offset_of!(Frame, video_feed) == 1940);
     assert!(offset_of!(Frame, replay_time) == 4624);
     assert!(offset_of!(Frame, ghost) == 4728);
+    assert!(offset_of!(Frame, osd_canvas_cols) == 4864);
     assert!(size_of::<DrawVertex>() == 20);
     assert!(size_of::<DrawCmd>() == 40);
     assert!(size_of::<DrawList>() == 48);
@@ -342,10 +361,12 @@ api! {
     global_init: fn(*const GlobalConfig) -> i32;
     global_terminate: fn();
     material_set: fn(u8, *const Material) -> i32;
+    portals_set: fn(*const PortalLink, u32) -> i32;
     static_surfaces_load: fn(*const FpvMesh, u32) -> i32;
     drone_desc_defaults: fn(*mut DroneDesc);
     drone_create: fn(*const DroneDesc, *mut *mut FpvDrone) -> i32;
     drone_reset: fn(*mut FpvDrone, *const f32, *const f32) -> i32;
+    drone_push: fn(*mut FpvDrone, *const f32, i32) -> i32;
     drone_repair: fn(*mut FpvDrone) -> i32;
     drone_set_pilot_position: fn(*mut FpvDrone, *const f32) -> i32;
     drone_tick: fn(*mut FpvDrone, f32, *mut Frame) -> i32;

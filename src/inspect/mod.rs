@@ -4,10 +4,12 @@
 //! The drone turns inspection off.
 //! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
 //! - tagging mode (C): material tags (no collision, wires), see [`tagging`];
-//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple.
+//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
+//! - portal editor (B): move, rotate or resize the nearest portal, see [`portals`].
 //!
 //! GI is off in report mode ([`crate::render::gi::GiSuppressed`]), so reports and `--screenshot` match.
 
+mod portals;
 mod report;
 mod tagging;
 
@@ -36,21 +38,30 @@ pub fn plugin(app: &mut App) {
             i.set_mode(None)
         })
         .add_systems(
+            PreUpdate,
+            (toggle, portals::select.run_if(in_mode(Mode::Portals)))
+                .chain()
+                .after(crate::fpv::forward_input)
+                .run_if(crate::ui::menu::controls_active)
+                .run_if(in_state(CamMode::Free)),
+        )
+        .add_systems(
             Update,
             (
-                toggle
+                show_ui,
+                portals::edit
                     .run_if(crate::ui::menu::controls_active)
-                    .run_if(in_state(CamMode::Free)),
-                show_ui.after(toggle),
+                    .run_if(in_mode(Mode::Portals)),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
                     .run_if(crate::ui::menu::controls_active)
-                    .run_if(|i: Res<Inspect>| i.mode.is_some()),
+                    .run_if(|i: Res<Inspect>| i.mode.is_some_and(|m| m != Mode::Portals)),
                 highlight.run_if(|i: Res<Inspect>| i.mode.is_some()),
                 suppress_gi,
             ),
         )
+        .add_systems(Last, portals::save.before(crate::fpv::terminate))
         .add_plugins((report::plugin, tagging::plugin));
 }
 
@@ -64,16 +75,18 @@ enum Mode {
     Report,
     Tagging,
     Normals,
+    Portals,
 }
 
 impl Mode {
-    const ALL: [Mode; 3] = [Mode::Report, Mode::Tagging, Mode::Normals];
+    const ALL: [Mode; 4] = [Mode::Report, Mode::Tagging, Mode::Normals, Mode::Portals];
 
     fn key(self) -> KeyCode {
         match self {
             Mode::Report => KeyCode::KeyX,
             Mode::Tagging => KeyCode::KeyC,
             Mode::Normals => KeyCode::KeyV,
+            Mode::Portals => KeyCode::KeyB,
         }
     }
 
@@ -83,6 +96,7 @@ impl Mode {
             Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
             Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
+            Mode::Portals => "PORTALS  Tab Select  1 Move  2 Rotate  3 Resize pair  B Close",
         }
     }
 }
@@ -94,8 +108,9 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
 
 /// The inspection state, shared by the modes.
 #[derive(Resource)]
-struct Inspect {
+pub(crate) struct Inspect {
     mode: Option<Mode>,
+    editor: portals::Editor,
     target: Option<Target>,
     /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
     pick: usize,
@@ -107,6 +122,7 @@ impl Default for Inspect {
     fn default() -> Self {
         Self {
             mode: starts_in_report().then_some(Mode::Report),
+            editor: default(),
             target: None,
             pick: 0,
             status: String::new(),
@@ -115,6 +131,10 @@ impl Default for Inspect {
 }
 
 impl Inspect {
+    pub fn moving_portal(&self) -> bool {
+        self.editor.active()
+    }
+
     fn set_mode(&mut self, mode: Option<Mode>) {
         if self.mode != mode {
             *self = Self {

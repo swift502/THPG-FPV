@@ -274,6 +274,7 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
         shortcut(p, f, "Tagging mode (free camera)", "C");
         shortcut(p, f, "Rebuilt normals (free camera)", "V");
         shortcut(p, f, "Zone mode (free camera)", "Z");
+        shortcut(p, f, "Portal editor (free camera)", "B");
     }
 }
 

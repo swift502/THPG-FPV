@@ -3,6 +3,7 @@
 //! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), glow, foliage, or the plain glTF one.
 //! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
 
+pub mod portals;
 pub mod zones;
 
 use std::collections::HashMap;
@@ -24,7 +25,8 @@ use crate::render::layers::{
 use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(load_manifest())
+    app.add_plugins(portals::plugin)
+        .insert_resource(load_manifest())
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
         .add_systems(Startup, spawn_zones.after(crate::ui::menu::load_settings))

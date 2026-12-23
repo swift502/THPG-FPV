@@ -7,7 +7,7 @@
 //! on a worker thread whenever they change (loading
 //! takes about a second per million triangles). Each world segment has its own material, switched
 //! off while [`crate::world::zones`] has the segment off. The drone launches from the ground under the
-//! camera, and the camera rides on it with libfpv's FPV camera.
+//! camera, and the camera rides on it with libfpv's FPV camera. libfpv handles portal crossings.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -24,6 +24,7 @@ use bevy::{
 use crate::{
     fpv::{self, Api, Fpv, FpvDrone, Frame},
     ui::menu::MenuState,
+    world::portals::Portals,
     world::zones::{Segments, ZoneCollision},
     world::{ShadowProxy, ZoneMesh, ZoneName},
 };
@@ -37,6 +38,7 @@ pub fn plugin(app: &mut App) {
         .insert_resource(Wires::load())
         .init_resource::<DroneSettings>()
         .add_systems(Startup, start_in_drone)
+        .add_systems(PostUpdate, set_portals)
         .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), enter_drone)
         .add_systems(OnEnter(CamMode::Free), enter_free)
@@ -80,6 +82,30 @@ const SHOW_DELAY: f64 = 0.05;
 /// Held around host-thread libfpv calls that touch the drone or the world, so loading collision
 /// on its worker thread never overlaps them.
 static SIM: Mutex<()> = Mutex::new(());
+
+/// Install all pairs once, and again after edits. Retry if the collision worker is busy.
+fn set_portals(fpv: Res<Fpv>, portals: Res<Portals>, mut pending: Local<bool>) {
+    *pending |= portals.is_changed();
+    if !*pending {
+        return;
+    }
+    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+        return;
+    };
+    let Ok(_lock) = SIM.try_lock() else { return };
+    let links = portals.0.each_ref().map(|link| {
+        link.ends.each_ref().map(|end| fpv::Portal {
+            position: end.position,
+            rotation: end.pose().rotation.to_array(),
+            half_width: link.size * 0.5,
+            half_height: link.size * 0.5,
+        })
+    });
+    // SAFETY: libfpv copies the links during the call.
+    *pending = !fpv::check("setting portals", unsafe {
+        (api.portals_set)(links.as_ptr(), links.len() as u32)
+    });
+}
 
 // --- collision
 
@@ -505,6 +531,8 @@ pub struct Sim {
     frame: Box<Frame>,
     /// The simulation time from which the camera follows the drone again, after a launch.
     show_from: Option<f64>,
+    /// Reset takes the bottom of the frame. Measure the centre offset at launch for this quad.
+    centre_height: f32,
     /// The camera shows `frame`.
     shown: bool,
 }
@@ -515,6 +543,7 @@ impl Default for Sim {
             drone: None,
             frame: Frame::new(),
             show_from: None,
+            centre_height: 0.0,
             shown: false,
         }
     }
@@ -609,30 +638,69 @@ fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
     drone.reset(api, pose);
 }
 
+/// libfpv already turned attitude and velocity on the physics thread. Discard the
+/// lateral entry offset, then restore velocity because reset starts the quad at rest.
+fn centre_exit(api: &Api, drone: &DronePtr, frame: &mut Frame, exit: Transform, height: f32) {
+    let rotation = Quat::from_array(frame.rotation);
+    // One centimetre clear of the plane so rounding cannot trigger a return.
+    let centre = exit.translation + exit.forward() * 0.01;
+    let base = centre - rotation * Vec3::Y * height;
+    // SAFETY: the caller holds SIM, and all arrays live through the calls.
+    if !fpv::check("centering drone", unsafe {
+        (api.drone_reset)(drone.0, base.to_array().as_ptr(), frame.rotation.as_ptr())
+    }) {
+        return;
+    }
+    fpv::check("restoring exit velocity", unsafe {
+        (api.drone_push)(drone.0, frame.velocity.as_ptr(), 1)
+    });
+    // Present the centred pose on this frame too.
+    let shift = centre - Vec3::from_array(frame.position);
+    frame.position = centre.to_array();
+    frame.camera.position = (Vec3::from_array(frame.camera.position) + shift).to_array();
+}
+
 /// Advances the drone and puts the camera on it.
 fn tick(
     pacer: Res<crate::render::latency::Clock>,
+    portals: Res<Portals>,
+    launch: Res<Launch>,
     #[cfg(feature = "dev")] timing: Option<ResMut<crate::render::latency::Sample>>,
     time: Res<Time<Real>>,
     mut sim: ResMut<Sim>,
     camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     let Some(api) = fpv::api() else { return };
-    let Some(drone) = sim.drone.as_ref().map(|d| d.0) else {
-        return;
-    };
+    let sim = &mut *sim;
+    let Some(drone) = &sim.drone else { return };
     pacer.wait_for_pose();
     let Ok(_lock) = SIM.try_lock() else {
         return;
     };
-    let sim = &mut *sim;
     let frame = &mut *sim.frame;
+    let passes = frame.portal_passes;
+    let replay = frame.flags & fpv::DRONE_REPLAY != 0;
     #[cfg(feature = "dev")]
     let sampled = timing.as_ref().map(|_| std::time::Instant::now());
     if !fpv::check("tick", unsafe {
-        (api.drone_tick)(drone, time.delta_secs(), frame)
+        (api.drone_tick)(drone.0, time.delta_secs(), frame)
     }) {
         return;
+    }
+    if frame.flags & fpv::DRONE_REPLAY == 0 {
+        if !sim.shown {
+            if let Some((spawn, _)) = launch.pose {
+                let height = frame.position[1] - spawn.y;
+                if (0.0..0.5).contains(&height) {
+                    sim.centre_height = height;
+                }
+            }
+        } else if !replay
+            && frame.portal_passes != passes
+            && let Some(exit) = portals.exit(frame.last_portal)
+        {
+            centre_exit(api, drone, frame, exit.pose(), sim.centre_height);
+        }
     }
     let show_from = *sim.show_from.get_or_insert(frame.sim_time + SHOW_DELAY);
     if frame.sim_time < show_from {

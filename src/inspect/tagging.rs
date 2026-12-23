@@ -25,7 +25,7 @@ pub(super) fn plugin(app: &mut App) {
                 .after(Probe)
                 .run_if(crate::ui::menu::controls_active)
                 .run_if(in_mode(Mode::Tagging)),
-            tint.after(super::toggle),
+            tint,
         )
             .chain(),
     );
@@ -112,7 +112,9 @@ fn tint(
         (With<ZoneMesh>, Without<ShadowProxy>),
     >,
 ) {
-    let mode = inspect.mode.filter(|m| *m != Mode::Report);
+    let mode = inspect
+        .mode
+        .filter(|m| matches!(m, Mode::Tagging | Mode::Normals));
     let tags_changed =
         mode == Some(Mode::Tagging) && (no_collision.is_changed() || wires.is_changed());
     if mode == *shown && !tags_changed && (mode.is_none() || added.is_empty()) {

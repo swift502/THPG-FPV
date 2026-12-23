@@ -8,7 +8,9 @@ use bevy::{
         fxaa::{Fxaa, Sensitivity},
         smaa::{Smaa, SmaaPreset},
     },
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
+    camera_controller::free_camera::{
+        FreeCamera, FreeCameraPlugin, FreeCameraState, run_freecamera_controller,
+    },
     core_pipeline::{
         prepass::{DepthPrepass, MotionVectorPrepass},
         tonemapping::Tonemapping,
@@ -55,12 +57,15 @@ pub fn plugin(app: &mut App) {
         .init_resource::<DisplaySettings>()
         .add_systems(Startup, setup)
         .add_systems(
+            RunFixedMainLoop,
+            pause_camera.before(run_freecamera_controller),
+        )
+        .add_systems(
             Update,
             (
                 apply_exposure.run_if(resource_changed::<ExposureCompensation>),
                 apply_display.run_if(resource_changed::<DisplaySettings>),
                 grab_cursor.run_if(not(resource_exists::<crate::screenshot::ScreenshotRequest>)),
-                pause_camera,
                 free_look,
             ),
         );
@@ -291,6 +296,7 @@ fn cursor_free(
 
 /// The free camera moves only in free camera mode, and while nothing else has the input.
 fn pause_camera(
+    #[cfg(feature = "dev")] inspect: Res<crate::inspect::Inspect>,
     cam_mode: Res<State<crate::fpv::drone::CamMode>>,
     menu: Res<State<crate::ui::menu::MenuState>>,
     overlay: Res<crate::fpv::OverlayInput>,
@@ -301,9 +307,14 @@ fn pause_camera(
         && *menu.get() == crate::ui::menu::MenuState::Closed
         && !overlay.wants_input
         && *cam_mode.get() == crate::fpv::drone::CamMode::Free;
+    #[cfg(feature = "dev")]
+    let enabled = enabled && !inspect.moving_portal();
     for mut camera in &mut cameras {
         if camera.enabled != enabled {
             camera.enabled = enabled;
+            if !enabled {
+                camera.velocity = Vec3::ZERO;
+            }
         }
     }
 }
