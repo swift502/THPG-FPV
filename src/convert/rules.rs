@@ -332,7 +332,11 @@ fn gated_objects(nodes: &[Value], world: &WorldState) -> HashMap<u32, (Var, usiz
 fn removed_by_hand(zone: &str) -> &'static [u32] {
     match zone {
         "Z_MUSEUM_INT" => &[0xE9E2F7DE],
-        "Z_WP_BRIDGE" => &[0xA53D3E43], // tunnel grate
+        "Z_WP_BRIDGE" => &[
+            0xA53D3E43, // tunnel grate
+            0x6D3A8510, 0xF433D4AA, // upper elevator doors
+            0xF28BE347, 0x6B82B2FD, // lower elevator doors
+        ],
         "Z_BW_BRIDGE" => &[0xB0ACA0EB, 0x4BDE3BFB],
         "Z_PB_BRIDGE" => &[
             0x6BCEA4B0, 0x2E449109, 0xB74DC0B3, 0x7D1E133D, 0x0A1923AB, 0x9AA63E3A, 0x86B973BC,
