@@ -278,7 +278,7 @@ pub fn decode_positions(rec: &[u8], scv: &[u8]) -> (Vec<f64>, Vec<u32>) {
 }
 
 /// glTF data of a mesh. `first_uv` / `second_uv`: UV set indices for uv0 and uv1 (None: no uv1). Normals are as
-/// stored; `normals::repair` fixes the faulty ones per object.
+/// stored. The exporter rebuilds normals for selected objects.
 ///
 /// Record: +0x1C offsets word (normal byte 3, colour byte 0), +0x24 counts (lo16 vertices, hi16 indices),
 /// +0x40 vertex offset, +0x58 stride word, +0x5C index offset. Vertex: f32x3 position, packed 11/11/10 normal,

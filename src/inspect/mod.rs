@@ -1,9 +1,10 @@
 //! Surface inspection in free camera (dev builds only, the `dev` feature): a crosshair, and a readout of the surface
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
-//! through transparent and cut-out ones. Two modes use it, each toggled by its key (the other's key switches over;
-//! the drone turns both off):
+//! through transparent and cut-out ones. Each key toggles its mode or switches from another mode.
+//! The drone turns inspection off.
 //! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
-//! - tagging mode (C): material tags (no collision, wires), see [`tagging`].
+//! - tagging mode (C): material tags (no collision, wires), see [`tagging`];
+//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple.
 //!
 //! GI is off in report mode ([`crate::render::gi::GiSuppressed`]), so reports and `--screenshot` match.
 
@@ -62,15 +63,17 @@ pub fn starts_in_report() -> bool {
 enum Mode {
     Report,
     Tagging,
+    Normals,
 }
 
 impl Mode {
-    const ALL: [Mode; 2] = [Mode::Report, Mode::Tagging];
+    const ALL: [Mode; 3] = [Mode::Report, Mode::Tagging, Mode::Normals];
 
     fn key(self) -> KeyCode {
         match self {
             Mode::Report => KeyCode::KeyX,
             Mode::Tagging => KeyCode::KeyC,
+            Mode::Normals => KeyCode::KeyV,
         }
     }
 
@@ -79,6 +82,7 @@ impl Mode {
         match self {
             Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
             Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
         }
     }
 }
@@ -88,7 +92,7 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
     move |i: Res<Inspect>| i.mode == Some(mode)
 }
 
-/// The inspection state, shared by both modes.
+/// The inspection state, shared by the modes.
 #[derive(Resource)]
 struct Inspect {
     mode: Option<Mode>,

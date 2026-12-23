@@ -11,7 +11,7 @@ The release is one exe on GitHub Releases, built from main and published by the 
 - Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun and GI settings, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
-- **The `dev` feature** (default) holds the dev tools: report, tagging and zone mode and reading / saving the data files on disk. The release workflow builds with `--no-default-features`, so the published exe has neither and uses the built-in `data\` copies. Gate dev-only code with `#[cfg(feature = "dev")]`; other code asks `menu::Typing` whether a report note has the keyboard. After such changes, check both: `cargo check --release` and `cargo check --release --no-default-features` (only our crate rebuilds).
+- **The `dev` feature** (default) holds the dev tools: report, tagging, rebuilt normals and zone modes and reading / saving the data files on disk. The release workflow builds with `--no-default-features`, so the published exe has neither and uses the built-in `data\` copies. Gate dev-only code with `#[cfg(feature = "dev")]`; other code asks `menu::Typing` whether a report note has the keyboard. After such changes, check both: `cargo check --release` and `cargo check --release --no-default-features` (only our crate rebuilds).
 - A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Play).
 
 ## Ground rules
@@ -91,7 +91,7 @@ src/                  Bevy app
     hud.rs            FPS readout, free camera label, GI bake progress bar
     window_icon.rs    window icon (title bar, taskbar) from the exe's icon resource
     menu/             Esc pause menu (tabs General, Display, Graphics, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
-  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines; report.rs: report mode (X, `THPG_REPORT=1`), bug reports; tagging.rs: tagging mode (C), no-collision and wire materials
+  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines; report.rs: report mode (X, `THPG_REPORT=1`), bug reports; tagging.rs: tagging mode (C) and rebuilt normals (V)
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
     pak.rs            PAK archives, QB checksums
@@ -104,7 +104,7 @@ src/                  Bevy app
     rules.rs          which objects exist: world state, mission sets, breakables, placed props
     export/           zone -> glTF export: mod.rs (objects, nodes, props), material.rs (plain materials), layered.rs (recipe materials), mesh.rs (meshes)
     foliage.rs        foliage normals: each plant's cards get an ellipsoid's normals
-    normals.rs        repairs stored normals that don't match their faces (turned objects, sideways meshes)
+    normals.rs        rebuilds normals with 60° smoothing for the objects in normals/objects.rs
 data/                 committed data, embedded in the exe: no_collision.json, wires.json, zone_display.json, zone_cells.bin (hand-authored), shader_recipes.json (generated)
                       icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
@@ -125,13 +125,14 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | R | respawn the drone at its launch point |
 | X | free camera: report mode on / off (the drone turns it off; dev builds) |
 | C | free camera: tagging mode on / off (the drone turns it off; dev builds) |
+| V | free camera: highlight meshes with rebuilt normals in purple (the drone turns it off, dev builds) |
 | Z | free camera: zone mode on / off (the drone turns it off; dev builds) |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them; report mode's X, tagging mode's C and zone mode's Z only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (X in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (C), see Drone, and zone mode (Z), see Zone mode.
+These are all; the menu's Shortcuts tab lists them; X, C, V and Z only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (X in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (C), see Drone, and zone mode (Z), see Zone mode.
 
 ### Drone
 
@@ -158,11 +159,11 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 
 ## Reports
 
-The user flags problems in the app: in report mode (dev builds only; X in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. Tagging mode (C) shares the crosshair, readout and Tab (`src/inspect/mod.rs`).
+The user flags problems in the app: in report mode (dev builds only; X in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. Tab steps to the next surface along the ray. Tagging (C) and rebuilt normals (V) share the crosshair, readout and Tab (`src/inspect/mod.rs`).
 
 ## Zone mode
 
-Z in free camera (dev builds only; the drone turns it off), separate from report and tagging mode: a panel with the row of `data/zone_display.json` for the zone the camera is in. Up / Down pick a zone, Left / Right set it off / LOD / full / both (full detail and the LOD shell together; LOD materials carry a depth bias, `LOD_DEPTH_BIAS` in `world/mod.rs`, so full detail wins where they overlap). Enter gives the camera's cell (outlined) to the picked zone, growing the grid if needed (saved to `data/zone_cells.bin`).
+Z in free camera (dev builds only; the drone turns it off), separate from surface inspection: a panel with the row of `data/zone_display.json` for the zone the camera is in. Up / Down pick a zone, Left / Right set it off / LOD / full / both (full detail and the LOD shell together; LOD materials carry a depth bias, `LOD_DEPTH_BIAS` in `world/mod.rs`, so full detail wins where they overlap). Enter gives the camera's cell (outlined) to the picked zone, growing the grid if needed (saved to `data/zone_cells.bin`).
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 
@@ -210,9 +211,7 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
   - 3: alpha blend.
   - A non-zero alpha-test reference (top byte of `+0xE8`) becomes glTF MASK.
   - Alpha blends with a low reference (up to `BLEND_TEST_MAX`) stay BLEND but write depth, as in the game: the test drops clear pixels, so a self-overlapping blended mesh (the Slums brick shells over glass) still draws in order. The converter marks them with the glTF extras `depth_write`; the app's blend wrapper (`Unbindless`) turns depth writes on, and the layered shader discards clear pixels.
-- **Faulty normals** (`normals.rs`, one pass per object after decoding), both lighting a panel as if it faced sideways (a billboard dark in full sun while the wall around it is lit):
-  - **Turned objects:** some objects (billboards, ad panels, posters, lamp posts, news boxes, a few trees; about 80 map-wide) store every vertex normal turned a quarter about the vertical. The converter scores how well the object's stored normals agree with its faces, as stored and turned 90° either way, and applies the turn when only it fits; this keeps their smoothing.
-  - **Sideways meshes:** after that, 31 meshes map-wide (ad panels, gates, signs) still have normals lying in their faces' plane, mostly zero or scrambled data no rotation explains, some quarter-turned meshes in objects whose other meshes are fine. When most of a mesh's triangles have such normals, they're rebuilt from the faces; normals pointing straight up (foliage-style) are kept.
+- **Rebuilt normals** (`normals.rs`): `normals/objects.rs` lists affected prop masters and static (owner, material) pairs. The converter rebuilds their normals in local space, weighting by corner angle and smoothing across shared edges up to 60° (including UV and material seams). It splits vertices at creases and preserves triangle order. Foliage keeps its crown normals. V in free camera highlights the marked primitives (`extras.rebuilt_normals`) in purple.
 - **Texture addressing:** `+0xEA` holds one byte per texture slot (up to the slot count, zero after): bit 0 clamps U, bit 1 clamps V, bit 2 is probably W; 0 wraps. Decals (USA on the museum plane) clamp; road paint and crosswalks wrap, sometimes on one axis only. Plain materials get matching glTF samplers; the layered shader clamps half a texel inside the edge, since its samplers repeat. Neither the GCM texture header nor `MATERIALLIBRARY.BIN.PS3`'s per-shader sampler states carry this (the library's states clamp only a few units, unrelated to the decals).
 - **Cut-out masks:** many alpha-test and alpha-blend shaders take alpha from a separate greyscale layer, not from the diffuse.
   - The mask is the last layer before the world-map and env slots. Materials without a world map keep the slot filled, usually with a 32×32 white texture, so the per-shader world-slot count comes from the zone's other materials.

@@ -175,7 +175,7 @@ fn free_label(mut commands: Commands, f: Res<UiFonts>) {
         },
         children![(
             Node {
-                padding: UiRect::axes(px(12.0), px(5.0)),
+                padding: UiRect::axes(px(20.0), px(10.0)),
                 border_radius: BorderRadius::all(px(4.0)),
                 ..default()
             },

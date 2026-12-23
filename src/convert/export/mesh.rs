@@ -1,5 +1,7 @@
 //! Mesh decoding for export (UV sets per material kind, foliage normals) and the glTF meshes.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, json};
 
 use super::{SceneExport, Stats, material::MeshUvs};
@@ -22,6 +24,7 @@ pub struct MeshData {
     key: u32,
     pub p: Vec<f64>,
     nrm: Vec<f32>,
+    rebuilt: bool,
     col: Vec<f32>,
     t0: Vec<f32>,
     t1: Option<Vec<f32>>,
@@ -30,6 +33,37 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    /// Split a vertex when its corners need different normals. Keep all other attributes and triangle order.
+    fn set_corner_normals(&mut self, normals: &[[f32; 3]]) {
+        let mut used = vec![false; self.p.len() / 3];
+        let mut vertices = HashMap::new();
+        for (index, &normal) in self.idx.iter_mut().zip(normals) {
+            let v = *index as usize;
+            *index = *vertices
+                .entry((v, normal.map(f32::to_bits)))
+                .or_insert_with(|| {
+                    if !used[v] {
+                        used[v] = true;
+                        self.nrm[3 * v..3 * v + 3].copy_from_slice(&normal);
+                        return v as u32;
+                    }
+                    let new = self.p.len() / 3;
+                    self.p.extend_from_within(3 * v..3 * v + 3);
+                    self.nrm.extend(normal);
+                    self.col.extend_from_within(4 * v..4 * v + 4);
+                    self.t0.extend_from_within(2 * v..2 * v + 2);
+                    if let Some(t1) = &mut self.t1 {
+                        t1.extend_from_within(2 * v..2 * v + 2);
+                    }
+                    if let Some(tan) = &mut self.tan {
+                        tan.extend_from_within(4 * v..4 * v + 4);
+                    }
+                    new as u32
+                });
+        }
+        self.rebuilt = true;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.idx.is_empty()
     }
@@ -116,20 +150,28 @@ impl SceneExport<'_> {
                 meshes.push(mesh);
             }
         }
-        let mut repair: Vec<normals::Mesh> = meshes
-            .iter_mut()
-            .map(|m| normals::Mesh {
-                material: m.key,
-                pos: &m.p,
-                tris: &m.idx,
-                nrm: &mut m.nrm,
-            })
-            .collect();
-        normals::repair(&mut repair);
         let is_foliage: Vec<bool> = meshes
             .iter()
             .map(|m| m.index.is_some_and(|i| self.foliage(i)))
             .collect();
+        let whole = normals::OBJECTS.contains(&obj.owner);
+        let selected: Vec<_> = meshes
+            .iter_mut()
+            .zip(&is_foliage)
+            .filter_map(|(m, &foliage)| {
+                (!foliage && (whole || normals::PARTS.contains(&(obj.owner, m.key)))).then_some(m)
+            })
+            .collect();
+        if !selected.is_empty() {
+            let corners =
+                normals::rebuild(selected.iter().map(|m| (m.p.as_slice(), m.idx.as_slice())));
+            let mut rest = corners.as_slice();
+            for m in selected {
+                let (part, tail) = rest.split_at(m.idx.len());
+                m.set_corner_normals(part);
+                rest = tail;
+            }
+        }
         if is_foliage.contains(&true) {
             let mut parts: Vec<foliage::Part> = meshes
                 .iter_mut()
@@ -162,6 +204,7 @@ impl SceneExport<'_> {
             key: mk,
             p: d.pos,
             nrm: d.nrm,
+            rebuilt: false,
             col: d.col,
             t0,
             t1: Some(t1),
@@ -182,6 +225,7 @@ impl SceneExport<'_> {
             key: mk,
             p: d.pos,
             nrm: d.nrm,
+            rebuilt: false,
             col: d.col,
             t0: self.input_uv(rec, Some(shader), 0),
             t1: Some(self.input_uv(rec, Some(shader), 1)),
@@ -230,6 +274,7 @@ impl SceneExport<'_> {
             key: mk,
             p: d.pos,
             nrm: d.nrm,
+            rebuilt: false,
             col: d.col,
             t0,
             t1: d.t1,
@@ -294,12 +339,15 @@ impl SceneExport<'_> {
             let idx: Vec<u8> = m
                 .idx
                 .iter()
-                .flat_map(|&i| (i as u16).to_le_bytes())
+                .flat_map(|&i| u16::try_from(i).expect("glTF vertex index").to_le_bytes())
                 .collect();
             let indices = g.accessor(&idx, USHORT, m.idx.len(), "SCALAR", ELEMENT_ARRAY_BUFFER, 0);
             let mut prim = json!({"attributes": attrs, "indices": indices});
             if let Some(i) = m.index {
                 prim["material"] = json!(i);
+            }
+            if m.rebuilt {
+                prim["extras"] = json!({"rebuilt_normals": true});
             }
             prims.push(prim);
             stats["triangles"] += m.idx.len() / 3;

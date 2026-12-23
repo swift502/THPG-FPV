@@ -1,141 +1,142 @@
-//! Repairs stored vertex normals that don't match their faces.
-//!
-//! - **FDR billboards** have world-space normals on local panels and scrambled frame normals. Each flat face
-//!   has its own vertices, so both can use face normals.
-//! - **Turned objects** (billboards, ad panels, posters, lamp posts, news boxes, a few trees; ~80 map-wide) store
-//!   every normal turned a quarter about the vertical. They're turned back, which keeps their smoothing.
-//! - **Sideways meshes** (~30 map-wide after the turn: ad panels, gates, signs) store normals lying in their faces'
-//!   planes, often with no rotation explaining them (zero or scrambled data). Their normals are rebuilt from the
-//!   faces. A quarter-turned mesh inside an object whose other meshes are fine ends up here too.
+//! Rebuilds the selected objects' normals in local space. Smooth across shared edges up to 60 degrees,
+//! including UV and material seams. Each triangle corner contributes its angle, so a diagonal across a
+//! flat quad doesn't give that side extra weight.
+
+mod objects;
+
+use std::collections::HashMap;
 
 use super::cross;
 
-/// A decoded mesh's positions and triangles, and its normals to repair.
-pub struct Mesh<'a> {
-    pub material: u32,
-    pub pos: &'a [f64],
-    pub tris: &'a [u32],
-    pub nrm: &'a mut [f32],
-}
+pub use objects::{OBJECTS, PARTS};
 
-/// Shared by the FDR billboard frames. Their panels use different ad materials.
-const FDR_BILLBOARD_FRAME: u32 = 0x331ACE99;
+type Vec3 = [f64; 3];
+type Point = [u64; 3];
 
-/// An object's turn is taken when its stored normals barely agree with the faces (area-weighted alignment below
-/// this) ...
-const TURN_MAX_AS_IS: f64 = 0.35;
-/// ... and a quarter turn clearly does (above this).
-const TURN_MIN: f64 = 0.8;
-/// A vertex normal this far from its face (|cos| below) lies nearly in the face's plane.
-const SIDEWAYS_COS: f64 = 0.3;
+const COS_60: f64 = 0.5;
 
-/// Rebuilds FDR billboards directly. Otherwise try a quarter turn over the whole object, then rebuild each
-/// mesh that is still mostly sideways.
-pub fn repair(meshes: &mut [Mesh]) {
-    if meshes.iter().any(|m| m.material == FDR_BILLBOARD_FRAME) {
-        for mesh in meshes {
-            face_normals(mesh);
-        }
-        return;
-    }
-    let quarter = object_turn(meshes);
-    for mesh in meshes {
-        if quarter != 0 {
-            for n in mesh.nrm.as_chunks_mut::<3>().0 {
-                *n = turn(quarter, n.map(f64::from)).map(|x| x as f32);
-            }
-        }
-        if sideways(mesh) {
-            face_normals(mesh);
-        }
-    }
-}
-
-/// `n` turned `t` quarters about Y.
-fn turn(t: usize, n: [f64; 3]) -> [f64; 3] {
-    match t {
-        1 => [-n[2], n[1], n[0]],
-        2 => [-n[0], n[1], -n[2]],
-        3 => [n[2], n[1], -n[0]],
-        _ => n,
-    }
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Each triangle's vertex indices, its (area-scaled) face normal and the sum of its stored vertex normals.
-fn faces<'a>(mesh: &'a Mesh) -> impl Iterator<Item = ([usize; 3], [f64; 3], [f64; 3])> + 'a {
-    let (p, n) = (mesh.pos, &*mesh.nrm);
-    mesh.tris.as_chunks::<3>().0.iter().map(move |t| {
-        let [a, b, c] = t.map(|v| v as usize);
-        let e1 = std::array::from_fn(|i| p[3 * b + i] - p[3 * a + i]);
-        let e2 = std::array::from_fn(|i| p[3 * c + i] - p[3 * a + i]);
-        let vn = std::array::from_fn(|i| {
-            n[3 * a + i] as f64 + n[3 * b + i] as f64 + n[3 * c + i] as f64
-        });
-        ([a, b, c], cross(e1, e2), vn)
-    })
-}
-
-/// Quarter turns about Y (0, 1 or 3) that line an object's stored normals up with its faces.
-fn object_turn(meshes: &[Mesh]) -> usize {
-    let mut score = [0.0f64; 4];
-    let mut total = 0.0;
-    for (_, f, vn) in meshes.iter().flat_map(faces) {
-        for t in [0, 1, 3] {
-            score[t] += dot(f, turn(t, vn)) / 3.0;
-        }
-        total += dot(f, f).sqrt();
-    }
-    if total <= 0.0 || score[0] / total > TURN_MAX_AS_IS {
-        return 0;
-    }
-    let best = if score[3] > score[1] { 3 } else { 1 };
-    if score[best] / total > TURN_MIN {
-        best
+fn unit(v: Vec3) -> Vec3 {
+    let len = dot(v, v).sqrt();
+    if len > 0.0 {
+        v.map(|c| c / len)
     } else {
-        0
+        [0.0; 3]
     }
 }
 
-/// Whether most of a mesh's triangles have sideways normals. Normals pointing straight up are left alone: they
-/// light like the ground, as foliage cards do.
-fn sideways(mesh: &Mesh) -> bool {
-    let (mut sideways, mut good, mut up) = (0, 0, 0);
-    for ([a, ..], f, vn) in faces(mesh) {
-        let area = dot(f, f).sqrt();
-        if area < 1e-9 {
-            continue;
-        }
-        if dot(f, vn).abs() / (3.0 * area) < SIDEWAYS_COS {
-            sideways += 1;
-            up += (mesh.nrm[3 * a + 1] > 0.9) as usize;
-        } else {
-            good += 1;
-        }
-    }
-    sideways > good && sideways >= 2 && up * 2 <= sideways
+fn point(p: Vec3) -> Point {
+    // Match exact source positions, including +0 and -0.
+    p.map(|x| if x == 0.0 { 0 } else { x.to_bits() })
 }
 
-/// Replaces a mesh's normals with its area-weighted face normals (vertices without faces keep theirs).
-fn face_normals(mesh: &mut Mesh) {
-    let mut acc = vec![[0.0f64; 3]; mesh.nrm.len() / 3];
-    for (vs, f, _) in faces(mesh) {
-        if dot(f, f).sqrt() < 1e-9 {
-            continue;
-        }
-        for v in vs {
+struct Corner {
+    index: usize,
+    prev: Point,
+    next: Point,
+    normal: Vec3,
+    angle: f64,
+}
+
+/// One normal per triangle corner, in input order. A shared vertex may need different normals on either
+/// side of a crease. Faces touching at just one point aren't neighbours.
+pub fn rebuild<'a>(parts: impl Iterator<Item = (&'a [f64], &'a [u32])>) -> Vec<[f32; 3]> {
+    let mut at = HashMap::<Point, Vec<Corner>>::new();
+    let mut out = Vec::new();
+    for (positions, indices) in parts {
+        let positions = positions.as_chunks::<3>().0;
+        for tri in indices.as_chunks::<3>().0 {
+            let p = tri.map(|v| positions[v as usize]);
+            let edge = |i: usize, j: usize| std::array::from_fn(|k| p[j][k] - p[i][k]);
+            let normal = unit(cross(edge(0, 1), edge(0, 2)));
             for i in 0..3 {
-                acc[v][i] += f[i];
+                let index = out.len();
+                out.push([0.0, 1.0, 0.0]);
+                if normal == [0.0; 3] {
+                    continue;
+                }
+                let (prev, next) = ((i + 2) % 3, (i + 1) % 3);
+                let angle = dot(unit(edge(i, prev)), unit(edge(i, next)))
+                    .clamp(-1.0, 1.0)
+                    .acos();
+                at.entry(point(p[i])).or_default().push(Corner {
+                    index,
+                    prev: point(p[prev]),
+                    next: point(p[next]),
+                    normal,
+                    angle,
+                });
             }
         }
     }
-    for (n, f) in mesh.nrm.as_chunks_mut::<3>().0.iter_mut().zip(acc) {
-        let len = dot(f, f).sqrt();
-        if len > 1e-12 {
-            *n = f.map(|x| (x / len) as f32);
+
+    let mut fan = Vec::new();
+    for corners in at.values() {
+        for (start, corner) in corners.iter().enumerate() {
+            // Walk around the vertex without crossing a sharp edge or drifting more than 60° from this face.
+            fan.clear();
+            fan.push(start);
+            let mut cursor = 0;
+            while cursor < fan.len() {
+                let from = &corners[fan[cursor]];
+                cursor += 1;
+                for (j, to) in corners.iter().enumerate() {
+                    if (from.next == to.prev || from.prev == to.next)
+                        && dot(from.normal, to.normal) >= COS_60
+                        && dot(corner.normal, to.normal) >= COS_60
+                        && !fan.contains(&j)
+                    {
+                        fan.push(j);
+                    }
+                }
+            }
+            // Sum in the same order for all corners in a smooth fan.
+            fan.sort_unstable();
+            let mut sum = [0.0; 3];
+            for &j in &fan {
+                let c = &corners[j];
+                for (s, n) in sum.iter_mut().zip(c.normal) {
+                    *s += c.angle * n;
+                }
+            }
+            out[corner.index] = unit(sum).map(|v| v as f32);
         }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smooths_across_a_seam_up_to_sixty_degrees() {
+        let a = [0., 0., 0., 1., 0., 0., 0., 1., 0.];
+        let tri = [0, 1, 2];
+        for degrees in [45_f64, 60., 61., 90.] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let b = [1., 0., 0., -0., 0., 0., 0., -c, s];
+            let n = rebuild([(&a[..], &tri[..]), (&b[..], &tri[..])].into_iter());
+            if degrees <= 60. {
+                assert_eq!(n[0], n[4]);
+                assert_eq!(n[1], n[3]);
+                assert!((n[0][1] - (degrees.to_radians() / 2.).sin() as f32).abs() < 1e-6);
+            } else {
+                assert_eq!(n[0], [0., 0., 1.]);
+                assert_eq!(n[4], n[5]);
+            }
+        }
+    }
+
+    #[test]
+    fn touching_at_one_point_does_not_smooth() {
+        let positions = [0., 0., 0., 1., 0., 0., 0., 1., 0., -1., 0., 0., 0., -1., 1.];
+        let indices = [0, 1, 2, 0, 3, 4];
+        let n = rebuild(std::iter::once((&positions[..], &indices[..])));
+        assert_eq!(n[0], [0., 0., 1.]);
+        assert!(n[3][1] > 0.7);
     }
 }
