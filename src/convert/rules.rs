@@ -339,19 +339,13 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
             0x30412AF8, // helipad helicopter: body, rotor
             0x83FAA5C2, 0x1AF3F478, // double doors
         ],
-        "Z_SECRET" => &[0xB49432C3], // subway fence
-        "Z_MONUMENTS" => &[
-            0xB659DEF7, 0x2F508F4D, 0x5857BFDB, 0xC6332A78, 0xB1341AEE, 0x283D4B54, 0xAB9F12F4,
-            0x3296434E, 0x459173D8, 0xDBF5E67B, 0xACF2D6ED, 0x35FB8757,
-        ],
-        "Z_MUSEUMS" => &[
-            0x7A347625, 0x0D3346B3, 0xE33D279F, 0x943A1709, 0x7D59B23C, 0x0A5E82AA,
-        ],
+        "Z_SECRET" => &[0xB49432C3],                // subway fence
+        "Z_MONUMENTS" => &[0xBAF36E9B, 0x23FA3F21], // 425: each panel depicts two doors
         "Z_FDR" => &[
             0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949, 0x0B719F8F,
             0x9278CE35, // two gates
         ],
-        "Z_LANSDOWNE" => &[0xE63F3A87, 0x5A23E2EE, 0x6233F889],
+        "Z_LANSDOWNE" => &[0xE63F3A87],
         "Z_HARBOR" => &[0x70539BF7],
         _ => &[],
     }
@@ -363,11 +357,71 @@ fn removed_by_hand(zone: &str) -> &'static [u32] {
 pub type Faces = (u32, u32, &'static [usize]);
 
 /// Placed objects swung open by hand, so the drone can fly through: (placing node name, degrees added to its yaw,
-/// counter-clockwise seen from above). LevelObjects (gates) are modelled around their hinge.
+/// counter-clockwise seen from above). Each door turns inward about its own hinge.
 fn opened_by_hand(zone: &str) -> &'static [(u32, f64)] {
     match zone {
-        // the skatepark gate's two halves, swung out of the park
-        "Z_LANSDOWNE" => &[(0x6050FC2E, -90.0), (0xF959AD94, 90.0)],
+        "Z_LANSDOWNE" => &[
+            // Skatepark gate, swung out of the park.
+            (0x6050FC2E, -90.0),
+            (0xF959AD94, 90.0),
+            // Tunnel entrance.
+            (0x6233F889, -90.0),
+            (0x5A23E2EE, 90.0),
+        ],
+        "Z_MONUMENTS" => &[
+            // Three pairs facing the plaza.
+            (0x2E9F5D71, -90.0),
+            (0xB7960CCB, 90.0),
+            (0xC0913C5D, -90.0),
+            (0x5EF5A9FE, 90.0),
+            (0x29F29968, -90.0),
+            (0xB0FBC8D2, 90.0),
+            // Museum hall, opposite the Z_MUSEUMS doors.
+            (0x283D4B54, -90.0),
+            (0xB1341AEE, 90.0),
+            (0xC6332A78, -90.0),
+            (0x5857BFDB, 90.0),
+            (0x2F508F4D, -90.0),
+            (0xB659DEF7, 90.0),
+            // Union Station.
+            (0x35FB8757, 90.0),
+            (0xACF2D6ED, -90.0),
+            (0xDBF5E67B, 90.0),
+            (0x459173D8, -90.0),
+            (0x3296434E, 90.0),
+            (0xAB9F12F4, -90.0),
+        ],
+        "Z_MUSEUMS" => &[
+            (0x0A5E82AA, 90.0),
+            (0x7D59B23C, -90.0),
+            (0x943A1709, 90.0),
+            (0xE33D279F, -90.0),
+            (0x0D3346B3, 90.0),
+            (0x7A347625, -90.0),
+        ],
+        "Z_BCITY" => &[
+            // Cinema, street and upper entrances.
+            (0x841155EF, -90.0),
+            (0x14AE487E, 90.0),
+            (0x63A978E8, -90.0),
+            (0xFAA02952, 90.0),
+            (0x8DA719C4, -90.0),
+            (0x13C38C67, 90.0),
+            (0x64C4BCF1, -90.0),
+            (0xFDCDED4B, 90.0),
+            (0xAAAEAE62, -90.0),
+            (0x34CA3BC1, 90.0),
+            (0xDDA99EF4, -90.0),
+            (0x44A0CF4E, 90.0),
+            // 72 and the rooftop stairwell.
+            (0x64EA2172, 90.0),
+            (0xFDE370C8, -90.0),
+            (0x13ED11E4, 90.0),
+            (0x8D898447, -90.0),
+            (0x443B0034, 90.0),
+        ],
+        "Z_BELL" => &[(0xF60B743F, -90.0), (0x6F022585, 90.0)],
+        "Z_SLUMS" => &[(0xA31871C1, 90.0), (0x2417BBD7, 90.0)],
         _ => &[],
     }
 }

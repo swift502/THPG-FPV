@@ -186,7 +186,7 @@ Removed so the drone can fly freely (all in `src/convert/rules.rs`; filtered bef
 - **Breakables** (`breakables()`): objects a zone script destroys with `Kill name = X`, directly or via a shared break script that kills `<name>`. About 280 objects: boarded-up holes, hatches, glass. `unbroken()` keeps specific ones per zone (large windows the user wants solid).
 - `removed_by_hand()`: objects per zone no rule catches, mostly from the user's object reports. Add report object checksums here.
 - `removed_faces()`: single triangles of objects otherwise kept, per zone: (object, material key, triangle indices) from a report's `object`, `material`, `triangle`. The indices are the game's: its triangle strips unrolled in order, degenerate joins skipped, as the glb keeps them.
-- `opened_by_hand()`: placed objects swung open instead (degrees added to the placing node's yaw): the Lansdowne skatepark gate, whose LevelObject halves are modelled around their hinges.
+- `opened_by_hand()` adds degrees to a placing node's yaw. Hinged LevelObject doors turn 90° inward, the Lansdowne skatepark gate outward. Check the interior side at each entrance.
 - `ambient_objects()` (cash pickups, seagull flocks), `trains()` (moving trains and trams), `CHALK_TEXTURES` (chalk goal markers).
 - `SKIPPED_MATERIALS` (`export/material.rs`): meshes of reported materials (low-detail parked car shells, a near-black sheet over the Harbour pools' water, a card of distant birds over Lansdowne), in every scene including LODs. Only the meshes go: their objects often hold street geometry too.
 
