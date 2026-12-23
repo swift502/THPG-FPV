@@ -2,7 +2,7 @@
 
 AI-developed [libfpv](https://github.com/hammerill/libfpv) drone simulator set in the map of Tony Hawk's Proving Ground.
 
-![](media/main.png)
+![](media/main.webp)
 
 ## Installation
 
