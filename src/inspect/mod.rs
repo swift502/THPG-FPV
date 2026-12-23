@@ -5,7 +5,7 @@
 //! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
 //! - tagging mode (C): material tags (no collision, wires), see [`tagging`];
 //! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
-//! - portal editor (B): move, rotate or resize the nearest portal, see [`portals`].
+//! - portal editor (B): create and edit upright portal pairs, see [`portals`].
 //!
 //! GI is off in report mode ([`crate::render::gi::GiSuppressed`]), so reports and `--screenshot` match.
 
@@ -52,6 +52,7 @@ pub fn plugin(app: &mut App) {
                 portals::edit
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Portals)),
+                portals::draw.after(portals::edit),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
@@ -96,7 +97,9 @@ impl Mode {
             Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
             Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
-            Mode::Portals => "PORTALS  Tab Select  1 Move  2 Rotate  3 Resize pair  B Close",
+            Mode::Portals => {
+                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   B Close"
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
-//! Invisible two-way squares. libfpv handles the drone. The free camera uses the
-//! same front-to-front transform and exits from the centre.
+//! Upright, invisible squares. Each pair goes from A to B and optionally back.
+//! libfpv handles two-way links. Other crossings use the same square test as the free camera.
 
 use bevy::{
     camera_controller::free_camera::{FreeCameraState, run_freecamera_controller},
@@ -19,31 +19,44 @@ pub fn plugin(app: &mut App) {
 
 #[derive(Resource, Deserialize)]
 #[cfg_attr(feature = "dev", derive(serde::Serialize))]
-pub struct Portals(pub [Link; 3]);
+pub struct Portals(pub Vec<Link>);
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "dev", derive(serde::Serialize))]
 pub struct Link {
     pub size: f32,
+    #[serde(default)]
+    pub one_way: bool,
     pub ends: [End; 2],
 }
 
-/// World position and angles in degrees. Local -Z points out, yaw is around world Y.
+impl Link {
+    fn directions(&self) -> impl Iterator<Item = (&End, &End, f32)> {
+        let [a, b] = &self.ends;
+        [(a, b, self.size), (b, a, self.size)]
+            .into_iter()
+            .take(if self.one_way { 1 } else { 2 })
+    }
+
+    // FPV_MAX_PORTAL_LINKS in libfpv.h. Never register a return path for a one-way link.
+    fn native(&self, index: usize) -> bool {
+        !self.one_way && index < 16
+    }
+}
+
+/// Local -Z points out. Yaw is in degrees around world Y.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "dev", derive(serde::Serialize))]
 pub struct End {
     pub zone: String,
     pub position: [f32; 3],
     pub yaw: f32,
-    pub pitch: f32,
 }
 
 impl End {
     pub fn pose(&self) -> Transform {
-        Transform::from_translation(self.position.into()).with_rotation(
-            Quat::from_rotation_y(self.yaw.to_radians())
-                * Quat::from_rotation_x(self.pitch.to_radians()),
-        )
+        Transform::from_translation(self.position.into())
+            .with_rotation(Quat::from_rotation_y(self.yaw.to_radians()))
     }
 }
 
@@ -59,37 +72,36 @@ impl Portals {
     }
 
     pub fn directions(&self) -> impl Iterator<Item = (&End, &End, f32)> {
-        self.0.iter().flat_map(|link| {
-            let [a, b] = &link.ends;
-            [(a, b, link.size), (b, a, link.size)]
-        })
+        self.0.iter().flat_map(Link::directions)
     }
 
-    /// libfpv numbers the side entered as 2 * link + side.
+    pub fn native_links(&self) -> impl Iterator<Item = &Link> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, link)| link.native(i).then_some(link))
+    }
+
+    /// libfpv numbers only the links it was given, in submission order.
     pub fn exit(&self, entered: i32) -> Option<&End> {
         let side = usize::try_from(entered).ok()?;
-        Some(&self.0.get(side / 2)?.ends[1 - side % 2])
+        Some(&self.native_links().nth(side / 2)?.ends[1 - side % 2])
+    }
+
+    /// Sweep the drone centre between ticks for links libfpv cannot represent.
+    pub fn drone_crossing(&self, from: Vec3, to: Vec3) -> Option<(Transform, Quat)> {
+        let directions = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(i, link)| !link.native(*i))
+            .flat_map(|(_, link)| link.directions());
+        let (_, exit, turn) = crossing(directions, from, to)?;
+        Some((exit, turn))
     }
 
     fn cross(&self, from: Vec3, eye: Transform) -> Option<Transform> {
-        let (t, entry, exit) = self
-            .directions()
-            .filter_map(|(entry, exit, size)| {
-                let entry = entry.pose();
-                let normal = entry.forward();
-                let a = normal.dot(from - entry.translation);
-                let b = normal.dot(eye.translation - entry.translation);
-                if a <= 0.0 || b > 0.0 {
-                    return None;
-                }
-                let t = a / (a - b);
-                let hit =
-                    entry.rotation.inverse() * (from.lerp(eye.translation, t) - entry.translation);
-                (hit.truncate().abs().max_element() <= size * 0.5).then_some((t, entry, exit))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        let exit = exit.pose();
-        let turn = exit.rotation * Quat::from_rotation_y(PI) * entry.rotation.inverse();
+        let (t, exit, turn) = crossing(self.directions(), from, eye.translation)?;
         // Keep only the movement after the crossing, starting at the exit centre.
         let rest = (eye.translation - from) * (1.0 - t);
         Some(
@@ -97,6 +109,30 @@ impl Portals {
                 .with_rotation(turn * eye.rotation),
         )
     }
+}
+
+fn crossing<'a>(
+    directions: impl Iterator<Item = (&'a End, &'a End, f32)>,
+    from: Vec3,
+    to: Vec3,
+) -> Option<(f32, Transform, Quat)> {
+    let (t, entry, exit) = directions
+        .filter_map(|(entry, exit, size)| {
+            let entry = entry.pose();
+            let normal = entry.forward();
+            let a = normal.dot(from - entry.translation);
+            let b = normal.dot(to - entry.translation);
+            if a <= 0.0 || b > 0.0 {
+                return None;
+            }
+            let t = a / (a - b);
+            let hit = entry.rotation.inverse() * (from.lerp(to, t) - entry.translation);
+            (hit.truncate().abs().max_element() <= size * 0.5).then_some((t, entry, exit))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let exit = exit.pose();
+    let turn = exit.rotation * Quat::from_rotation_y(PI) * entry.rotation.inverse();
+    Some((t, exit, turn))
 }
 
 /// The controller moved the eye. GlobalTransform still holds last frame's pose.
@@ -120,11 +156,66 @@ fn fly_through(
 mod tests {
     use super::*;
 
+    fn pair(x: f32, one_way: bool) -> Link {
+        let end = |z, yaw| End {
+            zone: String::new(),
+            position: [x, 0., z],
+            yaw,
+        };
+        Link {
+            size: 4.,
+            one_way,
+            ends: [end(0., 0.), end(20., 90.)],
+        }
+    }
+
+    #[test]
+    fn one_way_exit_is_inert_and_native_indices_stay_paired() {
+        let mut pairs = Portals(vec![pair(0., true), pair(30., false)]);
+        assert_eq!(pairs.directions().count(), 3);
+        assert_eq!(pairs.exit(0).unwrap().position, [30., 0., 20.]);
+        assert_eq!(pairs.exit(1).unwrap().position, [30., 0., 0.]);
+        assert!(pairs.exit(2).is_none());
+        let from = Vec3::new(1., 1., -3.);
+        let to = Vec3::new(1., 1., 3.);
+        let (exit, turn) = pairs.drone_crossing(from, to).unwrap();
+        assert_eq!(exit.translation, Vec3::Z * 20.);
+        assert!((turn * Vec3::Z).distance(Vec3::NEG_X) < 1e-5);
+        assert!((turn * Vec3::X).distance(Vec3::Z) < 1e-5);
+        let eye = pairs.cross(from, Transform::from_translation(to)).unwrap();
+        assert!(eye.translation.distance(exit.translation - Vec3::X * 3.) < 1e-5);
+
+        let front = exit.translation - Vec3::X;
+        let back = exit.translation + Vec3::X;
+        assert!(pairs.drone_crossing(front, back).is_none());
+        assert!(
+            pairs
+                .cross(front, Transform::from_translation(back))
+                .is_none()
+        );
+        pairs.0[0].one_way = false;
+        assert!(
+            pairs
+                .cross(front, Transform::from_translation(back))
+                .is_some()
+        );
+        assert_eq!(pairs.exit(1).unwrap().position, [0.; 3]);
+        assert!(pairs.drone_crossing(from, to).is_none());
+    }
+
+    #[test]
+    fn extra_pairs_beyond_the_native_limit_still_work() {
+        let pairs = Portals((0..17).map(|i| pair(i as f32 * 10., false)).collect());
+        assert_eq!(pairs.native_links().count(), 16);
+        let at = Vec3::X * 160.;
+        assert!(pairs.drone_crossing(at - Vec3::Z, at + Vec3::Z).is_some());
+    }
+
     #[test]
     fn both_ways_start_at_the_centre_and_rotate_the_remaining_motion() {
-        let pairs: Portals = serde_json::from_str(include_str!("../../data/portals.json")).unwrap();
+        let pairs = Portals(vec![pair(0., false)]);
         assert!(pairs.exit(-1).is_none());
-        assert!(pairs.exit(6).is_none());
+        assert!(pairs.exit(2).is_none());
         for (i, (a, b, size)) in pairs.directions().enumerate() {
             assert_eq!(pairs.exit(i as i32).unwrap().position, b.position);
             let entry = a.pose();

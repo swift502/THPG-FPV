@@ -306,6 +306,22 @@ fn cell_of(p: Vec3) -> IVec3 {
 #[derive(Resource)]
 struct CellGrid(Option<Grid>);
 
+/// Look up the zone at the edited portal, which can be across a cell boundary from the camera.
+#[cfg(feature = "dev")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ZoneLookup<'w> {
+    grid: Res<'w, CellGrid>,
+    segments: Res<'w, Segments>,
+}
+
+#[cfg(feature = "dev")]
+impl ZoneLookup<'_> {
+    pub fn at(&self, position: Vec3) -> Option<&str> {
+        let index = self.grid.0.as_ref()?.at(position)?;
+        Some(&self.segments.names[index])
+    }
+}
+
 /// Finds the camera's segment.
 fn locate(
     cells: Res<CellGrid>,

@@ -7,7 +7,7 @@
 //! on a worker thread whenever they change (loading
 //! takes about a second per million triangles). Each world segment has its own material, switched
 //! off while [`crate::world::zones`] has the segment off. The drone launches from the ground under the
-//! camera, and the camera rides on it with libfpv's FPV camera. libfpv handles portal crossings.
+//! camera, and the camera rides on it with libfpv's FPV camera. Portal exits are centred after each pass.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -83,7 +83,7 @@ const SHOW_DELAY: f64 = 0.05;
 /// on its worker thread never overlaps them.
 static SIM: Mutex<()> = Mutex::new(());
 
-/// Install all pairs once, and again after edits. Retry if the collision worker is busy.
+/// Install native two-way links on load and after edits. Retry if the collision worker is busy.
 fn set_portals(fpv: Res<Fpv>, portals: Res<Portals>, mut pending: Local<bool>) {
     *pending |= portals.is_changed();
     if !*pending {
@@ -93,14 +93,17 @@ fn set_portals(fpv: Res<Fpv>, portals: Res<Portals>, mut pending: Local<bool>) {
         return;
     };
     let Ok(_lock) = SIM.try_lock() else { return };
-    let links = portals.0.each_ref().map(|link| {
-        link.ends.each_ref().map(|end| fpv::Portal {
-            position: end.position,
-            rotation: end.pose().rotation.to_array(),
-            half_width: link.size * 0.5,
-            half_height: link.size * 0.5,
+    let links: Vec<_> = portals
+        .native_links()
+        .map(|link| {
+            link.ends.each_ref().map(|end| fpv::Portal {
+                position: end.position,
+                rotation: end.pose().rotation.to_array(),
+                half_width: link.size * 0.5,
+                half_height: link.size * 0.5,
+            })
         })
-    });
+        .collect();
     // SAFETY: libfpv copies the links during the call.
     *pending = !fpv::check("setting portals", unsafe {
         (api.portals_set)(links.as_ptr(), links.len() as u32)
@@ -638,26 +641,40 @@ fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
     drone.reset(api, pose);
 }
 
-/// libfpv already turned attitude and velocity on the physics thread. Discard the
-/// lateral entry offset, then restore velocity because reset starts the quad at rest.
-fn centre_exit(api: &Api, drone: &DronePtr, frame: &mut Frame, exit: Transform, height: f32) {
-    let rotation = Quat::from_array(frame.rotation);
+/// Native passes have already turned on the physics thread. For other passes
+/// rotate the quad, its velocity and the attached camera together.
+fn centre_exit(
+    api: &Api,
+    drone: &DronePtr,
+    frame: &mut Frame,
+    exit: Transform,
+    turn: Quat,
+    height: f32,
+) {
+    let rotation = turn * Quat::from_array(frame.rotation);
     // One centimetre clear of the plane so rounding cannot trigger a return.
     let centre = exit.translation + exit.forward() * 0.01;
     let base = centre - rotation * Vec3::Y * height;
     // SAFETY: the caller holds SIM, and all arrays live through the calls.
     if !fpv::check("centering drone", unsafe {
-        (api.drone_reset)(drone.0, base.to_array().as_ptr(), frame.rotation.as_ptr())
+        (api.drone_reset)(
+            drone.0,
+            base.to_array().as_ptr(),
+            rotation.to_array().as_ptr(),
+        )
     }) {
         return;
     }
+    frame.rotation = rotation.to_array();
+    frame.velocity = (turn * Vec3::from_array(frame.velocity)).to_array();
     fpv::check("restoring exit velocity", unsafe {
         (api.drone_push)(drone.0, frame.velocity.as_ptr(), 1)
     });
     // Present the centred pose on this frame too.
-    let shift = centre - Vec3::from_array(frame.position);
+    let offset = Vec3::from_array(frame.camera.position) - Vec3::from_array(frame.position);
     frame.position = centre.to_array();
-    frame.camera.position = (Vec3::from_array(frame.camera.position) + shift).to_array();
+    frame.camera.position = (centre + turn * offset).to_array();
+    frame.camera.rotation = (turn * Quat::from_array(frame.camera.rotation)).to_array();
 }
 
 /// Advances the drone and puts the camera on it.
@@ -678,6 +695,7 @@ fn tick(
     };
     let frame = &mut *sim.frame;
     let passes = frame.portal_passes;
+    let previous = Vec3::from_array(frame.position);
     let replay = frame.flags & fpv::DRONE_REPLAY != 0;
     if !fpv::check("tick", unsafe {
         (api.drone_tick)(drone.0, time.delta_secs(), frame)
@@ -692,11 +710,18 @@ fn tick(
                     sim.centre_height = height;
                 }
             }
-        } else if !replay
-            && frame.portal_passes != passes
-            && let Some(exit) = portals.exit(frame.last_portal)
-        {
-            centre_exit(api, drone, frame, exit.pose(), sim.centre_height);
+        } else if !replay && time.elapsed_secs_f64() >= launch.hold_until {
+            // Never sweep the jump made by a native pass or a respawn.
+            let crossing = if frame.portal_passes != passes {
+                portals
+                    .exit(frame.last_portal)
+                    .map(|end| (end.pose(), Quat::IDENTITY))
+            } else {
+                portals.drone_crossing(previous, frame.position.into())
+            };
+            if let Some((exit, turn)) = crossing {
+                centre_exit(api, drone, frame, exit, turn, sim.centre_height);
+            }
         }
     }
     let show_from = *sim.show_from.get_or_insert(frame.sim_time + SHOW_DELAY);
