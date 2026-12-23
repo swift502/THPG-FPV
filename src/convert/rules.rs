@@ -570,8 +570,8 @@ fn breakables(files: &HashMap<u32, Vec<u8>>, zone: &str) -> HashSet<u32> {
     out
 }
 
-/// Node `angles` (radians, x y z) as a glTF quaternion (x, y, z, w): yaw about Y, then pitch about X, then roll about
-/// Z, i.e. R = Ry * Rx * Rz.
+/// Node `angles` (radians, x y z) as a glTF quaternion (x, y, z, w).
+/// Local points rotate about X, then Z, then Y: R = Ry * Rz * Rx.
 fn quaternion(angles: &[f64]) -> [f64; 4] {
     let q = |axis: usize, a: f64| {
         let s = (a / 2.0).sin();
@@ -590,7 +590,7 @@ fn quaternion(angles: &[f64]) -> [f64; 4] {
             aw * bw - ax * bx - ay * by - az * bz,
         ]
     };
-    mul(mul(q(1, angles[1]), q(0, angles[0])), q(2, angles[2]))
+    mul(mul(q(1, angles[1]), q(2, angles[2])), q(0, angles[0]))
 }
 
 /// Placements of master objects: levelgeometry nodes with a `mastername`, and LevelObject nodes (their scene object,
@@ -691,4 +691,19 @@ pub fn spawn_point(nodes: &[Value]) -> [f64; 3] {
         .filter(|n| n.key(class) == Some(qbkey("restart")))
         .find_map(|n| n.get(pos).and_then(Value::floats))
         .map_or([0.0; 3], |p| [p[0], p[1], p[2]])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_PI_2;
+
+    use super::quaternion;
+
+    #[test]
+    fn fdr_billboard_faces_out_from_the_wall() {
+        // 9bbfa4d5: local +X is the top of the ad, +Z is its front.
+        // The rotation takes +X to +Y and +Z to +X.
+        let q = quaternion(&[FRAC_PI_2, 0.0, FRAC_PI_2]);
+        assert!(q.iter().all(|v| (v - 0.5).abs() < 1e-6));
+    }
 }
