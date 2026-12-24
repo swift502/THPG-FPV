@@ -1,7 +1,7 @@
 //! Surface colours for the bake: one albedo per mesh, its material's tint times its colour texture's mean.
 
 use bevy::{
-    ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
+    asset::LoadState, ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
     render::render_resource::TextureFormat,
 };
 
@@ -25,6 +25,7 @@ type MeshMaterials = (
 
 #[derive(SystemParam)]
 pub(super) struct Materials<'w, 's> {
+    server: Res<'w, AssetServer>,
     query: Query<'w, 's, MeshMaterials>,
     standard: Res<'w, Assets<StandardMaterial>>,
     layered: Res<'w, Assets<LayeredMaterial>>,
@@ -33,17 +34,32 @@ pub(super) struct Materials<'w, 's> {
 }
 
 impl Materials<'_, '_> {
-    pub fn albedo(&self, images: &Assets<Image>, entity: Entity, cache: &mut TextureCache) -> Vec3 {
+    /// Wait for textures still loading. Never cache a temporary fallback for the whole bake.
+    pub fn albedo(
+        &self,
+        images: &Assets<Image>,
+        entity: Entity,
+        cache: &mut TextureCache,
+    ) -> Option<Vec3> {
         let Some((base, texture)) = self.material(entity) else {
-            return Vec3::splat(FALLBACK);
+            return Some(Vec3::splat(FALLBACK));
         };
         let tint = Vec3::from_slice(&base.base_color.to_linear().to_f32_array_no_alpha());
+        if let Some(t) = texture
+            && !images.contains(t.id())
+            && matches!(
+                self.server.get_load_state(t),
+                Some(LoadState::NotLoaded | LoadState::Loading)
+            )
+        {
+            return None;
+        }
         let texture = texture.and_then(|t| {
             *cache
                 .entry(t.id())
                 .or_insert_with(|| images.get(t).and_then(image_average))
         });
-        (tint * texture.unwrap_or(Vec3::splat(FALLBACK))).min(Vec3::splat(MAX))
+        Some((tint * texture.unwrap_or(Vec3::splat(FALLBACK))).min(Vec3::splat(MAX)))
     }
 
     /// The mesh's base material and the texture carrying its colour.

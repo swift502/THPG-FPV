@@ -1,6 +1,7 @@
 //! `--screenshot <path>`: once the map has loaded, wait for the image to settle (pipeline compilation, auto
-//! exposure), save it, then exit. GI is off and the UI hidden, as in reports; the cursor is never grabbed. Auto
-//! exposure adapts much faster in this mode so the wait stays short. The layered materials' textures, loaded once
+//! exposure), save it, then exit. In dev builds `-gi_path <file>` loads a saved bake. Otherwise GI is off.
+//! The UI is hidden and the cursor is never grabbed. Auto exposure adapts faster to keep the wait short.
+//! The layered materials' textures, loaded once
 //! the scenes spawn, are waited for before the delay ends. Assets that fail to load count as loaded, and every
 //! phase has a time limit, so it always exits.
 
@@ -24,6 +25,8 @@ const WATCHDOG_SECS: f32 = 20.0;
 #[derive(Resource, Default)]
 pub struct ScreenshotRequest {
     path: PathBuf,
+    #[cfg(feature = "dev")]
+    gi_path: Option<PathBuf>,
     /// Seconds spent waiting for the map.
     loading: f32,
     loaded: bool,
@@ -35,17 +38,32 @@ pub struct ScreenshotRequest {
 
 /// `args`: the command line after the program, without `--play`.
 pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
-    match args {
-        [] => None,
-        [flag, path] if flag == "--screenshot" => {
-            watchdog();
-            Some(ScreenshotRequest {
+    let request = match args {
+        [] => return None,
+        [flag, path] if flag == "--screenshot" => ScreenshotRequest {
+            path: path.into(),
+            ..default()
+        },
+        #[cfg(feature = "dev")]
+        [flag, path, opt, file] if flag == "--screenshot" && opt == "-gi_path" => {
+            ScreenshotRequest {
                 path: path.into(),
+                gi_path: Some(file.into()),
                 ..default()
-            })
+            }
         }
-        _ => panic!("usage: thpg_fpv [--play] [--screenshot out.png]"),
-    }
+        _ => usage(),
+    };
+    watchdog();
+    Some(request)
+}
+
+fn usage() -> ! {
+    #[cfg(feature = "dev")]
+    eprintln!("usage: thpg_fpv [--play] --screenshot out.png [-gi_path lighting.bin]");
+    #[cfg(not(feature = "dev"))]
+    eprintln!("usage: thpg_fpv [--play] --screenshot out.png");
+    std::process::exit(1)
 }
 
 /// Ends the process if the screenshot hasn't finished in time. The limits in
@@ -61,7 +79,7 @@ fn watchdog() {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, no_gi).add_systems(
+    app.add_systems(PreStartup, configure).add_systems(
         Update,
         (fast_exposure, (wait_for_map, take_screenshot).chain()),
     );
@@ -121,8 +139,14 @@ fn take_screenshot(
     layered: Res<Assets<crate::render::layers::LayeredMaterial>>,
     mut ui: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>,
     time: Res<Time>,
+    #[cfg(feature = "dev")] baker: Res<crate::render::gi::Baker>,
 ) {
     if !request.loaded {
+        return;
+    }
+    // Let exposure settle under the restored lighting, including a full frame after the upload.
+    #[cfg(feature = "dev")]
+    if baker.waiting_for_replay() && !request.taken {
         return;
     }
     request.elapsed += time.delta_secs();
@@ -163,9 +187,28 @@ fn take_screenshot(
     }
 }
 
-/// Reports are taken without GI, and the bake would outlast the shot.
-fn no_gi(mut gi: ResMut<crate::render::gi::GiSettings>) {
+/// A report's lighting_cache path is relative to reports/. Also accept ordinary file paths.
+fn configure(
+    mut gi: ResMut<crate::render::gi::GiSettings>,
+    #[cfg(feature = "dev")] request: Res<ScreenshotRequest>,
+    #[cfg(feature = "dev")] mut sun: ResMut<crate::render::sky::SunAngles>,
+    #[cfg(feature = "dev")] mut baker: ResMut<crate::render::gi::Baker>,
+) {
     gi.enabled = false;
+    #[cfg(feature = "dev")]
+    if let Some(path) = &request.gi_path {
+        let path = if path.starts_with("lighting") && !path.exists() {
+            crate::paths::reports().join(path)
+        } else {
+            path.clone()
+        };
+        if !baker.replay(&path, &mut gi, &mut sun) {
+            warn!(
+                "No compatible lighting cache at {}, capturing without GI",
+                path.display()
+            );
+        }
+    }
 }
 
 fn fast_exposure(mut cameras: Query<&mut AutoExposure, Added<AutoExposure>>) {

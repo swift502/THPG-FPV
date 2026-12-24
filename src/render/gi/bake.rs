@@ -1,7 +1,7 @@
-//! Bake jobs: a quick coarse pass over the whole volume, or a batch of bricks at full detail. Each runs on the bake
-//! thread pool, writes its probes into the shared volume and queues the bricks it changed for upload.
+//! The coarse preview and full-detail passes. Each pass reads the last complete volume and writes
+//! a separate one so neither bounced light nor the fill across walls depends on batch boundaries.
 
-use std::sync::atomic::AtomicBool;
+use std::{ops::Range, sync::atomic::AtomicBool};
 
 use bevy::prelude::*;
 
@@ -13,30 +13,40 @@ use super::{
 /// Quick pass spacing, in full volume probes.
 const QUICK_STEP: u32 = 4;
 
+#[derive(Clone)]
 pub(super) enum Task {
     Quick,
-    /// Slots of the bricks to bake, and whether to bounce light off the volume as baked so far.
-    Bricks(Vec<u32>, bool),
+    /// Slots of the bricks to bake, and whether to bounce light off the previous pass.
+    Bricks(Range<u32>, bool),
 }
 
 impl Task {
-    /// Bakes the task into the volume and queues its bricks for upload. `false` when cancelled or the volume was
-    /// replaced meanwhile.
-    pub fn run(&self, scene: &Scene, shared: &SharedInner, cancel: &AtomicBool) -> bool {
+    /// Keep the partial pass between jobs. Only completed passes reach the renderer.
+    pub fn run(
+        &self,
+        scene: &Scene,
+        shared: &SharedInner,
+        pending: &mut Option<Volume>,
+        cancel: &AtomicBool,
+    ) -> bool {
         let slots = match self {
             Task::Quick => quick(scene, shared, cancel),
-            Task::Bricks(list, bounce) => bricks(scene, shared, list, *bounce, cancel),
+            Task::Bricks(slots, bounce) => {
+                bricks(scene, shared, pending, slots.clone(), *bounce, cancel)
+            }
         };
         let Some(slots) = slots else {
             return false;
         };
-        shared.uploads.lock().unwrap().slots.extend(slots);
+        if !slots.is_empty() {
+            shared.uploads.lock().unwrap().slots.extend(slots);
+        }
         true
     }
 }
 
 /// Fills every kept probe from a coarse bake, each copying its nearest coarse one.
-fn quick(scene: &Scene, shared: &SharedInner, cancel: &AtomicBool) -> Option<Vec<u32>> {
+fn quick(scene: &Scene, shared: &SharedInner, cancel: &AtomicBool) -> Option<Range<u32>> {
     let (mut low, k, serial) = {
         let guard = shared.volume.read().unwrap();
         let v = guard.as_ref()?;
@@ -67,6 +77,7 @@ fn quick(scene: &Scene, shared: &SharedInner, cancel: &AtomicBool) -> Option<Vec
         drop(guard);
         let probes = scene.probes(&points, None, cancel)?;
         low.store(&low_coords, probes);
+        low.fill();
     }
     let mut guard = shared.volume.write().unwrap();
     let v = guard.as_mut().filter(|v| v.serial == serial)?;
@@ -80,29 +91,105 @@ fn quick(scene: &Scene, shared: &SharedInner, cancel: &AtomicBool) -> Option<Vec
         v.set(c, &probe);
     }
     v.validate_all();
-    Some((0..v.len() as u32).collect())
+    Some(0..v.len() as u32)
 }
 
 /// Bakes bricks at full detail.
 fn bricks(
     scene: &Scene,
     shared: &SharedInner,
-    slots: &[u32],
+    pending: &mut Option<Volume>,
+    slots: Range<u32>,
     bounce: bool,
     cancel: &AtomicBool,
-) -> Option<Vec<u32>> {
+) -> Option<Range<u32>> {
     let guard = shared.volume.read().unwrap();
     let v = guard.as_ref()?;
     let serial = v.serial;
-    let probe_coords: Vec<UVec3> = slots.iter().flat_map(|&s| v.brick_probes(s)).collect();
-    let points: Vec<(Vec3, u32)> = probe_coords
-        .iter()
-        .map(|&c| (v.position(c), v.seed(c)))
-        .collect();
+    let count = v.len() as u32;
+    let last = slots.end == count;
+    let coords: Vec<_> = slots.flat_map(|s| v.brick_probes(s)).collect();
+    let points: Vec<_> = coords.iter().map(|&c| (v.position(c), v.seed(c))).collect();
     let probes = scene.probes(&points, bounce.then_some(v), cancel)?;
+    let next = pending.get_or_insert_with(|| v.clone());
     drop(guard);
+    next.store(&coords, probes);
+    if !last {
+        return Some(0..0);
+    }
+    next.fill();
     let mut guard = shared.volume.write().unwrap();
     let v = guard.as_mut().filter(|v| v.serial == serial)?;
-    v.store(&probe_coords, probes);
-    Some(slots.to_vec())
+    *v = pending.take()?;
+    Some(0..count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::{
+        gi::{GiSettings, geometry::ZoneGeo},
+        sky::SunAngles,
+    };
+    use parry3d::shape::TriMesh;
+    use std::sync::Arc;
+
+    #[test]
+    fn bounces_and_wall_fill_are_independent_of_batches_and_preview() {
+        // A wall just inside brick zero. Hits from brick one sample brick zero.
+        let mesh = TriMesh::new(
+            vec![
+                Vec3::new(3.75, -10., -10.),
+                Vec3::new(3.75, 20., -10.),
+                Vec3::new(3.75, -10., 20.),
+            ],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        let zone = ZoneGeo {
+            name: "wall".into(),
+            aabb: mesh.local_aabb(),
+            mesh,
+            slots: vec![Entity::PLACEHOLDER],
+            tri_slot: vec![0],
+        };
+        let scene = Scene::new(
+            vec![Arc::new(zone)],
+            vec![Arc::new(vec![Vec3::splat(0.7)])],
+            SunAngles::DEFAULT,
+            &GiSettings {
+                backfaces: 0.9,
+                ..default()
+            },
+            Vec3::ONE,
+        );
+        let bake = |split: bool| {
+            let shared = SharedInner::default();
+            let grid = UVec3::new(2, 1, 1);
+            let volume = Volume::new(Vec3::ZERO, Vec3::ONE, grid, &[true; 2], 1).unwrap();
+            *shared.volume.write().unwrap() = Some(volume);
+            let mut pending = None;
+            let cancel = AtomicBool::new(false);
+            let mut run = |task: Task| assert!(task.run(&scene, &shared, &mut pending, &cancel));
+            if split {
+                run(Task::Quick);
+            }
+            let contents = || shared.volume.read().unwrap().as_ref().unwrap().contents();
+            let mut passes = Vec::new();
+            for bounce in [false, true, true] {
+                if split {
+                    let before = contents();
+                    run(Task::Bricks(0..1, bounce));
+                    assert_eq!(contents(), before);
+                    run(Task::Bricks(1..2, bounce));
+                } else {
+                    run(Task::Bricks(0..2, bounce));
+                }
+                passes.push(contents());
+            }
+            assert_ne!(passes[0], passes[1]);
+            passes
+        };
+        assert_eq!(bake(false), bake(true));
+    }
 }

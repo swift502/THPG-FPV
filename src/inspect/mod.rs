@@ -2,12 +2,13 @@
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
 //! through transparent and cut-out ones. Each key toggles its mode or switches from another mode.
 //! The drone turns inspection off.
-//! - report mode (X, or `THPG_REPORT=1`, which starts there): bug reports, see [`report`];
+//! - surface reports (X, or `THPG_REPORT=1`, which starts there), see [`report`];
+//! - view reports (F): the same readout without the crosshair or mesh outlines, GI unchanged;
 //! - tagging mode (C): material tags (no collision, wires), see [`tagging`];
 //! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
 //! - portal editor (B): create and edit upright portal pairs, see [`portals`].
 //!
-//! GI is off in report mode ([`crate::render::gi::GiSuppressed`]), so reports and `--screenshot` match.
+//! Only X suppresses GI ([`crate::render::gi::GiSuppressed`]) to match `--screenshot`.
 
 mod portals;
 mod report;
@@ -57,8 +58,8 @@ pub fn plugin(app: &mut App) {
                     .chain()
                     .in_set(Probe)
                     .run_if(crate::ui::menu::controls_active)
-                    .run_if(|i: Res<Inspect>| i.mode.is_some_and(|m| m != Mode::Portals)),
-                highlight.run_if(|i: Res<Inspect>| i.mode.is_some()),
+                    .run_if(inspects_surface),
+                highlight.run_if(inspects_surface),
                 suppress_gi,
             ),
         )
@@ -74,17 +75,25 @@ pub fn starts_in_report() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Report,
+    ViewReport,
     Tagging,
     Normals,
     Portals,
 }
 
 impl Mode {
-    const ALL: [Mode; 4] = [Mode::Report, Mode::Tagging, Mode::Normals, Mode::Portals];
+    const ALL: [Mode; 5] = [
+        Mode::Report,
+        Mode::ViewReport,
+        Mode::Tagging,
+        Mode::Normals,
+        Mode::Portals,
+    ];
 
     fn key(self) -> KeyCode {
         match self {
             Mode::Report => KeyCode::KeyX,
+            Mode::ViewReport => KeyCode::KeyF,
             Mode::Tagging => KeyCode::KeyC,
             Mode::Normals => KeyCode::KeyV,
             Mode::Portals => KeyCode::KeyB,
@@ -95,6 +104,7 @@ impl Mode {
     fn header(self) -> &'static str {
         match self {
             Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
+            Mode::ViewReport => "VIEW REPORT  1 report view  F close",
             Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
             Mode::Portals => {
@@ -102,6 +112,24 @@ impl Mode {
             }
         }
     }
+
+    fn readout(self, target: &str, status: &str) -> String {
+        let mut text = self.header().to_owned();
+        for line in [target, status] {
+            if !line.is_empty() {
+                text.push('\n');
+                text.push_str(line);
+            }
+        }
+        text
+    }
+}
+
+fn inspects_surface(inspect: Res<Inspect>) -> bool {
+    matches!(
+        inspect.mode,
+        Some(Mode::Report | Mode::Tagging | Mode::Normals)
+    )
 }
 
 /// Run condition: the mode is on.
@@ -186,7 +214,16 @@ struct InspectUi;
 #[derive(Component)]
 struct Readout;
 
-fn setup(mut commands: Commands, mut gizmos: ResMut<GizmoConfigStore>) {
+fn setup(
+    mut commands: Commands,
+    mut gizmos: ResMut<GizmoConfigStore>,
+    mut inspect: ResMut<Inspect>,
+    screenshot: Option<Res<crate::screenshot::ScreenshotRequest>>,
+) {
+    // THPG_REPORT must not add outlines or suppress an explicit screenshot bake.
+    if screenshot.is_some() {
+        inspect.set_mode(None);
+    }
     let (config, _) = gizmos.config_mut::<InspectGizmos>();
     config.depth_bias = -1.0;
     config.line.width = 1.5;
@@ -242,15 +279,19 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
     }
 }
 
-/// The crosshair and readout show while a mode is on.
-fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>>) {
-    let wanted = if inspect.mode.is_some() {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
-    for mut v in &mut ui {
-        v.set_if_neq(wanted);
+/// Every mode uses the readout. View reports don't target a surface.
+fn show_ui(inspect: Res<Inspect>, mut ui: Query<(&mut Visibility, Has<Readout>), With<InspectUi>>) {
+    for (mut v, readout) in &mut ui {
+        let show = match inspect.mode {
+            None => false,
+            Some(Mode::ViewReport) => readout,
+            Some(_) => true,
+        };
+        v.set_if_neq(if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 
@@ -355,13 +396,10 @@ fn probe(
         ),
         None => "nothing under the crosshair".into(),
     };
-    text.0 = format!("{}\n{target}", mode.header());
-    if !inspect.status.is_empty() {
-        text.0 += &format!("\n{}", inspect.status);
-    }
+    text.0 = mode.readout(&target, &inspect.status);
 }
 
-/// GI is off in report mode.
+/// Only surface reports suppress GI.
 fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::render::gi::GiSuppressed>) {
     let on = inspect.mode == Some(Mode::Report);
     if gi.0 != on {

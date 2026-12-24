@@ -8,10 +8,11 @@ use bevy::{math::Affine3A, prelude::*, world_serialization::WorldInstanceReady};
 use parry3d::{bounding_volume::Aabb, shape::TriMesh};
 use rayon::prelude::*;
 
-use crate::world::{ShadowProxy, ZoneMesh};
+use crate::world::{ShadowProxy, ZoneMesh, ZoneName};
 
 /// A full-detail zone's triangles, and which mesh entity each came from (for its albedo).
 pub(super) struct ZoneGeo {
+    pub name: String,
     pub mesh: TriMesh,
     /// Per triangle, its mesh's index in `slots`.
     pub tri_slot: Vec<u32>,
@@ -116,14 +117,14 @@ pub(super) fn occupancy(
 /// Like `drone::gather_collision`: the zone's meshes in world space, shadow proxies left out.
 pub(super) fn gather_geometry(
     ready: On<WorldInstanceReady>,
-    zones: Query<&ZoneMesh, With<WorldAssetRoot>>,
+    zones: Query<(&ZoneMesh, &ZoneName), With<WorldAssetRoot>>,
     children: Query<&Children>,
     nodes: Query<(&Transform, Option<&ChildOf>, Option<&Mesh3d>)>,
     proxies: Query<(), With<ShadowProxy>>,
     meshes: Res<Assets<Mesh>>,
     mut geometry: ResMut<Geometry>,
 ) {
-    let Ok(&ZoneMesh { lod }) = zones.get(ready.entity) else {
+    let Ok((&ZoneMesh { lod }, name)) = zones.get(ready.entity) else {
         return;
     };
     let (mut vertices, mut indices, mut tri_slot, mut slots) =
@@ -180,11 +181,14 @@ pub(super) fn gather_geometry(
         Ok(mesh) => {
             let aabb = mesh.local_aabb();
             geometry.zones.push(Arc::new(ZoneGeo {
+                name: name.0.clone(),
                 mesh,
                 tri_slot,
                 slots,
                 aabb,
             }));
+            // Coincident surfaces must break ray hit ties the same way regardless of load order.
+            geometry.zones.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             geometry.version += 1;
         }
         Err(e) => warn!("GI geometry: {e:?}"),

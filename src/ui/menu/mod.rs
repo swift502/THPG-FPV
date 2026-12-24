@@ -286,7 +286,8 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     #[cfg(feature = "dev")]
     {
         heading(p, f, "Debug");
-        shortcut(p, f, "Report mode (free camera)", "X");
+        shortcut(p, f, "Report surface (free camera)", "X");
+        shortcut(p, f, "Report view (free camera)", "F");
         shortcut(p, f, "Tagging mode (free camera)", "C");
         shortcut(p, f, "Rebuilt normals (free camera)", "V");
         shortcut(p, f, "Zone mode (free camera)", "Z");

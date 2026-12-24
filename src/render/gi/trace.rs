@@ -134,7 +134,7 @@ impl Scene {
     }
 
     /// Light arriving at `p` from each side, plus whether `p` is inside geometry.
-    /// Light bouncing off hit surfaces comes from `bounce`, the volume as baked so far.
+    /// Light bouncing off hit surfaces comes from `bounce`, the previous complete pass.
     fn probe(&self, p: Vec3, seed: u32, dirs: &[Vec3], bounce: Option<&Volume>) -> (Probe, bool) {
         let rotation = random_rotation(seed);
         let mut faces = [Vec4::ZERO; 6];

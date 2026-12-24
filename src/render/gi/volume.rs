@@ -51,6 +51,7 @@ pub(super) type Probe = [Vec4; SLOTS];
 /// - after it in Z, the brick index: one texel per grid brick (X fastest, in the texture's texel order), holding its
 ///   block's coordinates in the atlas and 1 in alpha, or all 0 for an empty brick.
 /// - in the very last texel, the header: the grid's bricks per axis, and the Z where the index starts.
+#[derive(Clone)]
 pub(super) struct Volume {
     pub min: Vec3,
     pub spacing: Vec3,
@@ -266,7 +267,7 @@ impl Volume {
     }
 
     /// Probes inside walls take their open neighbours' light, so nothing leaks through.
-    pub fn fill(&mut self, coords: &[UVec3]) {
+    pub fn fill(&mut self) {
         const NEIGHBOURS: [IVec3; 6] = [
             IVec3::X,
             IVec3::NEG_X,
@@ -276,9 +277,8 @@ impl Volume {
             IVec3::NEG_Z,
         ];
         let dims = self.dims().as_ivec3();
-        let mut pending: Vec<UVec3> = coords
-            .iter()
-            .copied()
+        let mut pending: Vec<UVec3> = self
+            .probes()
             .filter(|&c| self.probe(c).is_some_and(|i| !self.valid[i]))
             .collect();
         for _ in 0..4 {
@@ -321,7 +321,7 @@ impl Volume {
         }
     }
 
-    /// Stores freshly baked probes, then fills in those inside geometry.
+    /// Stores one batch. Fill inside probes only once the entire pass is traced.
     pub fn store(&mut self, coords: &[UVec3], probes: Vec<(Probe, bool)>) {
         for (&c, (faces, inside)) in coords.iter().zip(probes) {
             self.set(c, &faces);
@@ -329,7 +329,6 @@ impl Volume {
                 self.valid[i] = !inside;
             }
         }
-        self.fill(coords);
     }
 
     /// Marks every probe outside geometry.

@@ -3,17 +3,14 @@
 //! It replaces the environment map's diffuse light, so enclosed spaces go dark
 //! and sunlit surfaces bounce their colour onto their surroundings.
 //!
-//! The probes live in world space, in bricks of 4?. Only bricks with a probe
+//! The probes live in world space, in bricks of 4×4×4. Only bricks with a probe
 //! that lights some surface (full detail or LOD shell) are kept and baked:
-//! about 3% of the map's volume. A quick low-detail pass fills them first; then bricks bake at full detail nearest the camera first,
-//! and keep baking in the background until the whole map is done. Once a brick
-//! is baked it stays put until the lighting changes, so nothing pops while you
-//! fly. When the sun settles after a change, every brick goes stale but keeps
-//! its old light until its rebake replaces it, again nearest first. Light
-//! bouncing off surfaces comes from the volume itself: the map is baked in
-//! [`GiSettings::bounces`] + 1 passes, the first without bounces, each later one adding a bounce.
-//! Baked bricks are written into the GPU texture in place. The finished bake is saved, and a later launch with the
-//! same map, sun and settings loads it instead of baking.
+//! about 3% of the map's volume. A quick low-detail pass fills them first.
+//! Full detail follows in fixed grid order, in [`GiSettings::bounces`] + 1 passes.
+//! Each bounce reads only the last complete pass. Inside probes take their neighbours'
+//! light after all bricks have been traced. The previous lighting stays visible until
+//! the next pass is ready for upload. The finished bake is saved for later launches
+//! with the same map, sun and settings.
 //!
 //! - `geometry`: the zones' triangles, gathered as they load, and which bricks are kept
 //! - `albedo`: each mesh's surface colour
@@ -30,6 +27,9 @@ mod geometry;
 mod schedule;
 mod trace;
 mod volume;
+
+#[cfg(feature = "dev")]
+pub(crate) use schedule::Baker;
 
 use bevy::{
     prelude::*,
@@ -87,7 +87,7 @@ impl Default for GiSettings {
     }
 }
 
-/// Turns GI off without touching the setting: report mode sets it, so reports are taken without GI. The bake is
+/// X suppresses GI for surface reports without touching the setting. The bake is
 /// kept and resumes after; only a lighting change meanwhile rebakes it.
 #[derive(Resource, Default)]
 pub struct GiSuppressed(pub bool);
