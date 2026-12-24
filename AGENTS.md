@@ -53,7 +53,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 | `THPG_CAM="x,y,z,tx,ty,tz"` | start view (eye, target), in free camera |
 | `THPG_AA=DLSS`, `THPG_DLSS_MODE=Balanced` | AA and DLSS mode by menu label, including screenshot runs. Defaults are SMAA and Balanced. DLSS requires Bevy's runtime support flag. |
 | `THPG_DLSS_SHARPNESS=0.5` | Contrast adaptive sharpening after DLSS and before video effects, 0 to 1 (default 0.5, 0 off). |
-| `THPG_EV=1.5` | absolute exposure compensation (default -1.7). The menu shows offsets from -1.7 for Exposure and from -3.5 for Darkness exposure, with positive offsets lowering the metering floor. |
+| `THPG_EV=1.5` | absolute exposure compensation (default -1.8). The menu shows offsets from -1.8 for Exposure and from -3.5 for Darkness exposure, with positive offsets lowering the metering floor. |
 | `THPG_SUN="azimuth,elevation"` | sun direction in radians (default 0.6,0.6) |
 | `THPG_UNLIT=1` | start in the unlit view |
 | `THPG_REPORT=1` | start in report mode (in free camera; dev builds) |

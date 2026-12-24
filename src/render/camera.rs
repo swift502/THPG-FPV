@@ -120,7 +120,7 @@ impl Default for ExposureCompensation {
 }
 
 /// Camera compensation at zero on the exposure slider.
-pub const DEFAULT_EV: f32 = -1.7;
+pub const DEFAULT_EV: f32 = -1.8;
 pub const DEFAULT_MIN_EXPOSURE: f32 = -3.5;
 
 /// Applied as the camera's colour grading exposure, which the tonemapper adds
