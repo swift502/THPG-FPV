@@ -35,7 +35,7 @@ pub(super) struct ValueLabel(Setting);
 /// The moving parts of a setting's toggle or slider.
 #[derive(Component)]
 pub(super) enum Part {
-    DlssRow,
+    DlssSettings,
     Knob(Setting),
     Fill(Setting),
     Thumb(Setting),
@@ -351,7 +351,7 @@ pub(super) fn sync(
     }
     for (part, mut node) in &mut parts {
         match *part {
-            Part::DlssRow => {
+            Part::DlssSettings => {
                 let display = if settings.using_dlss() {
                     Display::Flex
                 } else {

@@ -34,6 +34,7 @@ pub(crate) enum Setting {
     Vsync,
     AntiAliasing,
     DlssMode,
+    DlssSharpness,
     Anisotropy,
     ShadowCascades,
     Water,
@@ -76,12 +77,13 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 19] = [
+    pub const ALL: [Setting; 20] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
         Setting::AntiAliasing,
         Setting::DlssMode,
+        Setting::DlssSharpness,
         Setting::Anisotropy,
         Setting::ShadowCascades,
         Setting::Water,
@@ -124,6 +126,7 @@ impl Setting {
                     "DLAA",
                 ]),
             ),
+            Setting::DlssSharpness => ("dlss_sharpness", Some("THPG_DLSS_SHARPNESS"), PERCENT),
             Setting::Anisotropy => (
                 "anisotropic_filtering",
                 None,
@@ -300,6 +303,7 @@ impl Settings<'_> {
             Setting::FpsCap => Choice(index(&FPS_CAPS, &display.fps_cap)),
             Setting::AntiAliasing => Choice(index(&ANTI_ALIASING, &display.anti_aliasing)),
             Setting::DlssMode => Choice(index(&DLSS_MODES, &display.dlss_mode)),
+            Setting::DlssSharpness => Number(display.dlss_sharpness),
             Setting::Anisotropy => Choice(index(&ANISOTROPY, &self.anisotropy.0)),
             Setting::ShadowCascades => Choice(index(
                 &SHADOW_CASCADES,
@@ -351,6 +355,7 @@ impl Settings<'_> {
             (Setting::FpsCap, Choice(i)) => put!(display.fps_cap, FPS_CAPS[i]),
             (Setting::AntiAliasing, Choice(i)) => put!(display.anti_aliasing, ANTI_ALIASING[i]),
             (Setting::DlssMode, Choice(i)) => put!(display.dlss_mode, DLSS_MODES[i]),
+            (Setting::DlssSharpness, Number(v)) => put!(display.dlss_sharpness, v),
             (Setting::Anisotropy, Choice(i)) => put!(self.anisotropy.0, ANISOTROPY[i]),
             (Setting::ShadowCascades, Choice(i)) => {
                 put!(display.shadow_cascades, SHADOW_CASCADES[i])
@@ -436,7 +441,11 @@ impl Settings<'_> {
 
 pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<ScreenshotRequest>>) {
     // AA overrides also work for report reproductions, which skip config.ini.
-    for s in [Setting::AntiAliasing, Setting::DlssMode] {
+    for s in [
+        Setting::AntiAliasing,
+        Setting::DlssMode,
+        Setting::DlssSharpness,
+    ] {
         if let Some(text) = s.spec().env.and_then(|key| std::env::var(key).ok()) {
             settings.load(s, &text);
         }
@@ -500,7 +509,7 @@ mod tests {
         world
             .query::<(&controls::Part, &Node)>()
             .iter(world)
-            .find(|(part, _)| matches!(part, controls::Part::DlssRow))
+            .find(|(part, _)| matches!(part, controls::Part::DlssSettings))
             .unwrap()
             .1
             .display
@@ -550,6 +559,9 @@ mod tests {
                 settings.load(Setting::AntiAliasing, "DLSS");
                 assert!(settings.using_dlss());
                 assert_eq!(settings.shown(Setting::DlssMode), "Balanced");
+                assert_eq!(settings.shown(Setting::DlssSharpness), "50 %");
+                settings.load(Setting::DlssSharpness, "0.75");
+                assert_eq!(settings.shown(Setting::DlssSharpness), "75 %");
                 settings.load(Setting::DlssMode, "performance");
                 assert_eq!(settings.display.dlss_mode, DlssPerfQualityMode::Performance);
             })
@@ -560,6 +572,7 @@ mod tests {
                 settings.load(Setting::AntiAliasing, "FXAA");
                 assert!(!settings.using_dlss());
                 assert_eq!(settings.saved(Setting::DlssMode), "Performance");
+                assert_eq!(settings.saved(Setting::DlssSharpness), "0.75");
             })
             .unwrap();
         assert_eq!(dlss_row(&mut world), Display::None);

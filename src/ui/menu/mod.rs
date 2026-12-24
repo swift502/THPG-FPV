@@ -256,14 +256,17 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Quality");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     p.spawn((
-        controls::Part::DlssRow,
+        controls::Part::DlssSettings,
         Node {
             display: Display::None,
             flex_direction: FlexDirection::Column,
             ..default()
         },
     ))
-    .with_children(|row| dropdown(row, f, Setting::DlssMode, "DLSS mode"));
+    .with_children(|group| {
+        dropdown(group, f, Setting::DlssMode, "DLSS mode");
+        slider(group, f, Setting::DlssSharpness, "DLSS sharpness");
+    });
     dropdown(p, f, Setting::GiRays, "Global illumination");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
     dropdown(p, f, Setting::Water, "Water");

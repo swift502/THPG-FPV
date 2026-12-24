@@ -2,7 +2,7 @@
 //! `fpv_video_gl3.h`: the fisheye lens always, and with the effects on (libfpv's F8 > Camera) the
 //! analog link's noise, the camera's resolution and aspect with black bars, digital breakup.
 //!
-//! A render system after tonemapping draws the signal into a ping-pong texture only when a new
+//! A render system after tonemapping and sharpening draws the signal into a ping-pong texture only when a new
 //! field (analog) or frame (digital) arrives, so the feed runs at the link's rate, then scales it
 //! onto the screen (`video.wesl`). Lens-only video bypasses the signal and draws straight to the view.
 //! An analog OSD goes into the signal, built here on the CPU from
@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use bevy::{
-    anti_alias::{fxaa::fxaa, smaa::smaa},
+    anti_alias::contrast_adaptive_sharpening::cas,
     core_pipeline::{Core3d, Core3dSystems, FullscreenShader, tonemapping::tonemapping},
     platform::collections::HashMap,
     prelude::*,
@@ -69,8 +69,8 @@ pub fn plugin(app: &mut App) {
             render
                 .in_set(Core3dSystems::PostProcess)
                 .after(tonemapping)
-                .after(fxaa)
-                .after(smaa),
+                // CAS follows FXAA and SMAA. Keep the OSD and video grain out of sharpening.
+                .after(cas),
         );
 }
 

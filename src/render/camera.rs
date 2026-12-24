@@ -1,10 +1,11 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
-//! settings (window mode, VSync, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
+//! settings (window mode, VSync, frame cap, anti-aliasing, DLSS sharpness, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
 //! [`cursor_free`]); the free camera then looks around with the mouse.
 
 use bevy::{
     anti_alias::{
+        contrast_adaptive_sharpening::ContrastAdaptiveSharpening,
         dlss::{Dlss, DlssPerfQualityMode},
         fxaa::{Fxaa, Sensitivity},
         smaa::{Smaa, SmaaPreset},
@@ -154,6 +155,8 @@ pub struct DisplaySettings {
     pub fps_cap: u32,
     pub anti_aliasing: AntiAliasing,
     pub dlss_mode: DlssPerfQualityMode,
+    /// Contrast adaptive sharpening after DLSS, 0 to 1. Zero skips the pass.
+    pub dlss_sharpness: f32,
     /// Sun shadow cascades, 1 to 4, 0 for no shadows. Each draws the scene once more, the main CPU cost.
     pub shadow_cascades: u32,
     /// Motion blur strength 0 to 1: the shutter angle, 0 off.
@@ -176,6 +179,7 @@ impl Default for DisplaySettings {
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
             dlss_mode: DlssPerfQualityMode::Balanced,
+            dlss_sharpness: 0.5,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
             motion_blur: 0.0,
             min_exposure: DEFAULT_MIN_EXPOSURE,
@@ -216,6 +220,14 @@ fn apply_display(
     let mut camera = commands.entity(entity);
     if settings.anti_aliasing != AntiAliasing::Dlss {
         camera.remove::<(Dlss, TemporalJitter, MipBias)>();
+    }
+    if settings.anti_aliasing == AntiAliasing::Dlss && settings.dlss_sharpness > 0.0 {
+        camera.insert(ContrastAdaptiveSharpening {
+            sharpening_strength: settings.dlss_sharpness,
+            ..default()
+        });
+    } else {
+        camera.remove::<ContrastAdaptiveSharpening>();
     }
     match settings.anti_aliasing {
         AntiAliasing::Off => {
@@ -481,16 +493,22 @@ mod tests {
         let id = world
             .spawn((Camera3d::default(), DepthPrepass, Smaa::default()))
             .id();
-        let mut apply = |aa, motion_blur| {
+        let mut apply = |aa, motion_blur, dlss_sharpness| {
             world.insert_resource(DisplaySettings {
                 anti_aliasing: aa,
                 motion_blur,
+                dlss_sharpness,
                 ..default()
             });
             world.run_system_once(apply_display).unwrap();
             let cam = world.entity(id);
             let dlss = aa == AntiAliasing::Dlss;
             assert_eq!(cam.contains::<Dlss>(), dlss);
+            assert_eq!(
+                cam.get::<ContrastAdaptiveSharpening>()
+                    .map(|cas| cas.sharpening_strength),
+                (dlss && dlss_sharpness > 0.0).then_some(dlss_sharpness)
+            );
             assert_eq!(cam.contains::<TemporalJitter>(), dlss);
             assert_eq!(cam.contains::<MipBias>(), dlss);
             assert_eq!(
@@ -501,10 +519,11 @@ mod tests {
             assert_eq!(cam.contains::<Smaa>(), aa == AntiAliasing::Smaa);
             assert!(cam.contains::<DepthPrepass>());
         };
-        apply(AntiAliasing::Dlss, 0.0);
-        apply(AntiAliasing::Fxaa, 0.5);
-        apply(AntiAliasing::Dlss, 0.5);
-        apply(AntiAliasing::Dlss, 0.0);
-        apply(AntiAliasing::Smaa, 0.0);
+        apply(AntiAliasing::Dlss, 0.0, 0.5);
+        apply(AntiAliasing::Fxaa, 0.5, 0.5);
+        apply(AntiAliasing::Dlss, 0.5, 1.0);
+        apply(AntiAliasing::Dlss, 0.0, 0.0);
+        apply(AntiAliasing::Dlss, 0.0, 0.25);
+        apply(AntiAliasing::Smaa, 0.0, 0.25);
     }
 }
