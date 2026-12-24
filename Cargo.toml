@@ -1,11 +1,11 @@
 [package]
 name = "thpg_fpv"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 publish = false
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["free_camera", "audio", "ktx2", "zstd_rust"] }
+bevy = { version = "0.20.1", features = ["free_camera", "audio", "ktx2", "zstd_rust", "dlss"] }
 crc32fast = "1"
 half = "2"
 indexmap = "2"

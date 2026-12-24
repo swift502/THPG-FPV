@@ -10,6 +10,7 @@ import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
     render::{
         mesh_bindings::mesh,
+        mesh_view_bindings::view,
         pbr_bindings,
         pbr_functions,
         pbr_prepass_functions,
@@ -58,7 +59,10 @@ struct LayerIndices {
 }
 
 // texture k: 0 base, 7 alpha mask; gradients as in the main pass, so both pick the same mip and cut out alike
-fn sample(slot: u32, k: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+fn sample(slot: u32, k: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let mip_scale = exp2(view.mip_bias);
+    let ddx = dx * mip_scale;
+    let ddy = dy * mip_scale;
 @if(BINDLESS) {
     let t = layer_indices[slot];
     var tex = t.base;

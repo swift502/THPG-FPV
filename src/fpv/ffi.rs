@@ -243,10 +243,11 @@ pub struct Frame {
     pub camera_kind: u32,
     pub reserved: FpvCamera,
     pub ghost: Ghost,
-    // libfpv 1.10 returns its full struct_size. The next tick reuses this buffer.
+    // libfpv returns its full struct_size. The next tick reuses this buffer.
     pub osd_canvas_cols: u32,
     pub osd_canvas_rows: u32,
     pub osd_canvas: [u8; 60 * 22],
+    pub video_link_warning: u32,
 }
 
 impl Frame {
@@ -302,7 +303,7 @@ pub struct Texture {
     pub revision: u32,
 }
 
-// libfpv.h 1.10.0 (x64).
+// libfpv.h 1.12.1 (x64).
 const _: () = {
     use std::mem::offset_of;
     assert!(size_of::<GlobalConfig>() == 104);
@@ -315,7 +316,7 @@ const _: () = {
     assert!(size_of::<Impact>() == 44);
     assert!(size_of::<VideoFeed>() == 2680);
     assert!(size_of::<Ghost>() == 136);
-    assert!(size_of::<Frame>() == 6192);
+    assert!(size_of::<Frame>() == 6200);
     assert!(offset_of!(Frame, position) == 120);
     assert!(offset_of!(Frame, speed_kmh) == 172);
     assert!(offset_of!(Frame, camera) == 180);
@@ -326,6 +327,7 @@ const _: () = {
     assert!(offset_of!(Frame, replay_time) == 4624);
     assert!(offset_of!(Frame, ghost) == 4728);
     assert!(offset_of!(Frame, osd_canvas_cols) == 4864);
+    assert!(offset_of!(Frame, video_link_warning) == 6192);
     assert!(size_of::<DrawVertex>() == 20);
     assert!(size_of::<DrawCmd>() == 40);
     assert!(size_of::<DrawList>() == 48);

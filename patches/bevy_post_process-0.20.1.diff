@@ -42,3 +42,126 @@ diff --git a/src/bloom/bloom.wesl b/src/bloom/bloom.wesl
      return vec4<f32>(sample, 1.0);
  }
  
+diff --git a/src/motion_blur/mod.rs b/src/motion_blur/mod.rs
+--- a/src/motion_blur/mod.rs
++++ b/src/motion_blur/mod.rs
+@@ -8,7 +8,7 @@
+ };
+ use bevy_app::{App, Plugin};
+ use bevy_asset::embedded_asset;
+-use bevy_camera::{Camera, Camera3d};
++use bevy_camera::{Camera, Camera3d, MainPassResolutionOverride};
+ use bevy_core_pipeline::{
+     prepass::{MotionVectorPrepass, ViewPrepassTextures},
+     schedule::{Core3d, Core3dSystems},
+@@ -20,8 +20,9 @@
+     schedule::IntoScheduleConfigs,
+     system::{Query, Res},
+ };
+-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
++use bevy_reflect::{Reflect, std_traits::ReflectDefault};
+ use bevy_render::{
++    GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
+     diagnostic::RecordDiagnostics,
+     extract_component::{
+         ComponentUniforms, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
+@@ -33,8 +34,7 @@
+     },
+     renderer::{RenderContext, ViewQuery},
+     sync_component::SyncComponent,
+-    view::{prepare_view_targets, Msaa, ViewDepthStencilTexture, ViewTarget},
+-    GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
++    view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget, prepare_view_targets},
+ };
+
+ pub mod pipeline;
+@@ -128,8 +128,7 @@
+         Some(MotionBlurUniform {
+             shutter_angle: item.shutter_angle,
+             samples: item.samples,
+-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+-            _webgl2_padding: Default::default(),
++            prepass_scale: bevy_math::Vec2::ONE,
+         })
+     }
+ }
+@@ -139,9 +138,8 @@
+ pub struct MotionBlurUniform {
+     shutter_angle: f32,
+     samples: u32,
+-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+-    // WebGL2 structs must be 16 byte aligned.
+-    _webgl2_padding: bevy_math::Vec2,
++    // THPG patch: DLSS upscales colour before motion blur, but not depth or velocity.
++    prepass_scale: bevy_math::Vec2,
+ }
+
+ /// Adds support for per-object motion blur to the app. See [`MotionBlur`] for details.
+@@ -269,9 +267,18 @@
+ }
+
+ fn prepare_view_depth_texture_usages_for_motion_blur(
+-    mut view_targets: Query<&mut Camera3d, With<MotionBlurUniform>>,
++    mut view_targets: Query<(
++        &mut Camera3d,
++        &mut MotionBlurUniform,
++        &ExtractedView,
++        Option<&MainPassResolutionOverride>,
++    )>,
+ ) {
+-    for mut camera in view_targets.iter_mut() {
++    for (mut camera, mut settings, view, resolution) in view_targets.iter_mut() {
+         camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+-    }
+-}
++        if let Some(size) = resolution {
++            settings.prepass_scale = size.0.as_vec2()
++                / bevy_math::Vec2::new(view.viewport.z as f32, view.viewport.w as f32);
++        }
++    }
++}
+diff --git a/src/motion_blur/motion_blur.wesl b/src/motion_blur/motion_blur.wesl
+--- a/src/motion_blur/motion_blur.wesl
++++ b/src/motion_blur/motion_blur.wesl
+@@ -17,9 +17,8 @@
+ struct MotionBlur {
+     shutter_angle: f32,
+     samples: u32,
+-@if(SIXTEEN_BYTE_ALIGNMENT)
+-    // WebGL2 structs must be 16 byte aligned.
+-    _webgl2_padding: vec2<f32>
++    // THPG patch: sample the rendered part of the prepass textures with DLSS.
++    prepass_scale: vec2<f32>,
+ }
+ @group(0) @binding(4) var<uniform> settings: MotionBlur;
+ @group(0) @binding(5) var<uniform> globals: Globals;
+@@ -43,12 +42,12 @@
+ @if(MULTISAMPLED)
+     let this_motion_vector = textureLoad(motion_vectors, frag_coords, i32(sample_index)).rg;
+ @else
+-    let this_motion_vector = textureSample(motion_vectors, texture_sampler, in.uv).rg;
++    let this_motion_vector = textureSample(motion_vectors, texture_sampler, in.uv * settings.prepass_scale).rg;
+
+ @if(MULTISAMPLED)
+     let this_depth = textureLoad(depth, frag_coords, i32(sample_index)).x;
+ @else
+-    let this_depth = textureLoad(depth, frag_coords, 0).x;
++    let this_depth = textureLoad(depth, vec2<i32>(in.uv * settings.prepass_scale * texture_size), 0).x;
+
+     // The exposure vector is the distance that this fragment moved while the camera shutter was
+     // open. This is the motion vector (total distance traveled) multiplied by the shutter angle (a
+@@ -84,12 +83,12 @@
+     @if(MULTISAMPLED)
+         let sample_motion = textureLoad(motion_vectors, sample_coords, i32(sample_index)).rg;
+     @else
+-        let sample_motion = textureSample(motion_vectors, texture_sampler, sample_uv).rg;
++        let sample_motion = textureSample(motion_vectors, texture_sampler, sample_uv * settings.prepass_scale).rg;
+
+     @if(MULTISAMPLED)
+         let sample_depth = textureLoad(depth, sample_coords, i32(sample_index)).x;
+     @else
+-        let sample_depth = textureLoad(depth, sample_coords, 0).x;
++        let sample_depth = textureLoad(depth, vec2<i32>(sample_uv * settings.prepass_scale * texture_size), 0).x;
+
+         var weight = 1.0;
+         let is_sample_in_fg = !(sample_depth < this_depth && sample_depth > 0.0);

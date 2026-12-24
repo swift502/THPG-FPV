@@ -15,7 +15,7 @@ import bevy_pbr::{
         pbr_fragment::pbr_input_from_standard_material,
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
         mesh_view_bindings::{view, globals, view_transmission_texture, view_transmission_sampler},
-        view_transformations::{position_world_to_ndc, position_ndc_to_world, frag_coord_to_ndc, ndc_to_uv, uv_to_ndc},
+        view_transformations::position_world_to_ndc,
         pbr_lighting as lighting,
         pbr_lighting::LAYER_BASE,
         clustered_forward,
@@ -173,11 +173,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let vertex = pbr.material.base_color;
 
     // the scene behind, offset by the normal's tilt where the offset point is still behind the water
-    let ndc = frag_coord_to_ndc(in.position);
-    let uv_screen = ndc_to_uv(ndc.xy);
+    // As in water.wesl, only the main pass viewport holds scene pixels.
+    let size = view.main_pass_viewport.zw;
+    let scene_scale = size / view.viewport.zw;
+    let uv_screen = in.position.xy / size;
     var sample_uv = uv_screen;
 @if(DEPTH_PREPASS) {
-    let size = vec2<f32>(textureDimensions(depth_prepass_texture));
     let n_view = (view.view_from_world * vec4(N - pbr.world_normal, 0.0)).xy;
     let ruv = clamp(uv_screen + n_view * vec2(1.0, -1.0) * REFRACTION, vec2(0.0), vec2(1.0));
     let d1 = textureLoad(depth_prepass_texture, vec2<i32>(ruv * size), 0);
@@ -185,7 +186,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         sample_uv = ruv;
     }
 }
-    let behind = textureSampleLevel(view_transmission_texture, view_transmission_sampler, sample_uv, 0.0).rgb;
+    let behind = textureSampleLevel(view_transmission_texture, view_transmission_sampler, sample_uv * scene_scale, 0.0).rgb;
 
     // lighting: reflections only (black diffuse), the scene behind as emissive light (already exposed: alpha 0)
     pbr.N = N;
@@ -200,7 +201,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(DEPTH_PREPASS) {
     if params.ssr.x > 0.5 {
         let R = reflect(-V, N);
-        var march = depth_ray_march_new_from_depth(vec2<f32>(textureDimensions(depth_prepass_texture)));
+        var march = depth_ray_march_new_from_depth(size);
         depth_ray_march_from_cs(&march, position_world_to_ndc(P));
         depth_ray_march_to_ws_dir(&march, R);
         march.linear_steps = 24u;
@@ -215,7 +216,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let edge = min(hit.hit_uv, vec2(1.0) - hit.hit_uv);
             let fade = smoothstep(0.0, 0.08, edge.x) * smoothstep(0.0, 0.08, edge.y);
             let F_ab = lighting::F_AB(ROUGHNESS, NdotV);
-            let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv, 0.0).rgb;
+            let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv * scene_scale, 0.0).rgb;
             let sky = sky_reflection(P, N, V, ROUGHNESS);
             lit = vec4(max(lit.rgb + fade * (scene * (F0 * F_ab.x + F_ab.y) - sky), vec3(0.0)), lit.a);
         }

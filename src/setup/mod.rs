@@ -2,6 +2,7 @@
 //! the GitHub release pinned in [`LIBFPV_VERSION`] and checked against its hashes. Each is built in a temporary folder beside its place and swapped in when complete,
 //! so a failed or cancelled setup never leaves half of one. Used by the launcher and `--install-libfpv`.
 
+pub mod dlss;
 pub mod launcher;
 
 use std::{
@@ -29,11 +30,11 @@ pub const MAP_VERSION: &str = "26";
 /// The libfpv release the app is built and tested against; setup installs exactly this one. To upgrade, try the
 /// new release in a dev build (`--install-libfpv --latest`, which prints its hashes), test it, then update the
 /// version and both hashes here.
-pub const LIBFPV_VERSION: &str = "1.10.0";
+pub const LIBFPV_VERSION: &str = "1.12.1";
 const LIBFPV_SPLIT_SHA256: &str =
-    "bd7da5a539b6c40b634b2ddea367ae1d11e30218795ad2855ac97b8d83748b52";
+    "8bc00581a431b7c2701d01b98e2a7ce0202358906f2a7003becd549b13577230";
 const LIBFPV_RUNTIME_SHA256: &str =
-    "47cf31b0ea49a6d5744d5c7dd83b0ff2cf438c3648505f4ad4f71fc373a4fa2d";
+    "b55e13df9d05dc87843c0e91972b4bc2eafa45d189039abcaffb92c2c6cd2fc6";
 
 /// Whether the game can start: a current map and libfpv.
 pub fn ready() -> bool {

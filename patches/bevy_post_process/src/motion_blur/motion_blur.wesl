@@ -17,9 +17,8 @@ import bevy_render::globals::Globals;
 struct MotionBlur {
     shutter_angle: f32,
     samples: u32,
-@if(SIXTEEN_BYTE_ALIGNMENT)
-    // WebGL2 structs must be 16 byte aligned.
-    _webgl2_padding: vec2<f32>
+    // THPG patch: sample the rendered part of the prepass textures with DLSS.
+    prepass_scale: vec2<f32>,
 }
 @group(0) @binding(4) var<uniform> settings: MotionBlur;
 @group(0) @binding(5) var<uniform> globals: Globals;
@@ -43,12 +42,12 @@ fn fragment(
 @if(MULTISAMPLED)
     let this_motion_vector = textureLoad(motion_vectors, frag_coords, i32(sample_index)).rg;
 @else
-    let this_motion_vector = textureSample(motion_vectors, texture_sampler, in.uv).rg;
+    let this_motion_vector = textureSample(motion_vectors, texture_sampler, in.uv * settings.prepass_scale).rg;
 
 @if(MULTISAMPLED)
     let this_depth = textureLoad(depth, frag_coords, i32(sample_index)).x;
 @else
-    let this_depth = textureLoad(depth, frag_coords, 0).x;
+    let this_depth = textureLoad(depth, vec2<i32>(in.uv * settings.prepass_scale * texture_size), 0).x;
 
     // The exposure vector is the distance that this fragment moved while the camera shutter was
     // open. This is the motion vector (total distance traveled) multiplied by the shutter angle (a
@@ -84,12 +83,12 @@ fn fragment(
     @if(MULTISAMPLED)
         let sample_motion = textureLoad(motion_vectors, sample_coords, i32(sample_index)).rg;
     @else
-        let sample_motion = textureSample(motion_vectors, texture_sampler, sample_uv).rg;
+        let sample_motion = textureSample(motion_vectors, texture_sampler, sample_uv * settings.prepass_scale).rg;
 
     @if(MULTISAMPLED)
         let sample_depth = textureLoad(depth, sample_coords, i32(sample_index)).x;
     @else
-        let sample_depth = textureLoad(depth, sample_coords, 0).x;
+        let sample_depth = textureLoad(depth, vec2<i32>(sample_uv * settings.prepass_scale * texture_size), 0).x;
 
         var weight = 1.0;
         let is_sample_in_fg = !(sample_depth < this_depth && sample_depth > 0.0);

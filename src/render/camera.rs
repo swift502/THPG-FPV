@@ -1,13 +1,16 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
-//! settings (window mode, VSync, frame cap, anti-aliasing, motion blur; shadow cascades are applied by
+//! settings (window mode, VSync, frame cap, anti-aliasing, DLSS sharpness, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
 //! [`cursor_free`]); the free camera then looks around with the mouse.
 
 use bevy::{
     anti_alias::{
+        contrast_adaptive_sharpening::ContrastAdaptiveSharpening,
+        dlss::{Dlss, DlssPerfQualityMode},
         fxaa::{Fxaa, Sensitivity},
         smaa::{Smaa, SmaaPreset},
     },
+    camera::MainPassResolutionOverride,
     camera_controller::free_camera::{
         FreeCamera, FreeCameraPlugin, FreeCameraState, run_freecamera_controller,
     },
@@ -27,7 +30,11 @@ use bevy::{
         motion_blur::MotionBlur,
     },
     prelude::*,
-    render::view::ColorGrading,
+    render::{
+        Render, RenderApp, RenderSystems,
+        camera::{MipBias, TemporalJitter},
+        view::{ColorGrading, ExtractedView, prepare_view_uniforms},
+    },
     window::{
         CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow,
         VideoModeSelection, WindowMode,
@@ -41,6 +48,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<ExposureCompensation>()
         .init_resource::<DisplaySettings>()
         .add_systems(Startup, setup)
+        .add_systems(PostUpdate, reset_dlss_on_cut)
         .add_systems(
             RunFixedMainLoop,
             pause_camera.before(run_freecamera_controller),
@@ -54,6 +62,46 @@ pub fn plugin(app: &mut App) {
                 free_look,
             ),
         );
+    app.sub_app_mut(RenderApp).add_systems(
+        Render,
+        dlss_mip_bias
+            .in_set(RenderSystems::PrepareResources)
+            .before(prepare_view_uniforms),
+    );
+}
+
+// Bevy 0.20 sets the SDK bias only on context creation. Camera extraction overwrites it
+// on subsequent frames. Keep the same bias for the lifetime of the resolution override.
+fn dlss_mip_bias(
+    mut views: Query<(
+        &Dlss,
+        &ExtractedView,
+        Ref<MainPassResolutionOverride>,
+        &mut MipBias,
+    )>,
+) {
+    for (dlss, view, size, mut bias) in &mut views {
+        bias.0 = (size.0.x as f32 / view.viewport.z as f32).log2() - 1.0;
+        if size.is_changed() {
+            info!(
+                "DLSS {:?}: {}x{} -> {}x{}",
+                dlss.perf_quality_mode, size.0.x, size.0.y, view.viewport.z, view.viewport.w
+            );
+        }
+    }
+}
+
+/// Discard the previous view after a respawn, portal jump or camera switch.
+fn reset_dlss_on_cut(
+    camera: Single<(&Transform, &mut Dlss), With<Camera3d>>,
+    mode: Res<State<crate::fpv::drone::CamMode>>,
+    mut last: Local<Option<Vec3>>,
+) {
+    let (pose, mut dlss) = camera.into_inner();
+    let previous = last.replace(pose.translation);
+    if mode.is_changed() || previous.is_none_or(|p| p.distance_squared(pose.translation) > 25.0) {
+        dlss.reset = true;
+    }
 }
 
 /// Absolute compensation in EV for rendering, reports and `THPG_EV`. The menu edits an offset.
@@ -81,12 +129,13 @@ fn apply_exposure(compensation: Res<ExposureCompensation>, mut grading: Single<&
     grading.global.exposure = compensation.0;
 }
 
-/// Post-process anti-aliasing, at fixed quality: FXAA High, SMAA High (Bevy's defaults).
+/// FXAA and SMAA use High. DLSS has a separate resolution preset.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AntiAliasing {
     Off,
     Fxaa,
     Smaa,
+    Dlss,
 }
 
 /// Window mode.
@@ -105,6 +154,9 @@ pub struct DisplaySettings {
     /// Frame rate limit, 0 for none.
     pub fps_cap: u32,
     pub anti_aliasing: AntiAliasing,
+    pub dlss_mode: DlssPerfQualityMode,
+    /// Contrast adaptive sharpening after DLSS, 0 to 1. Zero skips the pass.
+    pub dlss_sharpness: f32,
     /// Sun shadow cascades, 1 to 4, 0 for no shadows. Each draws the scene once more, the main CPU cost.
     pub shadow_cascades: u32,
     /// Motion blur strength 0 to 1: the shutter angle, 0 off.
@@ -126,6 +178,8 @@ impl Default for DisplaySettings {
             vsync: false,
             fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
+            dlss_mode: DlssPerfQualityMode::Balanced,
+            dlss_sharpness: 0.5,
             shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
             motion_blur: 0.0,
             min_exposure: DEFAULT_MIN_EXPOSURE,
@@ -136,7 +190,7 @@ impl Default for DisplaySettings {
 fn apply_display(
     settings: Res<DisplaySettings>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
-    camera: Single<Entity, With<Camera3d>>,
+    camera: Single<(Entity, Option<&Dlss>), With<Camera3d>>,
     mut exposures: Query<&mut AutoExposure>,
     mut commands: Commands,
 ) {
@@ -162,7 +216,19 @@ fn apply_display(
             exposure.range = settings.min_exposure..=*exposure.range.end();
         }
     }
-    let mut camera = commands.entity(*camera);
+    let (entity, dlss) = camera.into_inner();
+    let mut camera = commands.entity(entity);
+    if settings.anti_aliasing != AntiAliasing::Dlss {
+        camera.remove::<(Dlss, TemporalJitter, MipBias)>();
+    }
+    if settings.anti_aliasing == AntiAliasing::Dlss && settings.dlss_sharpness > 0.0 {
+        camera.insert(ContrastAdaptiveSharpening {
+            sharpening_strength: settings.dlss_sharpness,
+            ..default()
+        });
+    } else {
+        camera.remove::<ContrastAdaptiveSharpening>();
+    }
     match settings.anti_aliasing {
         AntiAliasing::Off => {
             camera.remove::<(Fxaa, Smaa)>();
@@ -179,6 +245,16 @@ fn apply_display(
                 preset: SmaaPreset::High,
             });
         }
+        AntiAliasing::Dlss => {
+            if dlss.is_none_or(|d| d.perf_quality_mode != settings.dlss_mode) {
+                let effect: Dlss = Dlss {
+                    perf_quality_mode: settings.dlss_mode,
+                    reset: true,
+                    ..default()
+                };
+                camera.remove::<(Fxaa, Smaa)>().insert(effect);
+            }
+        }
     }
     if settings.motion_blur > 0.0 {
         camera.insert(MotionBlur {
@@ -186,7 +262,10 @@ fn apply_display(
             samples: 4,
         });
     } else {
-        camera.remove::<(MotionBlur, MotionVectorPrepass)>();
+        camera.remove::<MotionBlur>();
+        if settings.anti_aliasing != AntiAliasing::Dlss {
+            camera.remove::<MotionVectorPrepass>();
+        }
     }
 }
 
@@ -400,4 +479,51 @@ fn start_view() -> Option<Transform> {
         .collect::<Option<Vec<_>>>()
         .filter(|v| v.len() == 6)?;
     Some(Transform::from_xyz(v[0], v[1], v[2]).looking_at(Vec3::new(v[3], v[4], v[5]), Vec3::Y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn switching_dlss_preserves_shared_prepasses() {
+        let mut world = World::new();
+        world.spawn((Window::default(), PrimaryWindow));
+        let id = world
+            .spawn((Camera3d::default(), DepthPrepass, Smaa::default()))
+            .id();
+        let mut apply = |aa, motion_blur, dlss_sharpness| {
+            world.insert_resource(DisplaySettings {
+                anti_aliasing: aa,
+                motion_blur,
+                dlss_sharpness,
+                ..default()
+            });
+            world.run_system_once(apply_display).unwrap();
+            let cam = world.entity(id);
+            let dlss = aa == AntiAliasing::Dlss;
+            assert_eq!(cam.contains::<Dlss>(), dlss);
+            assert_eq!(
+                cam.get::<ContrastAdaptiveSharpening>()
+                    .map(|cas| cas.sharpening_strength),
+                (dlss && dlss_sharpness > 0.0).then_some(dlss_sharpness)
+            );
+            assert_eq!(cam.contains::<TemporalJitter>(), dlss);
+            assert_eq!(cam.contains::<MipBias>(), dlss);
+            assert_eq!(
+                cam.contains::<MotionVectorPrepass>(),
+                dlss || motion_blur > 0.0
+            );
+            assert_eq!(cam.contains::<Fxaa>(), aa == AntiAliasing::Fxaa);
+            assert_eq!(cam.contains::<Smaa>(), aa == AntiAliasing::Smaa);
+            assert!(cam.contains::<DepthPrepass>());
+        };
+        apply(AntiAliasing::Dlss, 0.0, 0.5);
+        apply(AntiAliasing::Fxaa, 0.5, 0.5);
+        apply(AntiAliasing::Dlss, 0.5, 1.0);
+        apply(AntiAliasing::Dlss, 0.0, 0.0);
+        apply(AntiAliasing::Dlss, 0.0, 0.25);
+        apply(AntiAliasing::Smaa, 0.0, 0.25);
+    }
 }
