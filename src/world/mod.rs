@@ -1,6 +1,7 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
 //! LOD scenes; which of them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials:
 //! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), glow, foliage, or the plain glTF one.
+//! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
 //! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
 
 pub mod portals;
@@ -14,6 +15,7 @@ use bevy::{
     gltf::{DefaultGltfImageSampler, GltfMaterialExtras, GltfMaterialName},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
@@ -127,12 +129,43 @@ pub struct ZoneName(pub String);
 #[derive(Component)]
 struct ZoneDir(String);
 
-/// Render layer of [ShadowProxy] meshes: the sun sees it, cameras don't.
+/// Render layer of shadow proxies and tunnel shells: the sun sees it, cameras don't.
 pub const SHADOW_LAYER: usize = 1;
 
-/// Casts the shadow of a blended mesh or the spinning globe without being drawn.
+/// A duplicate of a visible mesh, skipped by GI and collision.
 #[derive(Component)]
 pub struct ShadowProxy;
+
+/// A real surface for lighting, excluded from drone collision.
+#[derive(Component)]
+pub struct TunnelShell;
+
+/// Read the single primitive now so it is available when the zone's geometry is gathered.
+fn tunnel_shell(zone: &str) -> Option<(Mesh, Transform)> {
+    let bytes: &[u8] = match zone {
+        "Z_PB_BRIDGE" => include_bytes!("../../data/meshes/shadow_occluder_Z_PB_BRIDGE.glb"),
+        "Z_SECRET" => include_bytes!("../../data/meshes/shadow_occluder_Z_SECRET.glb"),
+        "Z_WP_BRIDGE" => include_bytes!("../../data/meshes/shadow_occluder_Z_WP_BRIDGE.glb"),
+        _ => return None,
+    };
+    let glb = bevy::gltf::gltf::Gltf::from_slice(bytes).expect("tunnel GLB");
+    let node = glb.nodes().next().expect("tunnel node");
+    let source = node.mesh().expect("tunnel mesh");
+    let primitive = source.primitives().next().expect("tunnel primitive");
+    let reader = primitive.reader(|_| glb.blob.as_deref());
+    let positions = reader
+        .read_positions()
+        .expect("positions")
+        .collect::<Vec<_>>();
+    let normals = reader.read_normals().expect("normals").collect::<Vec<_>>();
+    let indices = reader.read_indices().expect("indices").into_u32().collect();
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices));
+    let transform = Transform::from_matrix(Mat4::from_cols_array_2d(&node.transform().matrix()));
+    Some((mesh, transform))
+}
 
 /// Light panels (the converter names their materials `glow_*`): the game draws
 /// them additive, unlit.
@@ -168,27 +201,44 @@ fn spin(time: Res<Time>, mut spinning: Query<(&Spin, &mut Transform)>) {
 fn spawn_zones(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     manifest: Res<WorldManifest>,
     anisotropy: Res<Anisotropy>,
     gltf_sampler: Res<DefaultGltfImageSampler>,
 ) {
     // the glTF loader builds each texture's sampler on this one (address modes from the glTF)
     gltf_sampler.set(&sampler(*anisotropy));
+    let shadow_material = materials.add(StandardMaterial {
+        base_color: Color::BLACK,
+        unlit: true,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
     for (name, zone) in &manifest.zones {
         let scenes =
             std::iter::once((&zone.glb, false)).chain(zone.lod_glb.iter().map(|p| (p, true)));
         for (path, lod) in scenes {
-            commands
-                .spawn((
-                    WorldAssetRoot(
-                        asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
-                    ),
-                    ZoneMesh { lod },
-                    ZoneName(name.clone()),
-                    ZoneDir(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()),
-                    Transform::default(),
-                ))
-                .observe(prepare_zone_meshes);
+            let mut root = commands.spawn((
+                WorldAssetRoot(
+                    asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
+                ),
+                ZoneMesh { lod },
+                ZoneName(name.clone()),
+                ZoneDir(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()),
+                Transform::default(),
+            ));
+            root.observe(prepare_zone_meshes);
+            if !lod && let Some((mesh, transform)) = tunnel_shell(name) {
+                root.with_child((
+                    TunnelShell,
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(shadow_material.clone()),
+                    transform,
+                    RenderLayers::layer(SHADOW_LAYER),
+                ));
+            }
         }
     }
 }
@@ -230,7 +280,7 @@ fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
     zones: Query<(&ZoneMesh, &ZoneDir, &ZoneName)>,
     children: Query<&Children>,
-    nodes: Query<GltfMesh>,
+    nodes: Query<GltfMesh, Without<TunnelShell>>,
     names: Query<&Name>,
     mut setup: MeshSetup,
 ) {

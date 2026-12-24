@@ -2,7 +2,7 @@
 //! player's radio, gamepad or keyboard, set up in libfpv's overlay (F8). Space switches between
 //! the free camera and the drone; R respawns it at its launch point.
 //!
-//! The world collides as static triangles: every full-detail zone's meshes, minus the
+//! The world collides as static triangles: every full-detail zone's meshes, minus tunnel shells, the
 //! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wires`], handed to libfpv
 //! on a worker thread whenever they change (loading
 //! takes about a second per million triangles). Each world segment has its own material, switched
@@ -26,7 +26,7 @@ use crate::{
     ui::menu::MenuState,
     world::portals::Portals,
     world::zones::{Segments, ZoneCollision},
-    world::{ShadowProxy, ZoneMesh, ZoneName},
+    world::{ShadowProxy, TunnelShell, ZoneMesh, ZoneName},
 };
 
 pub fn plugin(app: &mut App) {
@@ -241,7 +241,7 @@ fn gather_collision(
     names: Query<&ZoneName>,
     segments: Res<Segments>,
     children: Query<&Children>,
-    nodes: Query<SceneNode>,
+    nodes: Query<SceneNode, Without<TunnelShell>>,
     proxies: Query<(), With<ShadowProxy>>,
     meshes: Res<Assets<Mesh>>,
 ) {
