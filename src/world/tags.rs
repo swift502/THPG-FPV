@@ -70,11 +70,7 @@ pub struct Tagged<T: Tag>(BTreeSet<String>, PhantomData<T>);
 
 impl<T: Tag> Tagged<T> {
     pub fn load() -> Self {
-        Self::from_keys(paths::read_json(T::FILE, T::DEFAULT))
-    }
-
-    fn from_keys(keys: BTreeSet<String>) -> Self {
-        Self(keys, PhantomData)
+        Self(paths::read_json(T::FILE, T::DEFAULT), PhantomData)
     }
 
     pub fn contains(&self, material: &str) -> bool {
@@ -92,12 +88,5 @@ impl<T: Tag> Tagged<T> {
         paths::write_json(T::FILE, &keys)?;
         self.0 = keys;
         Ok(tagged)
-    }
-}
-
-#[cfg(test)]
-impl<T: Tag, const N: usize> From<[&str; N]> for Tagged<T> {
-    fn from(keys: [&str; N]) -> Self {
-        Self::from_keys(keys.map(str::to_owned).into())
     }
 }

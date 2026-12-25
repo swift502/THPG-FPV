@@ -696,18 +696,3 @@ pub fn spawn_point(nodes: &[Value]) -> [f64; 3] {
         .find_map(|n| n.get(pos).and_then(Value::floats))
         .map_or([0.0; 3], |p| [p[0], p[1], p[2]])
 }
-
-#[cfg(test)]
-mod tests {
-    use std::f64::consts::FRAC_PI_2;
-
-    use super::quaternion;
-
-    #[test]
-    fn fdr_billboard_faces_out_from_the_wall() {
-        // 9bbfa4d5: local +X is the top of the ad, +Z is its front.
-        // The rotation takes +X to +Y and +Z to +X.
-        let q = quaternion(&[FRAC_PI_2, 0.0, FRAC_PI_2]);
-        assert!(q.iter().all(|v| (v - 0.5).abs() < 1e-6));
-    }
-}

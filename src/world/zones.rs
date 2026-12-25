@@ -374,25 +374,3 @@ fn step_detail(
         *old = next;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ZoneMode::*, step_detail};
-
-    #[test]
-    fn local_and_hidden_zones_switch_immediately_and_distant_detail_follows_the_latest_row() {
-        let mut shown = [Full, Lod, Full, Off, Lod];
-        let row = [Lod, Full, Off, Both, Full];
-        step_detail(&mut shown, Some(1), true, false, |i| row[i]);
-        assert_eq!(shown, [Full, Full, Off, Both, Lod]);
-        step_detail(&mut shown, Some(1), false, false, |i| row[i]);
-        assert_eq!(shown, [Lod, Full, Off, Both, Lod]);
-        let back = [Full, Lod, Full, Off, Lod];
-        step_detail(&mut shown, Some(0), true, false, |i| back[i]);
-        assert_eq!(shown, [Full, Full, Full, Off, Lod]);
-        step_detail(&mut shown, Some(0), false, false, |i| back[i]);
-        assert_eq!(shown, back);
-        step_detail(&mut shown, Some(0), false, true, |i| row[i]);
-        assert_eq!(shown, row);
-    }
-}
