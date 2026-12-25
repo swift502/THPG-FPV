@@ -331,13 +331,14 @@ impl<'a> SceneExport<'a> {
                 }
             }
             let mut meshes = self.decode_object(obj, stats);
-            for (_, key, triangles) in objects
+            for faces in objects
                 .iter()
                 .flat_map(|o| o.faces)
-                .filter(|(o, ..)| *o == owner)
+                .filter(|f| f.object.0 == owner)
             {
                 for m in &mut meshes {
-                    stats["faces_removed"] += m.remove_triangles(*key, triangles);
+                    stats["faces_removed"] +=
+                        m.remove_triangles(faces.material.0, &faces.triangles);
                 }
             }
             meshes.retain(|m| !m.is_empty());
@@ -371,7 +372,7 @@ impl<'a> SceneExport<'a> {
     }
 }
 
-/// The glTF node of a placed prop, named by the placing node (so reports name what `removed_by_hand` takes); `k`
+/// The glTF node of a placed prop, named by the placing node (so reports name what `ignored_objects.json` takes); `k`
 /// numbers unnamed ones.
 fn instance_node(i: &Instance, k: usize, mesh: usize, center: [f64; 3]) -> Value {
     let name = i

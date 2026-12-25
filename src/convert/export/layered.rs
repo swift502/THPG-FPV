@@ -12,6 +12,7 @@ use super::{
     material::{MatInfo, MeshUvs, alpha_cutoff},
 };
 use crate::convert::{
+    lists,
     recipes::{self, Recipe, Ref},
     round,
     scene::{BLEND_ALPHA, Material, TWO_SIDED_FLAG},
@@ -23,16 +24,6 @@ use crate::convert::{
 const BLURRY: f64 = 4.0;
 /// UV sets this coarse (metres per UV unit) are world-map coordinates (zone-wide atlases: 190-860 m), not a layer's.
 const WORLD_UV_METRES: f64 = 150.0;
-/// Bases drawn opaque although the game blends them by their alpha, which is a reflection amount over a mirror image
-/// the app doesn't draw: the Air and Space Museum's marble floor (723eb278).
-const OPAQUE_TEXTURES: [u32; 1] = [0x723EB278];
-/// Glazing shaders: alpha is base alpha × (fresnel + 1 - the environment reflection's mask), so frames, where the
-/// mask is 0, come out opaque (the Washington Park bridge dome, the Love Park grates, the Slums glass shells).
-/// Other shaders' reflection masks are specular masks.
-const GLAZE_SHADERS: [u32; 2] = [0xF4E6DB51, 0x6C12D228];
-/// Glazing shaders whose colour layers also add their weight to alpha: the Slums glass shells, a brick wall
-/// (Pass1) over glass.
-const SOLID_LAYER_SHADERS: [u32; 1] = [0x6C12D228];
 /// Running water sheets (fountain and harbour falls): the vertex program moves the base's UVs by
 /// `vel·t + amp·sin(freq·t + phase)` per axis (constants 0x100-0x170, `.x`), wrapped; the mask stays put.
 const WIBBLE_SHADER: u32 = 0xE2D4E7A3;
@@ -235,7 +226,7 @@ impl SceneExport<'_> {
             }
         }
         let base_tex = self.layer_file(m, b.slot)?;
-        let opaque = OPAQUE_TEXTURES.contains(&base_t.key);
+        let opaque = lists::get().shaders.opaque_textures.contains(&base_t.key);
         let mut alpha = Alpha {
             tex: recipe.alpha.tex && !opaque,
             vc: recipe.alpha.vc,
@@ -384,7 +375,7 @@ impl SceneExport<'_> {
     ) -> Option<(Layer, bool)> {
         let (f, a) = (&l.fetch, &l.alpha);
         // a glazing shader's environment reflection: no colour here, but its mask marks the glass
-        if GLAZE_SHADERS.contains(&m.shader)
+        if lists::get().shaders.glaze.contains(&m.shader)
             && f.uv.is_none()
             && roles.get(f.slot) == Some(&b'E')
             && let Some(mk) = &a.mask
@@ -450,7 +441,7 @@ impl SceneExport<'_> {
             scale: scale(m, &f.scale),
             tint: Some(tint(m, f.tint)),
             clamp: Some(m.address[f.slot]),
-            solid: Some(SOLID_LAYER_SHADERS.contains(&m.shader)),
+            solid: Some(lists::get().shaders.solid_layers.contains(&m.shader)),
             glaze: None,
             alpha: Alpha {
                 tex: a.tex,

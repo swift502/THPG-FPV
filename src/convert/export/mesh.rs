@@ -8,13 +8,10 @@ use super::{SceneExport, Stats, material::MeshUvs};
 use crate::convert::{
     cross, foliage,
     gltf::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, Gltf, USHORT, f32_bytes},
+    lists::{self, Key},
     normals,
     scene::{self, SceneObject},
 };
-
-/// Car paint (Pass0 is the paint colour, the tint, with reflections; Pass1Diffuse lays decals, lights and tyres over
-/// it by its alpha). Exported opaque, the paint baked under the decals.
-pub const PAINT_SHADERS: [u32; 1] = [0xC03A5953];
 
 /// A decoded mesh ready for glTF: material, positions, normals, colours, UV sets 0 and 1, triangles, and the raw UV
 /// sets 2 and 3 of layered materials (in TANGENT).
@@ -154,12 +151,22 @@ impl SceneExport<'_> {
             .iter()
             .map(|m| m.index.is_some_and(|i| self.foliage(i)))
             .collect();
-        let whole = normals::OBJECTS.contains(&obj.owner);
+        let whole = lists::get()
+            .normals
+            .objects
+            .values()
+            .any(|zone| zone.contains(&obj.owner));
         let selected: Vec<_> = meshes
             .iter_mut()
             .zip(&is_foliage)
             .filter_map(|(m, &foliage)| {
-                (!foliage && (whole || normals::PARTS.contains(&(obj.owner, m.key)))).then_some(m)
+                (!foliage
+                    && (whole
+                        || lists::get()
+                            .normals
+                            .parts
+                            .contains(&(Key(obj.owner), Key(m.key)))))
+                .then_some(m)
             })
             .collect();
         if !selected.is_empty() {
@@ -259,7 +266,7 @@ impl SceneExport<'_> {
         if self
             .materials
             .get(&mk)
-            .is_some_and(|m| PAINT_SHADERS.contains(&m.shader))
+            .is_some_and(|m| lists::get().shaders.paint.contains(&m.shader))
         {
             // car paint doesn't multiply by the vertex colours (rainbow data)
             d.col.fill(1.0);

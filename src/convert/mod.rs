@@ -10,6 +10,7 @@ mod export;
 mod foliage;
 mod gltf;
 mod havok;
+mod lists;
 mod normals;
 mod pak;
 mod qb;

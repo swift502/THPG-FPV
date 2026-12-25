@@ -1,0 +1,68 @@
+{
+  "zones": {
+    "Z_MUSEUM_INT": [
+      "e9e2f7de"
+    ],
+    "Z_WP_BRIDGE": [
+      "a53d3e43",
+      "6d3a8510",
+      "f433d4aa",
+      "f28be347",
+      "6b82b2fd"
+    ],
+    "Z_BW_BRIDGE": [
+      "b0aca0eb",
+      "4bde3bfb"
+    ],
+    "Z_PB_BRIDGE": [
+      "6bcea4b0",
+      "2e449109",
+      "b74dc0b3",
+      "7d1e133d",
+      "0a1923ab",
+      "9aa63e3a",
+      "86b973bc",
+      "30412af8",
+      "83faa5c2",
+      "1af3f478"
+    ],
+    "Z_SECRET": [
+      "b49432c3"
+    ],
+    "Z_MONUMENTS": [
+      "baf36e9b",
+      "23fa3f21"
+    ],
+    "Z_FDR": [
+      "ae012dc6",
+      "37087c7c",
+      "400f4cea",
+      "de6bd949",
+      "0b719f8f",
+      "9278ce35"
+    ],
+    "Z_LANSDOWNE": [
+      "e63f3a87"
+    ],
+    "Z_HARBOR": [
+      "70539bf7"
+    ]
+  },
+  "named": [
+    "Z_bcity_train_01",
+    "Z_bcity_train_02",
+    "Z_Slums_train",
+    "z_slums_train2",
+    "Z_WP_Bridge_Train_01",
+    "Z_WP_Bridge_Train_02",
+    "Z_WP_Bridge_Train_03",
+    "Z_WP_Bridge_Train_04"
+  ],
+  "numbered": [
+    "GetCash_##_icon",
+    "PH_Seagulls_Scatter##",
+    "PH_FDR_Seagulls_Scatter##",
+    "PH_FDR_Seagulls_Under##",
+    "PH_Seagull_Under_Single##"
+  ]
+}

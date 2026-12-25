@@ -10,6 +10,7 @@ use memchr::memmem;
 
 use super::{
     io_error,
+    lists::{self, Faces},
     pak::{be32, le32, pak_files, qbkey},
     qb::{Qb, Struct, Value},
     round, scene,
@@ -38,12 +39,12 @@ pub struct ZoneObjects {
     /// Object owner -> (creation variable, node count of that variable) of objects created not at level start but by
     /// a script variable (unlocked areas, game progress), see `gated_objects`.
     pub gated: HashMap<u32, (Var, usize)>,
-    /// Owners left out: breakables, ambient objects, chalk markers, trains, `removed_by_hand`.
+    /// Owners left out: breakables, chalk markers and `ignored_objects.json`.
     pub removed: HashSet<u32>,
     /// LevelObject owners: modelled around their own origin and placed only through `instances`, even when created
     /// at level start.
     pub level_objects: HashSet<u32>,
-    /// Faces removed by hand, see `removed_faces`.
+    /// Faces removed by hand (`ignored_faces.json`).
     pub faces: &'static [Faces],
 }
 
@@ -56,15 +57,22 @@ impl ZoneObjects {
     ) -> Result<Self, String> {
         let scn = &files[&qbkey(".scn")];
         let mut removed = breakables(files, zone);
-        removed.extend(ambient_objects(zone));
+        removed.extend(ignored_objects(zone));
         removed.extend(chalk_objects(&scene::materials(scn)?, &scene::objects(scn)));
-        removed.extend(trains());
+        let lists = lists::get();
+        let opened: HashMap<u32, f64> = lists
+            .doors
+            .get(zone)
+            .into_iter()
+            .flatten()
+            .map(|(node, degrees)| (node.0, *degrees))
+            .collect();
         Ok(Self {
-            instances: node_instances(nodes, world, &removed, opened_by_hand(zone)),
+            instances: node_instances(nodes, world, &removed, &opened),
             gated: gated_objects(nodes, world),
             level_objects: level_objects(nodes),
             removed,
-            faces: removed_faces(zone),
+            faces: lists.faces.get(zone).map_or(&[], Vec::as_slice),
         })
     }
 }
@@ -327,168 +335,28 @@ fn gated_objects(nodes: &[Value], world: &WorldState) -> HashMap<u32, (Var, usiz
     out
 }
 
-/// Objects removed by hand that no rule catches: the museum's timed grate, river foam masks, and level objects
-/// reported in the app (report mode, "object") as unwanted. Scene object owners or node names.
-fn removed_by_hand(zone: &str) -> &'static [u32] {
-    match zone {
-        "Z_MUSEUM_INT" => &[0xE9E2F7DE],
-        "Z_WP_BRIDGE" => &[
-            0xA53D3E43, // tunnel grate
-            0x6D3A8510, 0xF433D4AA, // upper elevator doors
-            0xF28BE347, 0x6B82B2FD, // lower elevator doors
-        ],
-        "Z_BW_BRIDGE" => &[0xB0ACA0EB, 0x4BDE3BFB],
-        "Z_PB_BRIDGE" => &[
-            0x6BCEA4B0, 0x2E449109, 0xB74DC0B3, 0x7D1E133D, 0x0A1923AB, 0x9AA63E3A, 0x86B973BC,
-            0x30412AF8, // helipad helicopter: body, rotor
-            0x83FAA5C2, 0x1AF3F478, // double doors
-        ],
-        "Z_SECRET" => &[0xB49432C3],                // subway fence
-        "Z_MONUMENTS" => &[0xBAF36E9B, 0x23FA3F21], // 425: each panel depicts two doors
-        "Z_FDR" => &[
-            0xAE012DC6, 0x37087C7C, 0x400F4CEA, 0xDE6BD949, 0x0B719F8F,
-            0x9278CE35, // two gates
-        ],
-        "Z_LANSDOWNE" => &[0xE63F3A87],
-        "Z_HARBOR" => &[0x70539BF7],
-        _ => &[],
-    }
-}
-
-/// Triangles removed from an object otherwise kept: (scene object owner, material key, triangle indices), as a report
-/// names them (`object`, `material`, `triangle`). Indices count in the exported primitive (the object's mesh with
-/// that material), so they hold while the converter decodes that mesh the same way.
-pub type Faces = (u32, u32, &'static [usize]);
-
-/// Placed objects swung open by hand, so the drone can fly through: (placing node name, degrees added to its yaw,
-/// counter-clockwise seen from above). Each door turns inward about its own hinge.
-fn opened_by_hand(zone: &str) -> &'static [(u32, f64)] {
-    match zone {
-        "Z_LANSDOWNE" => &[
-            // Skatepark gate, swung out of the park.
-            (0x6050FC2E, -90.0),
-            (0xF959AD94, 90.0),
-            // Tunnel entrance.
-            (0x6233F889, -90.0),
-            (0x5A23E2EE, 90.0),
-        ],
-        "Z_MONUMENTS" => &[
-            // Three pairs facing the plaza.
-            (0x2E9F5D71, -90.0),
-            (0xB7960CCB, 90.0),
-            (0xC0913C5D, -90.0),
-            (0x5EF5A9FE, 90.0),
-            (0x29F29968, -90.0),
-            (0xB0FBC8D2, 90.0),
-            // Museum hall, opposite the Z_MUSEUMS doors.
-            (0x283D4B54, -90.0),
-            (0xB1341AEE, 90.0),
-            (0xC6332A78, -90.0),
-            (0x5857BFDB, 90.0),
-            (0x2F508F4D, -90.0),
-            (0xB659DEF7, 90.0),
-            // Union Station.
-            (0x35FB8757, 90.0),
-            (0xACF2D6ED, -90.0),
-            (0xDBF5E67B, 90.0),
-            (0x459173D8, -90.0),
-            (0x3296434E, 90.0),
-            (0xAB9F12F4, -90.0),
-        ],
-        "Z_MUSEUMS" => &[
-            (0x0A5E82AA, 90.0),
-            (0x7D59B23C, -90.0),
-            (0x943A1709, 90.0),
-            (0xE33D279F, -90.0),
-            (0x0D3346B3, 90.0),
-            (0x7A347625, -90.0),
-        ],
-        "Z_BCITY" => &[
-            // Cinema, street and upper entrances.
-            (0x841155EF, -90.0),
-            (0x14AE487E, 90.0),
-            (0x63A978E8, -90.0),
-            (0xFAA02952, 90.0),
-            (0x8DA719C4, -90.0),
-            (0x13C38C67, 90.0),
-            (0x64C4BCF1, -90.0),
-            (0xFDCDED4B, 90.0),
-            (0xAAAEAE62, -90.0),
-            (0x34CA3BC1, 90.0),
-            (0xDDA99EF4, -90.0),
-            (0x44A0CF4E, 90.0),
-            // 72 and the rooftop stairwell.
-            (0x64EA2172, 90.0),
-            (0xFDE370C8, -90.0),
-            (0x13ED11E4, 90.0),
-            (0x8D898447, -90.0),
-            (0x443B0034, 90.0),
-        ],
-        "Z_BELL" => &[(0xF60B743F, -90.0), (0x6F022585, 90.0)],
-        "Z_SLUMS" => &[(0xA31871C1, 90.0), (0x2417BBD7, 90.0)],
-        _ => &[],
-    }
-}
-
-/// Triangles removed by hand, see `Faces`.
-fn removed_faces(zone: &str) -> &'static [Faces] {
-    match zone {
-        // a lone wall panel standing in the harbour water
-        "Z_LOVE" => &[(0x85894CDC, 0x79EEF53B, &[208, 209])],
-        _ => &[],
-    }
-}
-
-/// Breakable objects kept anyway: large windows (glass panes and their frames) the drone should not fly through.
-fn unbroken(zone: &str) -> &'static [u32] {
-    match zone {
-        "Z_PB_BRIDGE" => &[0x467FCD7C, 0x0A7D0B98, 0x93745A22, 0x3178FDEA],
-        "Z_WP_BRIDGE" => &[0x70BBA7B8, 0x07BC972E, 0xE9B2F602],
-        "Z_MONUMENTS" => &[0x771AC94B, 0x72EDA86F],
-        _ => &[],
-    }
-}
-
-/// Moving trains and trams (level objects driven along the tracks by their TriggerScript); static here, so left out.
-fn trains() -> HashSet<u32> {
-    [
-        "Z_bcity_train_01",
-        "Z_bcity_train_02",
-        "Z_Slums_train",
-        "z_slums_train2",
-        "Z_WP_Bridge_Train_01",
-        "Z_WP_Bridge_Train_02",
-        "Z_WP_Bridge_Train_03",
-        "Z_WP_Bridge_Train_04",
-    ]
-    .iter()
-    .map(|n| qbkey(n))
-    .collect()
-}
-
-/// Career pickups and ambient animals, named `<zone>_<pattern % n>`: the floating cash icons (bill and shadow) and
-/// the seagull flocks that scatter when skated through. Static here, so they're left out.
-fn ambient_objects(zone: &str) -> HashSet<u32> {
-    let patterns = [
-        ("GetCash_", "_icon"),
-        ("PH_Seagulls_Scatter", ""),
-        ("PH_FDR_Seagulls_Scatter", ""),
-        ("PH_FDR_Seagulls_Under", ""),
-        ("PH_Seagull_Under_Single", ""),
-    ];
-    let mut out = HashSet::new();
-    for (pre, post) in patterns {
-        for n in 0..100 {
-            out.insert(qbkey(&format!("{zone}_{pre}{n:02}{post}")));
-        }
+/// The objects of `ignored_objects.json` in a zone.
+fn ignored_objects(zone: &str) -> HashSet<u32> {
+    let list = &lists::get().objects;
+    let mut out: HashSet<u32> = list
+        .zones
+        .get(zone)
+        .into_iter()
+        .flat_map(|keys| keys.iter().map(|k| k.0))
+        .collect();
+    out.extend(list.named.iter().map(|name| qbkey(name)));
+    for pattern in &list.numbered {
+        out.extend((0..100).map(|n| {
+            qbkey(&format!(
+                "{zone}_{}",
+                pattern.replace("##", &format!("{n:02}"))
+            ))
+        }));
     }
     out
 }
 
-/// Textures only the game's chalk markers use: the arrows and lines on the ground showing goal lines (Chalk_Arrow_*,
-/// Chalk_Manual_*, Chalk_Height_Start, ...), in every zone. Objects with a mesh drawn with one are left out.
-const CHALK_TEXTURES: [u32; 2] = [0x35D23614, 0x248FFED4];
-
+/// Objects drawn with one of `ignored_materials.json`'s object textures: the chalk markers.
 fn chalk_objects(
     mats: &HashMap<u32, scene::Material>,
     objects: &[scene::SceneObject],
@@ -497,8 +365,11 @@ fn chalk_objects(
         .iter()
         .filter(|o| {
             o.meshes.iter().any(|r| {
-                mats.get(&scene::mesh_material(r))
-                    .is_some_and(|m| m.textures.iter().any(|t| CHALK_TEXTURES.contains(t)))
+                mats.get(&scene::mesh_material(r)).is_some_and(|m| {
+                    m.textures
+                        .iter()
+                        .any(|t| lists::get().materials.object_textures.contains(t))
+                })
             })
         })
         .map(|o| o.owner)
@@ -507,7 +378,7 @@ fn chalk_objects(
 
 /// Names of the zone's objects a script destroys (`Kill name = X`), directly or by passing the object as `name` to a
 /// script that kills `<name>` (node TriggerScripts calling a shared break script): breakable glass, crates, boards.
-/// Left out so the drone can fly through, except `unbroken`; plus `removed_by_hand`.
+/// Left out so the drone can fly through, except `kept_breakables.json`.
 fn breakables(files: &HashMap<u32, Vec<u8>>, zone: &str) -> HashSet<u32> {
     let mut scripts: HashMap<u32, Vec<u8>> = HashMap::new();
     for key in [qbkey(".qb"), qbkey(".nqb")] {
@@ -515,7 +386,7 @@ fn breakables(files: &HashMap<u32, Vec<u8>>, zone: &str) -> HashSet<u32> {
             scripts.extend(qb_scripts(f));
         }
     }
-    let mut out: HashSet<u32> = removed_by_hand(zone).iter().copied().collect();
+    let mut out = HashSet::new();
     let mut killers = HashSet::new();
     let name = qbkey("name");
     let (name_le, name_be) = (name.to_le_bytes(), name.to_be_bytes());
@@ -568,8 +439,8 @@ fn breakables(files: &HashMap<u32, Vec<u8>>, zone: &str) -> HashSet<u32> {
             }
         }
     }
-    for k in unbroken(zone) {
-        out.remove(k);
+    if let Some(kept) = lists::get().breakables.get(zone) {
+        out.retain(|k| !kept.contains(k));
     }
     out
 }
@@ -599,12 +470,12 @@ fn quaternion(angles: &[f64]) -> [f64; 4] {
 
 /// Placements of master objects: levelgeometry nodes with a `mastername`, and LevelObject nodes (their scene object,
 /// modelled around its own origin, is the master), created at level start or by a script variable that no mission
-/// sets, and not in `removed`; `opened` turns some (see `opened_by_hand`).
+/// sets, and not in `removed`; `opened` adds degrees to the yaw of some.
 fn node_instances(
     nodes: &[Value],
     world: &WorldState,
     removed: &HashSet<u32>,
-    opened: &[(u32, f64)],
+    opened: &HashMap<u32, f64>,
 ) -> Vec<Instance> {
     let (cfv, name, class, master) = (cfv(), qbkey("name"), qbkey("class"), qbkey("mastername"));
     let mut out = Vec::new();
@@ -644,7 +515,7 @@ fn node_instances(
             .get(qbkey("angles"))
             .and_then(Value::floats)
             .unwrap_or(vec![0.0; 3]);
-        if let Some((_, degrees)) = opened.iter().find(|(o, _)| n.key(name) == Some(*o)) {
+        if let Some(degrees) = n.key(name).and_then(|k| opened.get(&k)) {
             angles[1] += degrees.to_radians();
         }
         out.push(Instance {
