@@ -33,7 +33,6 @@ pub type BlendLayered = ExtendedMaterial<LayeredMaterial, Unbindless>;
 pub type BlendStandard = ExtendedMaterial<StandardMaterial, Unbindless>;
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(super::samplers::plugin);
     app.add_plugins((
         MaterialPlugin::<LayeredMaterial>::default(),
         MaterialPlugin::<BlendLayered>::default(),
@@ -240,7 +239,7 @@ impl Layers {
         self.base.as_ref().or(self.layer0.as_ref())
     }
 
-    pub(crate) fn albedo_tint(&self) -> Vec3 {
+    pub fn albedo_tint(&self) -> Vec3 {
         self.params.base_tint.truncate()
     }
 

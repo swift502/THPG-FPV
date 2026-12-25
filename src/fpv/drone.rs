@@ -3,30 +3,33 @@
 //! the free camera and the drone; R respawns it at its launch point.
 //!
 //! The world collides as static triangles: every full-detail zone's meshes, minus tunnel shells, the
-//! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wires`], handed to libfpv
-//! on a worker thread whenever they change (loading
-//! takes about a second per million triangles). Each world segment has its own material, switched
-//! off while [`crate::world::zones`] has the segment off. The drone launches from the ground under the
-//! camera, and the camera rides on it with libfpv's FPV camera. Portal exits are centred after each pass.
+//! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wire`] ones, handed to libfpv
+//! on a worker thread whenever they change (loading takes about a second per million triangles). Each world
+//! segment has its own material, switched off while [`crate::world::zones`] has the segment off. The drone launches
+//! from the ground under the camera, and the camera rides on it with libfpv's FPV camera. Portal exits are centred
+//! after each pass.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex},
     thread::JoinHandle,
     time::Instant,
 };
 
 use bevy::{
-    camera_controller::free_camera::FreeCameraState, gltf::GltfMaterialName, math::Affine3A,
-    prelude::*, world_serialization::WorldInstanceReady,
+    camera_controller::free_camera::FreeCameraState, prelude::*,
+    world_serialization::WorldInstanceReady,
 };
 
 use crate::{
     fpv::{self, Api, Fpv, FpvDrone, Frame},
     ui::menu::MenuState,
-    world::portals::Portals,
-    world::zones::{Segments, ZoneCollision},
-    world::{ShadowProxy, TunnelShell, ZoneMesh, ZoneName},
+    world::{
+        SceneMeshes, ZoneMesh, ZoneName,
+        portals::Portals,
+        tags::{NoCollision, Tagged, Wire},
+        zones::{Segments, ZoneCollision},
+    },
 };
 
 pub fn plugin(app: &mut App) {
@@ -34,8 +37,6 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Collision>()
         .init_resource::<Launch>()
         .init_resource::<Sim>()
-        .insert_resource(NoCollision::load())
-        .insert_resource(Wires::load())
         .init_resource::<DroneSettings>()
         .add_systems(Startup, start_in_drone)
         .add_systems(PostUpdate, set_portals)
@@ -83,7 +84,7 @@ const SHOW_DELAY: f64 = 0.05;
 /// on its worker thread never overlaps them.
 static SIM: Mutex<()> = Mutex::new(());
 
-/// Install native two-way links on load and after edits. Retry if the collision worker is busy.
+/// Gives libfpv the two-way portals on load and after edits, retrying while the collision worker is busy.
 fn set_portals(fpv: Res<Fpv>, portals: Res<Portals>, mut pending: Local<bool>) {
     *pending |= portals.is_changed();
     if !*pending {
@@ -112,79 +113,11 @@ fn set_portals(fpv: Res<Fpv>, portals: Res<Portals>, mut pending: Local<bool>) {
 
 // --- collision
 
-/// Materials the drone flies through (foliage, grass...): `no_collision.json` (default in `data/`, see `paths`),
-/// toggled in tagging mode (1, `inspect::tagging`).
-#[derive(Resource, Default)]
-pub struct NoCollision(pub BTreeSet<String>);
-
-impl NoCollision {
-    const FILE: &str = "no_collision.json";
-
-    fn load() -> Self {
-        Self(load_materials(
-            Self::FILE,
-            include_str!("../../data/no_collision.json"),
-        ))
-    }
-
-    /// Adds or removes `material`, saves the list, and returns whether it is now listed.
-    #[cfg(feature = "dev")]
-    pub fn toggle(&mut self, material: &str) -> bool {
-        toggle_material(&mut self.0, Self::FILE, material)
-    }
-}
-
-/// Wire materials (cables, power lines): `wires.json`, toggled in tagging mode (2). They collide only with
-/// [`DroneSettings::wire_collision`] on.
-#[derive(Resource, Default)]
-pub struct Wires(pub BTreeSet<String>);
-
-impl Wires {
-    const FILE: &str = "wires.json";
-
-    fn load() -> Self {
-        Self(load_materials(
-            Self::FILE,
-            include_str!("../../data/wires.json"),
-        ))
-    }
-
-    /// Adds or removes `material`, saves the list, and returns whether it is now listed.
-    #[cfg(feature = "dev")]
-    pub fn toggle(&mut self, material: &str) -> bool {
-        toggle_material(&mut self.0, Self::FILE, material)
-    }
-}
-
 /// The menu's drone settings.
 #[derive(Resource, Default)]
 pub struct DroneSettings {
-    /// [`Wires`] collide (off by default).
+    /// [`Wire`] materials collide (off by default).
     pub wire_collision: bool,
-}
-
-/// A data file's list of material keys.
-fn load_materials(file: &str, default: &str) -> BTreeSet<String> {
-    serde_json::from_str(&crate::paths::read_data(file, default)).unwrap_or_default()
-}
-
-/// Adds or removes `material` and saves the list; returns whether it is now listed.
-#[cfg(feature = "dev")]
-fn toggle_material(list: &mut BTreeSet<String>, file: &str, material: &str) -> bool {
-    let listed = !list.remove(material);
-    if listed {
-        list.insert(material.to_owned());
-    }
-    let lines: Vec<String> = list.iter().map(|m| format!("  \"{m}\"")).collect();
-    let json = if lines.is_empty() {
-        "[]\n".to_owned()
-    } else {
-        format!("[\n{}\n]\n", lines.join(",\n"))
-    };
-    if let Err(e) = crate::paths::write_data(file, &json) {
-        error!("saving {file}: {e}");
-    }
-    listed
 }
 
 /// On a full-detail zone root whose scene has loaded.
@@ -219,30 +152,20 @@ pub struct Collision {
     loaded: bool,
 }
 
-/// A zone scene's node: its transform, parent, and mesh and material if it has them.
-type SceneNode = (
-    &'static Transform,
-    Option<&'static ChildOf>,
-    Option<&'static Mesh3d>,
-    Option<&'static GltfMaterialName>,
-);
-
-/// Full-detail zones collide; LOD shells, the [`NoCollision`] materials and, with wire collision off, the
-/// [`Wires`] don't. Each zone becomes one triangle list, rebuilt when the material lists or the setting change.
+/// Full-detail zones collide; LOD shells, tunnel shells, the [`NoCollision`] materials and, with wire collision off,
+/// the [`Wire`] ones don't. Each zone becomes one triangle list, rebuilt when the tags or the setting change.
 #[allow(clippy::too_many_arguments)]
 fn gather_collision(
     time: Res<Time<Real>>,
     mut collision: ResMut<Collision>,
-    no_collision: Res<NoCollision>,
-    wires: Res<Wires>,
+    no_collision: Res<Tagged<NoCollision>>,
+    wires: Res<Tagged<Wire>>,
     settings: Res<DroneSettings>,
     added: Query<Entity, Added<ZoneLoaded>>,
     loaded: Query<Entity, With<ZoneLoaded>>,
     names: Query<&ZoneName>,
     segments: Res<Segments>,
-    children: Query<&Children>,
-    nodes: Query<SceneNode, Without<TunnelShell>>,
-    proxies: Query<(), With<ShadowProxy>>,
+    scenes: SceneMeshes,
     meshes: Res<Assets<Mesh>>,
 ) {
     let roots: Vec<Entity> =
@@ -254,21 +177,17 @@ fn gather_collision(
     if roots.is_empty() {
         return;
     }
+    let solid = |material: &str| {
+        !no_collision.contains(material) && (settings.wire_collision || !wires.contains(material))
+    };
     for root in roots {
         let mut positions = Vec::new();
         let mut indices = Vec::new();
-        for entity in children.iter_descendants(root) {
-            let Ok((_, _, Some(Mesh3d(mesh)), material)) = nodes.get(entity) else {
-                continue;
-            };
-            let skipped = material.is_some_and(|m| {
-                no_collision.0.contains(&m.0)
-                    || (!settings.wire_collision && wires.0.contains(&m.0))
-            });
-            if proxies.contains(entity) || skipped {
+        for placed in scenes.of(root) {
+            if placed.shell || !solid(placed.material) {
                 continue;
             }
-            let Some(mesh) = meshes.get(mesh) else {
+            let Some(mesh) = meshes.get(placed.mesh) else {
                 continue;
             };
             let (Some(mesh_positions), Some(mesh_indices)) = (
@@ -278,20 +197,11 @@ fn gather_collision(
             ) else {
                 continue;
             };
-            // transform into the zone root's space (the root sits at the origin)
-            let mut affine = Affine3A::IDENTITY;
-            let mut node = Some(entity);
-            while let Some(e) = node
-                && let Ok((transform, parent, ..)) = nodes.get(e)
-            {
-                affine = transform.compute_affine() * affine;
-                node = parent.map(ChildOf::parent);
-            }
             let base = (positions.len() / 3) as u32;
             positions.extend(
                 mesh_positions
                     .iter()
-                    .flat_map(|&p| affine.transform_point3(p.into()).to_array()),
+                    .flat_map(|&p| placed.transform.transform_point3(p.into()).to_array()),
             );
             indices.extend(mesh_indices.iter().map(|i| base + i as u32));
         }
@@ -440,7 +350,7 @@ fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
     if crate::inspect::starts_in_report() {
         return;
     }
-    if std::env::var_os("THPG_CAM").is_none() {
+    if !crate::env::is_set("THPG_CAM") {
         next.set(CamMode::Drone);
     }
 }
@@ -534,7 +444,7 @@ pub struct Sim {
     frame: Box<Frame>,
     /// The simulation time from which the camera follows the drone again, after a launch.
     show_from: Option<f64>,
-    /// Reset takes the bottom of the frame. Measure the centre offset at launch for this quad.
+    /// The quad's centre above its bottom, which resets place it by. Measured at launch.
     centre_height: f32,
     /// The camera shows `frame`.
     shown: bool,
@@ -641,8 +551,8 @@ fn hold(time: Res<Time<Real>>, launch: Res<Launch>, sim: Res<Sim>) {
     drone.reset(api, pose);
 }
 
-/// Native passes have already turned on the physics thread. For other passes
-/// rotate the quad, its velocity and the attached camera together.
+/// Centres the drone on the portal it left through. `turn` rotates the quad, its velocity and the camera with it;
+/// libfpv's own passes have already turned them.
 fn centre_exit(
     api: &Api,
     drone: &DronePtr,
@@ -652,7 +562,7 @@ fn centre_exit(
     height: f32,
 ) {
     let rotation = turn * Quat::from_array(frame.rotation);
-    // One centimetre clear of the plane so rounding cannot trigger a return.
+    // a centimetre clear of the plane, so rounding can't trigger the way back
     let centre = exit.translation + exit.forward() * 0.01;
     let base = centre - rotation * Vec3::Y * height;
     // SAFETY: the caller holds SIM, and all arrays live through the calls.
@@ -670,7 +580,7 @@ fn centre_exit(
     fpv::check("restoring exit velocity", unsafe {
         (api.drone_push)(drone.0, frame.velocity.as_ptr(), 1)
     });
-    // Present the centred pose on this frame too.
+    // this frame shows the centred pose too
     let offset = Vec3::from_array(frame.camera.position) - Vec3::from_array(frame.position);
     frame.position = centre.to_array();
     frame.camera.position = (centre + turn * offset).to_array();
@@ -711,7 +621,7 @@ fn tick(
                 }
             }
         } else if !replay && time.elapsed_secs_f64() >= launch.hold_until {
-            // Never sweep the jump made by a native pass or a respawn.
+            // a libfpv pass or a respawn jumps: that isn't a crossing
             let crossing = if frame.portal_passes != passes {
                 portals
                     .exit(frame.last_portal)

@@ -11,6 +11,7 @@
 
 mod config;
 mod convert;
+mod env;
 mod fpv;
 #[cfg(feature = "dev")]
 mod inspect;
@@ -38,13 +39,10 @@ use bevy::{
 /// already has its handles and is left alone.
 #[cfg(windows)]
 fn attach_console() {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetStdHandle(id: u32) -> isize;
-        fn AttachConsole(pid: u32) -> i32;
-    }
-    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
-    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: neither takes a pointer
     unsafe {
         if GetStdHandle(STD_OUTPUT_HANDLE) == 0 {
             AttachConsole(ATTACH_PARENT_PROCESS);
@@ -115,32 +113,14 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
     ));
     app.add_plugins((
         shaders::plugin,
-        render::layers::plugin,
-        render::water::plugin,
+        // before the renderer: its observers prepare a loaded zone's meshes for the bake
         world::plugin,
-        world::zones::plugin,
-        render::sky::plugin,
-        render::camera::plugin,
+        render::plugin,
         fpv::plugin,
-        fpv::drone::plugin,
-        ui::hud::plugin,
-        render::gi::plugin,
-        ui::menu::plugin,
-        fpv::audio::plugin,
-        fpv::video::plugin,
-        ui::window_icon::plugin,
+        ui::plugin,
+        #[cfg(feature = "dev")]
+        inspect::plugin,
     ));
-    app.add_plugins((render::warmup::plugin, render::latency::plugin));
-    #[cfg(feature = "dev")]
-    app.add_plugins(inspect::plugin);
-    if std::env::var("THPG_PROFILE").is_ok() {
-        app.add_plugins(render::batches::plugin);
-        app.add_plugins((
-            bevy::render::diagnostic::RenderDiagnosticsPlugin,
-            bevy::diagnostic::EntityCountDiagnosticsPlugin::default(),
-            bevy::diagnostic::LogDiagnosticsPlugin::default(),
-        ));
-    }
     if let Some(request) = screenshot {
         app.add_plugins(screenshot::plugin).insert_resource(request);
     }

@@ -1,9 +1,10 @@
-//! GPU traversal. Vulkan ray queries use a single BLAS over the full-detail
-//! triangles. Other adapters get a linear BVH with a skip link per subtree.
+//! The ray scene on the GPU: one acceleration structure over the casters for Vulkan ray queries, or a linear BVH with a
+//! skip link per subtree for adapters without them (`lightmap_rt.wgsl`, `lightmap_bvh.wgsl`).
 
-use super::atlas::{Atlas, Triangle};
 use bevy::prelude::*;
 use wgpu::{util::DeviceExt, *};
+
+use super::atlas::{Atlas, Triangle};
 
 pub(super) enum Scene {
     Hardware(Tlas),
@@ -89,8 +90,8 @@ impl Scene {
     }
 }
 
-/// Each leaf refers to one original face. Internal nodes fall through to
-/// their first child on a hit, and jump past both children on a miss.
+/// Appends the BVH of the triangles `ids`, depth first: `Node` in `lightmap_bvh.wgsl`. A leaf holds one triangle. On a
+/// hit an inner node goes on to its first child, on a miss it jumps past both.
 fn bvh(nodes: &mut Vec<[u32; 8]>, triangles: &[Triangle], ids: &mut [u32]) {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);

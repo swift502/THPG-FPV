@@ -1,9 +1,8 @@
 //! `--screenshot <path>`: once the map has loaded, wait for the image to settle (pipeline compilation, auto
-//! exposure), save it, then exit. In dev builds `-gi_path <file>` loads a saved bake. Otherwise GI is off.
-//! The UI is hidden and the cursor is never grabbed. Auto exposure adapts faster to keep the wait short.
-//! The layered materials' textures, loaded once
-//! the scenes spawn, are waited for before the delay ends. Assets that fail to load count as loaded, and every
-//! phase has a time limit, so it always exits.
+//! exposure), save it, then exit. GI is off, or in dev builds a saved bake's with `--gi <file>`.
+//! The UI is hidden and the cursor is never grabbed. Auto exposure adapts faster to keep the wait short. The layered
+//! materials' textures, loaded once the scenes spawn, are waited for before the delay ends. Assets that fail to load
+//! count as loaded, and every phase has a time limit, so it always exits.
 
 use std::path::PathBuf;
 
@@ -26,7 +25,7 @@ const WATCHDOG_SECS: f32 = 20.0;
 pub struct ScreenshotRequest {
     path: PathBuf,
     #[cfg(feature = "dev")]
-    gi_path: Option<PathBuf>,
+    gi: Option<PathBuf>,
     /// Seconds spent waiting for the map.
     loading: f32,
     loaded: bool,
@@ -45,10 +44,10 @@ pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
             ..default()
         },
         #[cfg(feature = "dev")]
-        [flag, path, opt, file] if flag == "--screenshot" && opt == "-gi_path" => {
+        [flag, path, option, file] if flag == "--screenshot" && option == "--gi" => {
             ScreenshotRequest {
                 path: path.into(),
-                gi_path: Some(file.into()),
+                gi: Some(file.into()),
                 ..default()
             }
         }
@@ -60,7 +59,7 @@ pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
 
 fn usage() -> ! {
     #[cfg(feature = "dev")]
-    eprintln!("usage: thpg_fpv [--play] --screenshot out.png [-gi_path lighting.bin]");
+    eprintln!("usage: thpg_fpv [--play] --screenshot out.png [--gi lighting.bin]");
     #[cfg(not(feature = "dev"))]
     eprintln!("usage: thpg_fpv [--play] --screenshot out.png");
     std::process::exit(1)
@@ -131,6 +130,7 @@ fn wait_for_map(
 }
 
 /// After `DELAY_SECS` and the layered textures, takes the shot, then exits once it is saved.
+#[allow(clippy::too_many_arguments)]
 fn take_screenshot(
     mut request: ResMut<ScreenshotRequest>,
     mut commands: Commands,
@@ -144,7 +144,7 @@ fn take_screenshot(
     if !request.loaded {
         return;
     }
-    // Let exposure settle under the restored lighting, including a full frame after the upload.
+    // the delay starts once the bake shows, for the exposure to settle under it
     #[cfg(feature = "dev")]
     if baker.waiting_for_replay() && !request.taken {
         return;
@@ -187,7 +187,7 @@ fn take_screenshot(
     }
 }
 
-/// A report's lighting_cache path is relative to reports/. Also accept ordinary file paths.
+/// Turns GI off, or shows the given bake: a file, or a report's `lighting_cache` (relative to its folder).
 fn configure(
     mut gi: ResMut<crate::render::gi::GiSettings>,
     #[cfg(feature = "dev")] request: Res<ScreenshotRequest>,
@@ -196,7 +196,7 @@ fn configure(
 ) {
     gi.enabled = false;
     #[cfg(feature = "dev")]
-    if let Some(path) = &request.gi_path {
+    if let Some(path) = &request.gi {
         let path = if path.starts_with("lighting") && !path.exists() {
             crate::paths::reports().join(path)
         } else {

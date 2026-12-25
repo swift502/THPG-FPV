@@ -3,12 +3,9 @@
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use super::{Inspect, Mode, Readout};
-use crate::{
-    paths,
-    world::{
-        portals::{End, Link, Portals},
-        zones::ZoneLookup,
-    },
+use crate::world::{
+    portals::{End, Link, Portals},
+    zones::{CellGrid, Segments},
 };
 
 const NEW_SIZE: f32 = 4.0;
@@ -66,7 +63,8 @@ pub(super) fn select(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<&Transform, With<Camera3d>>,
     mut portals: ResMut<Portals>,
-    zones: ZoneLookup,
+    zones: Res<CellGrid>,
+    segments: Res<Segments>,
 ) {
     let editor = &mut inspect.editor;
     if keys.just_pressed(KeyCode::Digit4) {
@@ -76,7 +74,7 @@ pub(super) fn select(
             return;
         };
         let end = End {
-            zone: zone.to_owned(),
+            zone: segments.names[zone].clone(),
             position: pose.translation.to_array(),
             yaw: pose.rotation.to_euler(EulerRot::YXZ).0.to_degrees(),
         };
@@ -157,6 +155,7 @@ impl Tool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn edit(
     inspect: Res<Inspect>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -164,7 +163,8 @@ pub(super) fn edit(
     camera: Single<&Transform, With<Camera3d>>,
     mut portals: ResMut<Portals>,
     mut text: Single<&mut Text, With<Readout>>,
-    zones: ZoneLookup,
+    zones: Res<CellGrid>,
+    segments: Res<Segments>,
 ) {
     use KeyCode::*;
     let header = Mode::Portals.header();
@@ -203,10 +203,8 @@ pub(super) fn edit(
             );
             if tool == Tool::Move {
                 let end = &mut portals.0[index].ends[side];
-                if let Some(zone) = zones.at(end.position.into())
-                    && end.zone != zone
-                {
-                    end.zone = zone.to_owned();
+                if let Some(zone) = zones.at(end.position.into()) {
+                    end.zone.clone_from(&segments.names[zone]);
                 }
             }
         }
@@ -356,12 +354,11 @@ pub(super) fn save(
         return;
     }
     *dirty = false;
-    let json = serde_json::to_string_pretty(&*portals).unwrap() + "\n";
-    inspect.status = match paths::write_data(Portals::FILE, json) {
+    inspect.status = match portals.save() {
         Ok(()) => String::new(),
         Err(e) => {
-            error!("saving portals.json: {e}");
-            format!("Could not save portals.json: {e}")
+            error!("saving the portals: {e}");
+            format!("Couldn't save the portals: {e}")
         }
     };
 }

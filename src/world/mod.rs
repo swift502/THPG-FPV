@@ -2,19 +2,22 @@
 //! LOD scenes; which of them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials:
 //! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), glow, foliage, or the plain glTF one.
 //! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
+//! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake.
 //! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
 
 pub mod portals;
+pub mod tags;
 pub mod zones;
 
 use std::collections::HashMap;
 
 use bevy::{
     camera::visibility::RenderLayers,
-    ecs::system::SystemParam,
+    ecs::system::{EntityCommands, SystemParam},
     gltf::{DefaultGltfImageSampler, GltfMaterialExtras, GltfMaterialName},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
+    math::Affine3A,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     world_serialization::WorldInstanceReady,
@@ -22,13 +25,14 @@ use bevy::{
 use serde::Deserialize;
 
 use crate::render::layers::{
-    self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, TextureLoader,
+    self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, Layers,
+    TextureLoader,
 };
 use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(portals::plugin)
-        .insert_resource(load_manifest())
+    app.insert_resource(load_manifest())
+        .add_plugins((portals::plugin, tags::plugin, zones::plugin))
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
         .add_systems(Startup, spawn_zones.after(crate::ui::menu::load_settings))
@@ -88,7 +92,7 @@ pub struct Unlit(pub bool);
 
 impl Default for Unlit {
     fn default() -> Self {
-        Self(std::env::var("THPG_UNLIT").is_ok_and(|v| v == "1"))
+        Self(crate::env::flag("THPG_UNLIT"))
     }
 }
 
@@ -235,7 +239,7 @@ fn spawn_zones(
                     TunnelShell,
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(shadow_material.clone()),
-                    MapSurface::Standard(shadow_material.id()),
+                    MapSurface::Standard(shadow_material.clone()),
                     transform,
                     RenderLayers::layer(SHADOW_LAYER),
                 ));
@@ -244,24 +248,155 @@ fn spawn_zones(
     }
 }
 
-/// The original material stays available while inspection swaps in a debug tint.
-#[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum MapSurface {
-    Standard(AssetId<StandardMaterial>),
-    Layered(AssetId<LayeredMaterial>),
-    BlendStandard(AssetId<BlendStandard>),
-    BlendLayered(AssetId<BlendLayered>),
+/// A map mesh's material, which stays available while inspection draws the mesh in a debug colour. Water has none:
+/// its shaders are its own.
+#[derive(Component, Clone, PartialEq, Eq, Hash)]
+pub enum MapSurface {
+    Standard(Handle<StandardMaterial>),
+    Layered(Handle<LayeredMaterial>),
+    BlendStandard(Handle<BlendStandard>),
+    BlendLayered(Handle<BlendLayered>),
+}
+
+impl MapSurface {
+    /// Draws the mesh with it, in place of its [`StandardMaterial`].
+    pub fn show(&self, mesh: &mut EntityCommands) {
+        fn swap<M: Material>(mesh: &mut EntityCommands, material: &Handle<M>) {
+            mesh.remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(material.clone()));
+        }
+        match self {
+            Self::Standard(h) => {
+                mesh.insert(MeshMaterial3d(h.clone()));
+            }
+            Self::Layered(h) => swap(mesh, h),
+            Self::BlendStandard(h) => swap(mesh, h),
+            Self::BlendLayered(h) => swap(mesh, h),
+        }
+    }
+
+    /// Draws the mesh with `colour` instead of it.
+    #[cfg(feature = "dev")]
+    pub fn cover(&self, mesh: &mut EntityCommands, colour: Handle<StandardMaterial>) {
+        match self {
+            Self::Standard(_) => mesh,
+            Self::Layered(_) => mesh.remove::<MeshMaterial3d<LayeredMaterial>>(),
+            Self::BlendStandard(_) => mesh.remove::<MeshMaterial3d<BlendStandard>>(),
+            Self::BlendLayered(_) => mesh.remove::<MeshMaterial3d<BlendLayered>>(),
+        }
+        .insert(MeshMaterial3d(colour));
+    }
 }
 
 /// Every material asset type the map's meshes use.
 #[derive(SystemParam)]
-struct MapMaterials<'w> {
+pub struct MapMaterials<'w> {
     standard: ResMut<'w, Assets<StandardMaterial>>,
     layered: ResMut<'w, Assets<LayeredMaterial>>,
     blend_standard: ResMut<'w, Assets<BlendStandard>>,
     blend_layered: ResMut<'w, Assets<BlendLayered>>,
     water: ResMut<'w, Assets<WaterMaterial>>,
     flowing: ResMut<'w, Assets<FlowMaterial>>,
+}
+
+impl MapMaterials<'_> {
+    /// A surface's PBR base, and its layers if it has any.
+    pub fn get(&self, surface: &MapSurface) -> Option<(&StandardMaterial, Option<&Layers>)> {
+        Some(match surface {
+            MapSurface::Standard(h) => (self.standard.get(h)?, None),
+            MapSurface::BlendStandard(h) => (&self.blend_standard.get(h)?.base, None),
+            MapSurface::Layered(h) => {
+                let material = self.layered.get(h)?;
+                (&material.base, Some(&material.extension))
+            }
+            MapSurface::BlendLayered(h) => {
+                let material = &self.blend_layered.get(h)?.base;
+                (&material.base, Some(&material.extension))
+            }
+        })
+    }
+
+    /// Changes a surface's PBR base.
+    pub fn edit(&mut self, surface: &MapSurface, change: impl FnOnce(&mut StandardMaterial)) {
+        match surface {
+            MapSurface::Standard(h) => {
+                if let Some(mut material) = self.standard.get_mut(h) {
+                    change(&mut material);
+                }
+            }
+            MapSurface::BlendStandard(h) => {
+                if let Some(mut material) = self.blend_standard.get_mut(h) {
+                    change(&mut material.base);
+                }
+            }
+            MapSurface::Layered(h) => {
+                if let Some(mut material) = self.layered.get_mut(h) {
+                    change(&mut material.base);
+                }
+            }
+            MapSurface::BlendLayered(h) => {
+                if let Some(mut material) = self.blend_layered.get_mut(h) {
+                    change(&mut material.base.base);
+                }
+            }
+        }
+    }
+}
+
+/// A loaded zone scene's meshes as placed in the world, without the [`ShadowProxy`] copies.
+#[derive(SystemParam)]
+pub struct SceneMeshes<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    nodes: Query<'w, 's, (&'static Transform, Option<&'static ChildOf>)>,
+    meshes: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            Option<&'static GltfMaterialName>,
+            Has<TunnelShell>,
+        ),
+        Without<ShadowProxy>,
+    >,
+}
+
+pub struct PlacedMesh<'a> {
+    pub entity: Entity,
+    pub mesh: &'a Handle<Mesh>,
+    /// The glTF material's name ("" without one).
+    pub material: &'a str,
+    /// A [`TunnelShell`].
+    pub shell: bool,
+    pub transform: Affine3A,
+}
+
+impl SceneMeshes<'_, '_> {
+    /// The meshes under the scene root `root`.
+    pub fn of(&self, root: Entity) -> impl Iterator<Item = PlacedMesh<'_>> {
+        self.children.iter_descendants(root).filter_map(|entity| {
+            let (mesh, material, shell) = self.meshes.get(entity).ok()?;
+            Some(PlacedMesh {
+                entity,
+                mesh: &mesh.0,
+                material: material.map_or("", |m| m.0.as_str()),
+                shell,
+                transform: self.transform(entity),
+            })
+        })
+    }
+
+    /// From the nodes' own transforms: `GlobalTransform` isn't up to date when a scene has just loaded.
+    fn transform(&self, entity: Entity) -> Affine3A {
+        let mut transform = Affine3A::IDENTITY;
+        let mut node = Some(entity);
+        while let Some(entity) = node
+            && let Ok((local, parent)) = self.nodes.get(entity)
+        {
+            transform = local.compute_affine() * transform;
+            node = parent.map(ChildOf::parent);
+        }
+        transform
+    }
 }
 
 /// A mesh of a loaded zone scene, with its glTF material.
@@ -402,7 +537,7 @@ impl MeshSetup<'_, '_> {
             dir,
             anisotropy: *self.anisotropy,
         };
-        let Some(handle) = self.layered_cache.material(
+        let Some(material) = self.layered_cache.material(
             &loader,
             node.name,
             extras,
@@ -413,34 +548,32 @@ impl MeshSetup<'_, '_> {
             return false;
         };
         let mut blend = None;
-        if let Some(mut material) = self.materials.layered.get_mut(&handle) {
-            material.base.unlit = self.unlit.0;
-            if matches!(material.base.alpha_mode, AlphaMode::Blend) {
+        if let Some(mut layered) = self.materials.layered.get_mut(&material) {
+            layered.base.unlit = self.unlit.0;
+            if matches!(layered.base.alpha_mode, AlphaMode::Blend) {
                 blend = Some(self.blend_cache.layered(
-                    &handle,
                     &material,
+                    &layered,
                     layers::depth_write(Some(extras)),
                     &mut self.materials.blend_layered,
                 ));
             }
         }
-        self.commands
-            .entity(node.entity)
-            .remove::<MeshMaterial3d<StandardMaterial>>();
         match blend {
             Some(blend) => {
-                self.commands
-                    .entity(node.entity)
-                    .insert((MapSurface::BlendLayered(blend.id()), MeshMaterial3d(blend)));
-                self.shadow_proxy(node, MeshMaterial3d(handle));
+                self.surface(node, MapSurface::BlendLayered(blend));
+                self.shadow_proxy(node, MeshMaterial3d(material));
             }
-            None => {
-                self.commands
-                    .entity(node.entity)
-                    .insert((MapSurface::Layered(handle.id()), MeshMaterial3d(handle)));
-            }
+            None => self.surface(node, MapSurface::Layered(material)),
         }
         true
+    }
+
+    /// Gives the mesh its final material.
+    fn surface(&mut self, node: &ZoneNode, surface: MapSurface) {
+        let mut mesh = self.commands.entity(node.entity);
+        surface.show(&mut mesh);
+        mesh.insert(surface);
     }
 
     /// Swaps in the water material if the mesh is level.
@@ -507,9 +640,8 @@ impl MeshSetup<'_, '_> {
             mat.alpha_mode = AlphaMode::Add;
         }
         if !matches!(mat.alpha_mode, AlphaMode::Blend) {
-            self.commands
-                .entity(node.entity)
-                .insert(MapSurface::Standard(node.material.id()));
+            drop(mat);
+            self.surface(node, MapSurface::Standard(node.material.clone()));
             return;
         }
         let blend = self.blend_cache.standard(
@@ -519,10 +651,7 @@ impl MeshSetup<'_, '_> {
             &mut self.materials.blend_standard,
         );
         drop(mat);
-        self.commands
-            .entity(node.entity)
-            .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert((MapSurface::BlendStandard(blend.id()), MeshMaterial3d(blend)));
+        self.surface(node, MapSurface::BlendStandard(blend));
         self.shadow_proxy(node, MeshMaterial3d(node.material.clone()));
     }
 
@@ -545,25 +674,11 @@ impl MeshSetup<'_, '_> {
 
 fn apply_unlit(
     unlit: Res<Unlit>,
-    standard_meshes: Query<&MeshMaterial3d<StandardMaterial>, (With<ZoneMesh>, Without<Glow>)>,
-    layered_meshes: Query<&MeshMaterial3d<LayeredMaterial>, With<ZoneMesh>>,
+    surfaces: Query<&MapSurface, (With<ZoneMesh>, Without<Glow>)>,
     mut materials: MapMaterials,
 ) {
-    for MeshMaterial3d(material) in &standard_meshes {
-        if let Some(mut mat) = materials.standard.get_mut(material) {
-            mat.unlit = unlit.0;
-        }
-    }
-    for MeshMaterial3d(material) in &layered_meshes {
-        if let Some(mut mat) = materials.layered.get_mut(material) {
-            mat.base.unlit = unlit.0;
-        }
-    }
-    for (_, mat) in materials.blend_standard.iter_mut() {
-        mat.base.unlit = unlit.0;
-    }
-    for (_, mat) in materials.blend_layered.iter_mut() {
-        mat.base.base.unlit = unlit.0;
+    for surface in &surfaces {
+        materials.edit(surface, |mat| mat.unlit = unlit.0);
     }
     for (_, mat) in materials.flowing.iter_mut() {
         mat.base.unlit = unlit.0;

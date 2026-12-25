@@ -4,7 +4,7 @@
 //! `latency` paces input, pose sampling and presentation.
 //! `samplers` shares GPU samplers. `batches` reports draw counts. Shaders are in `crate::shaders`.
 
-pub mod batches;
+mod batches;
 pub mod camera;
 pub mod gi;
 pub mod latency;
@@ -12,5 +12,33 @@ pub mod layers;
 mod samplers;
 mod shadows;
 pub mod sky;
-pub mod warmup;
+mod warmup;
 pub mod water;
+
+use bevy::{
+    diagnostic::{EntityCountDiagnosticsPlugin, LogDiagnosticsPlugin},
+    prelude::*,
+    render::diagnostic::RenderDiagnosticsPlugin,
+};
+
+pub fn plugin(app: &mut App) {
+    app.add_plugins((
+        samplers::plugin,
+        layers::plugin,
+        water::plugin,
+        shadows::plugin,
+        sky::plugin,
+        camera::plugin,
+        gi::plugin,
+        warmup::plugin,
+        latency::plugin,
+    ));
+    if crate::env::flag("THPG_PROFILE") {
+        app.add_plugins((
+            batches::plugin,
+            RenderDiagnosticsPlugin,
+            EntityCountDiagnosticsPlugin::default(),
+            LogDiagnosticsPlugin::default(),
+        ));
+    }
+}

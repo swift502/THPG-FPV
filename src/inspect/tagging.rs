@@ -1,30 +1,33 @@
-//! Tagging mode: material tags, saved to `data/` (dev builds). 1 toggles whether the targeted material collides
-//! (`no_collision.json`, see [`crate::fpv::drone::NoCollision`]), 2 whether it is a wire (`wires.json`, see
-//! [`crate::fpv::drone::Wires`], which collide only with the menu's Wire collision on). No-collision materials are drawn
-//! solid unlit red, wires green. Collision reloads on change.
-//! 3 toggles emission (blue, `emissive.json`), 4 toggles GI pass-through
-//! (yellow, `no_gi_occlusion.json`). Both invalidate the lightmap.
-//! The same material swap highlights primitives with rebuilt normals in purple in V mode.
+//! Tagging mode: material tags (see [`crate::world::tags`]). 1 to 4 toggle no collision, wire, emissive and no GI
+//! occlusion on the targeted material, wherever it is used. Tagged materials are drawn solid and unlit in the tag's
+//! colour. Collision reloads on a change of the first two, the lightmap on the others.
+//! The same colouring shows meshes with rebuilt normals in purple in V mode.
 
 use bevy::{
-    ecs::system::EntityCommands,
+    ecs::system::SystemParam,
     gltf::{GltfExtras, GltfMaterialName},
     prelude::*,
 };
 
-use super::{Inspect, Mode, Probe, in_mode};
+use super::{Inspect, Mode, Probe, Target, in_mode};
 use crate::{
-    fpv::drone::{NoCollision, Wires},
-    render::gi::{EmissiveMaterials, NoGiOcclusion},
-    render::layers::{self, BlendLayered, BlendStandard, LayeredMaterial},
-    world::{ShadowProxy, ZoneMesh},
+    render::layers,
+    world::{
+        MapSurface, ShadowProxy, ZoneMesh,
+        tags::{Emissive, NoCollision, NoGiOcclusion, Tag, Tagged, Wire},
+    },
 };
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         (
-            toggle
+            (
+                toggle::<NoCollision>(KeyCode::Digit1),
+                toggle::<Wire>(KeyCode::Digit2),
+                toggle::<Emissive>(KeyCode::Digit3),
+                toggle::<NoGiOcclusion>(KeyCode::Digit4),
+            )
                 .after(Probe)
                 .run_if(crate::ui::menu::controls_active)
                 .run_if(in_mode(Mode::Tagging)),
@@ -34,90 +37,105 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-/// Toggle a tag on every use of the material under the crosshair.
-fn toggle(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut inspect: ResMut<Inspect>,
-    mut no_collision: ResMut<NoCollision>,
-    mut wires: ResMut<Wires>,
-    mut emissive: ResMut<EmissiveMaterials>,
-    mut no_occlusion: ResMut<NoGiOcclusion>,
-) {
-    let collision = keys.just_pressed(KeyCode::Digit1);
-    let wire = keys.just_pressed(KeyCode::Digit2);
-    let light = keys.just_pressed(KeyCode::Digit3);
-    if !collision && !wire && !light && !keys.just_pressed(KeyCode::Digit4) {
-        return;
-    }
-    inspect.status = match inspect.target.as_ref().map(|t| t.material.clone()) {
-        Some(material) if material != "?" => {
-            if collision {
-                if no_collision.toggle(&material) {
-                    format!("material {material}: no collision")
-                } else {
-                    format!("material {material} collides again")
-                }
-            } else if wire {
-                let tag = if wires.toggle(&material) {
-                    "wire"
-                } else {
-                    "not a wire"
-                };
-                format!("material {material}: {tag}")
-            } else if light {
-                match emissive.toggle(&material) {
-                    Ok(true) => format!("material {material}: emissive"),
-                    Ok(false) => format!("material {material}: emission off"),
-                    Err(e) => format!("couldn't save emissive tag: {e}"),
-                }
-            } else {
-                match no_occlusion.toggle(&material) {
-                    Ok(true) => format!("material {material}: no GI occlusion"),
-                    Ok(false) => format!("material {material}: GI occlusion restored"),
-                    Err(e) => format!("couldn't save GI occlusion tag: {e}"),
-                }
-            }
+/// `key` toggles tag `T` on the targeted material.
+fn toggle<T: Tag>(
+    key: KeyCode,
+) -> impl FnMut(Res<ButtonInput<KeyCode>>, ResMut<Inspect>, ResMut<Tagged<T>>) {
+    move |keys, mut inspect, mut tagged| {
+        if !keys.just_pressed(key) {
+            return;
         }
-        _ => "no material under the crosshair".into(),
-    };
+        inspect.status = match &inspect.target {
+            Some(Target { material, .. }) if material != "?" => match tagged.toggle(material) {
+                Ok(true) => format!("material {material}: {} on", T::NAME),
+                Ok(false) => format!("material {material}: {} off", T::NAME),
+                Err(e) => {
+                    error!("saving {}: {e}", T::FILE);
+                    format!("couldn't save {}: {e}", T::FILE)
+                }
+            },
+            _ => "no material under the crosshair".into(),
+        };
+    }
 }
 
-/// A mesh's own material while [tint] draws it in a tag colour.
+/// Every tag.
+#[derive(SystemParam)]
+pub(super) struct MaterialTags<'w> {
+    no_collision: Res<'w, Tagged<NoCollision>>,
+    wire: Res<'w, Tagged<Wire>>,
+    emissive: Res<'w, Tagged<Emissive>>,
+    no_gi_occlusion: Res<'w, Tagged<NoGiOcclusion>>,
+}
+
+impl MaterialTags<'_> {
+    /// A material's tags, for the readout.
+    pub fn names(&self, material: &str) -> String {
+        [
+            (self.no_collision.contains(material), NoCollision::NAME),
+            (self.wire.contains(material), Wire::NAME),
+            (self.emissive.contains(material), Emissive::NAME),
+            (self.no_gi_occlusion.contains(material), NoGiOcclusion::NAME),
+        ]
+        .into_iter()
+        .filter(|(tagged, _)| *tagged)
+        .map(|(_, name)| format!(" ({name})"))
+        .collect()
+    }
+
+    fn changed(&self) -> bool {
+        self.no_collision.is_changed()
+            || self.wire.is_changed()
+            || self.emissive.is_changed()
+            || self.no_gi_occlusion.is_changed()
+    }
+
+    /// The colour of a material's tag, the GI ones first.
+    fn tint(&self, material: &str) -> Option<Tint> {
+        if self.no_gi_occlusion.contains(material) {
+            Some(Tint::NoGiOcclusion)
+        } else if self.emissive.contains(material) {
+            Some(Tint::Emissive)
+        } else if self.no_collision.contains(material) {
+            Some(Tint::NoCollision)
+        } else if self.wire.contains(material) {
+            Some(Tint::Wire)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Tint {
+    NoCollision,
+    Wire,
+    Emissive,
+    NoGiOcclusion,
+    RebuiltNormals,
+}
+
+impl Tint {
+    /// Red, green, blue, yellow and purple, in the order above.
+    const COLOURS: [Color; 5] = [
+        Color::srgb(1.0, 0.0, 0.0),
+        Color::srgb(0.0, 1.0, 0.0),
+        Color::srgb(0.0, 0.0, 1.0),
+        Color::srgb(1.0, 1.0, 0.0),
+        Color::linear_rgb(4.0, 0.03, 12.0),
+    ];
+}
+
+/// [`tint`] draws the mesh in a [`Tint`] instead of its [`MapSurface`].
 #[derive(Component)]
-enum Untinted {
-    Standard(Handle<StandardMaterial>),
-    Layered(Handle<LayeredMaterial>),
-    BlendStandard(Handle<BlendStandard>),
-    BlendLayered(Handle<BlendLayered>),
-}
+struct Tinted;
 
-impl Untinted {
-    /// Puts the material back in place of the tag colour.
-    fn restore(&self, e: &mut EntityCommands) {
-        fn swap<M: Material>(e: &mut EntityCommands, material: &Handle<M>) {
-            e.remove::<MeshMaterial3d<StandardMaterial>>()
-                .insert(MeshMaterial3d(material.clone()));
-        }
-        match self {
-            Self::Standard(h) => {
-                e.insert(MeshMaterial3d(h.clone()));
-            }
-            Self::Layered(h) => swap(e, h),
-            Self::BlendStandard(h) => swap(e, h),
-            Self::BlendLayered(h) => swap(e, h),
-        }
-    }
-}
-
-/// Red, green, blue and yellow mark material tags. Purple marks a rebuilt primitive, even if other meshes share its material.
-#[allow(clippy::type_complexity)]
+/// Colours tagged materials in tagging mode, and meshes with rebuilt normals in V mode.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn tint(
     mut commands: Commands,
     inspect: Res<Inspect>,
-    no_collision: Res<NoCollision>,
-    wires: Res<Wires>,
-    emissive: Res<EmissiveMaterials>,
-    no_occlusion: Res<NoGiOcclusion>,
+    tags: MaterialTags,
     mut shown: Local<Option<Mode>>,
     added: Query<(), Added<ZoneMesh>>,
     mut colours: Local<Option<[Handle<StandardMaterial>; 5]>>,
@@ -125,13 +143,10 @@ fn tint(
     meshes: Query<
         (
             Entity,
+            &MapSurface,
             Option<&GltfMaterialName>,
             Option<&GltfExtras>,
-            Option<&MeshMaterial3d<StandardMaterial>>,
-            Option<&MeshMaterial3d<LayeredMaterial>>,
-            Option<&MeshMaterial3d<BlendStandard>>,
-            Option<&MeshMaterial3d<BlendLayered>>,
-            Option<&Untinted>,
+            Has<Tinted>,
         ),
         (With<ZoneMesh>, Without<ShadowProxy>),
     >,
@@ -139,80 +154,37 @@ fn tint(
     let mode = inspect
         .mode
         .filter(|m| matches!(m, Mode::Tagging | Mode::Normals));
-    let tags_changed = mode == Some(Mode::Tagging)
-        && (no_collision.is_changed()
-            || wires.is_changed()
-            || emissive.is_changed()
-            || no_occlusion.is_changed());
+    let tags_changed = mode == Some(Mode::Tagging) && tags.changed();
     if mode == *shown && !tags_changed && (mode.is_none() || added.is_empty()) {
         return;
     }
     *shown = mode;
-    let colours = colours
-        .get_or_insert_with(|| {
-            [
-                Color::srgb(1.0, 0.0, 0.0),
-                Color::srgb(0.0, 1.0, 0.0),
-                Color::linear_rgb(4.0, 0.03, 12.0),
-                Color::srgb(0.0, 0.0, 1.0),
-                Color::srgb(1.0, 1.0, 0.0),
-            ]
-            .map(|base_color| {
-                materials.add(StandardMaterial {
-                    base_color,
-                    unlit: true,
-                    ..default()
-                })
+    let colours = colours.get_or_insert_with(|| {
+        Tint::COLOURS.map(|base_color| {
+            materials.add(StandardMaterial {
+                base_color,
+                unlit: true,
+                ..default()
             })
         })
-        .clone();
-    for (entity, name, extras, standard, layered, blend_standard, blend_layered, untinted) in
-        &meshes
-    {
-        let extras = extras.map(|e| e.value.as_str());
-        let wanted = match mode {
-            Some(Mode::Normals) if layers::flag(extras, "rebuilt_normals") => Some(&colours[2]),
-            Some(Mode::Tagging) if name.is_some_and(|n| no_occlusion.0.contains(&n.0)) => {
-                Some(&colours[4])
+    });
+    for (entity, surface, name, extras, tinted) in &meshes {
+        let tint = match mode {
+            Some(Mode::Normals)
+                if layers::flag(extras.map(|e| e.value.as_str()), "rebuilt_normals") =>
+            {
+                Some(Tint::RebuiltNormals)
             }
-            Some(Mode::Tagging) if name.is_some_and(|n| emissive.0.contains(&n.0)) => {
-                Some(&colours[3])
-            }
-            Some(Mode::Tagging) if name.is_some_and(|n| no_collision.0.contains(&n.0)) => {
-                Some(&colours[0])
-            }
-            Some(Mode::Tagging) if name.is_some_and(|n| wires.0.contains(&n.0)) => {
-                Some(&colours[1])
-            }
+            Some(Mode::Tagging) => name.and_then(|n| tags.tint(&n.0)),
             _ => None,
         };
-        let mut e = commands.entity(entity);
-        match (wanted, untinted) {
-            (Some(colour), None) => {
-                let original = if let Some(m) = blend_standard {
-                    e.remove::<MeshMaterial3d<BlendStandard>>();
-                    Untinted::BlendStandard(m.0.clone())
-                } else if let Some(m) = blend_layered {
-                    e.remove::<MeshMaterial3d<BlendLayered>>();
-                    Untinted::BlendLayered(m.0.clone())
-                } else if let Some(m) = layered {
-                    e.remove::<MeshMaterial3d<LayeredMaterial>>();
-                    Untinted::Layered(m.0.clone())
-                } else if let Some(m) = standard {
-                    Untinted::Standard(m.0.clone())
-                } else {
-                    continue;
-                };
-                e.insert((original, MeshMaterial3d(colour.clone())));
-            }
-            (Some(colour), Some(_)) => {
-                e.insert(MeshMaterial3d(colour.clone()));
-            }
-            (None, Some(original)) => {
-                e.remove::<Untinted>();
-                original.restore(&mut e);
-            }
-            _ => {}
+        let mut mesh = commands.entity(entity);
+        if let Some(tint) = tint {
+            surface.cover(&mut mesh, colours[tint as usize].clone());
+            mesh.insert(Tinted);
+        } else if tinted {
+            surface.show(&mut mesh);
+            mesh.remove::<Tinted>();
         }
     }
 }
@@ -220,6 +192,7 @@ fn tint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::layers::LayeredMaterial;
 
     #[test]
     fn gi_tags_follow_the_material_and_restore_the_original() {
@@ -228,10 +201,10 @@ mod tests {
             mode: Some(Mode::Tagging),
             ..default()
         })
-        .init_resource::<NoCollision>()
-        .init_resource::<Wires>()
-        .init_resource::<EmissiveMaterials>()
-        .init_resource::<NoGiOcclusion>()
+        .insert_resource(Tagged::<NoCollision>::from([]))
+        .insert_resource(Tagged::<Wire>::from([]))
+        .insert_resource(Tagged::<Emissive>::from([]))
+        .insert_resource(Tagged::<NoGiOcclusion>::from([]))
         .init_resource::<Assets<StandardMaterial>>()
         .add_systems(Update, tint);
         let original = Handle::<LayeredMaterial>::default();
@@ -240,6 +213,7 @@ mod tests {
                 .spawn((
                     ZoneMesh { lod: false },
                     GltfMaterialName(name.into()),
+                    MapSurface::Layered(original.clone()),
                     MeshMaterial3d(original.clone()),
                 ))
                 .id()
@@ -247,10 +221,7 @@ mod tests {
         let id = spawn("lamp");
         let other = spawn("lamp");
         let unrelated = spawn("grate");
-        app.world_mut()
-            .resource_mut::<EmissiveMaterials>()
-            .0
-            .insert("lamp".into());
+        app.insert_resource(Tagged::<Emissive>::from(["lamp"]));
         app.update();
         let check = |app: &App, expected| {
             for entity in [id, other] {
@@ -266,22 +237,16 @@ mod tests {
                 assert_eq!(mat.base_color, expected);
                 assert!(mat.unlit);
             }
-            assert!(app.world().get::<Untinted>(unrelated).is_none());
+            assert!(app.world().get::<Tinted>(unrelated).is_none());
         };
         check(&app, Color::srgb(0., 0., 1.));
-        app.world_mut()
-            .resource_mut::<NoGiOcclusion>()
-            .0
-            .insert("lamp".into());
+        app.insert_resource(Tagged::<NoGiOcclusion>::from(["lamp"]));
         app.update();
         check(&app, Color::srgb(1., 1., 0.));
-        app.world_mut().resource_mut::<NoGiOcclusion>().0.clear();
+        app.insert_resource(Tagged::<NoGiOcclusion>::from([]));
         app.update();
         check(&app, Color::srgb(0., 0., 1.));
-        app.world_mut()
-            .resource_mut::<EmissiveMaterials>()
-            .0
-            .clear();
+        app.insert_resource(Tagged::<Emissive>::from([]));
         app.update();
         assert_eq!(
             app.world()
@@ -290,7 +255,7 @@ mod tests {
                 .0,
             original
         );
-        assert!(app.world().get::<Untinted>(id).is_none());
+        assert!(app.world().get::<Tinted>(id).is_none());
     }
 
     #[test]
@@ -301,16 +266,20 @@ mod tests {
             ..default()
         })
         .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<NoCollision>()
-        .init_resource::<Wires>()
-        .init_resource::<EmissiveMaterials>()
-        .init_resource::<NoGiOcclusion>()
+        .insert_resource(Tagged::<NoCollision>::from([]))
+        .insert_resource(Tagged::<Wire>::from([]))
+        .insert_resource(Tagged::<Emissive>::from([]))
+        .insert_resource(Tagged::<NoGiOcclusion>::from([]))
         .init_resource::<Assets<StandardMaterial>>()
         .add_systems(Update, (super::super::toggle, tint).chain());
         let original = Handle::<LayeredMaterial>::default();
         let mut spawn = || {
             app.world_mut()
-                .spawn((ZoneMesh { lod: false }, MeshMaterial3d(original.clone())))
+                .spawn((
+                    ZoneMesh { lod: false },
+                    MapSurface::Layered(original.clone()),
+                    MeshMaterial3d(original.clone()),
+                ))
                 .id()
         };
         let other = spawn();
@@ -331,7 +300,7 @@ mod tests {
                 .get::<MeshMaterial3d<StandardMaterial>>(rebuilt)
                 .is_some()
         );
-        assert!(app.world().get::<Untinted>(other).is_none());
+        assert!(app.world().get::<Tinted>(other).is_none());
         press_v(&mut app);
         assert_eq!(
             app.world()

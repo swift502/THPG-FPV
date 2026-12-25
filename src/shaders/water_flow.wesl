@@ -30,8 +30,6 @@ import bevy_pbr::ssr::raymarch::{
 };
 @if(ENVIRONMENT_MAP)
 import bevy_pbr::light_probe::environment_map;
-@if(IRRADIANCE_VOLUME)
-import bevy_pbr::light_probe::irradiance_volume;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -116,14 +114,7 @@ fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness
     // The camera's cubemap is the only reflection probe.
     var ranges: clustered_forward::ClusterableObjectIndexRanges;
     let env = environment_map::environment_map_light(&input, &ranges, true);
-    var sky = 1.0;
-    var bounce = vec3(0.0);
-@if(IRRADIANCE_VOLUME) {
-    let r = irradiance_volume::irradiance_volume_light(P, R);
-    sky = saturate(r.a);
-    bounce = r.rgb * F0 * (1.0 - sky);
-}
-    out = (env.specular * sky + bounce) * view.exposure;
+    out = env.specular * view.exposure;
 }
     return out;
 }

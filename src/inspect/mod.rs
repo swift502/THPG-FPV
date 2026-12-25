@@ -6,13 +6,15 @@
 //! - view reports (F): the same readout without the crosshair or mesh outlines, GI unchanged;
 //! - tagging mode (C): material tags (no collision, wires, emissive, no GI occlusion), see [`tagging`];
 //! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
-//! - portal editor (B): create and edit upright portal pairs, see [`portals`].
+//! - portal editor (B): create and edit upright portal pairs, see [`portals`];
+//! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`].
 //!
 //! Only X suppresses GI ([`crate::render::gi::GiSuppressed`]) to match `--screenshot`.
 
 mod portals;
 mod report;
 mod tagging;
+mod zones;
 
 use bevy::{
     camera::primitives::Aabb,
@@ -26,15 +28,16 @@ use bevy::{
 
 use crate::{
     fpv::drone::CamMode,
-    world::{ShadowProxy, ZoneMesh, ZoneName},
+    world::{self, ShadowProxy, ZoneMesh, ZoneName},
 };
 
 pub use report::Note;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Inspect>()
+        .init_resource::<zones::Picked>()
         .init_gizmo_group::<InspectGizmos>()
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, zones::spawn_panel))
         .add_systems(OnEnter(CamMode::Drone), |mut i: ResMut<Inspect>| {
             i.set_mode(None)
         })
@@ -63,13 +66,25 @@ pub fn plugin(app: &mut App) {
                 suppress_gi,
             ),
         )
+        .add_systems(
+            PostUpdate,
+            (
+                zones::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Zones)),
+                zones::show_panel,
+            )
+                .chain()
+                .after(world::zones::locate)
+                .before(world::zones::apply),
+        )
         .add_systems(Last, portals::save.before(crate::fpv::terminate))
         .add_plugins((report::plugin, tagging::plugin));
 }
 
 /// `THPG_REPORT=1`: start in report mode (and so in free camera).
 pub fn starts_in_report() -> bool {
-    std::env::var("THPG_REPORT").is_ok_and(|v| v == "1")
+    crate::env::flag("THPG_REPORT")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,15 +94,17 @@ enum Mode {
     Tagging,
     Normals,
     Portals,
+    Zones,
 }
 
 impl Mode {
-    const ALL: [Mode; 5] = [
+    const ALL: [Mode; 6] = [
         Mode::Report,
         Mode::ViewReport,
         Mode::Tagging,
         Mode::Normals,
         Mode::Portals,
+        Mode::Zones,
     ];
 
     fn key(self) -> KeyCode {
@@ -97,6 +114,7 @@ impl Mode {
             Mode::Tagging => KeyCode::KeyC,
             Mode::Normals => KeyCode::KeyV,
             Mode::Portals => KeyCode::KeyB,
+            Mode::Zones => KeyCode::KeyZ,
         }
     }
 
@@ -112,6 +130,8 @@ impl Mode {
             Mode::Portals => {
                 "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   B Close"
             }
+            // its panel has its own
+            Mode::Zones => "",
         }
     }
 
@@ -141,7 +161,7 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
 
 /// The inspection state, shared by the modes.
 #[derive(Resource)]
-pub(crate) struct Inspect {
+pub struct Inspect {
     mode: Option<Mode>,
     editor: portals::Editor,
     target: Option<Target>,
@@ -281,11 +301,11 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
     }
 }
 
-/// Every mode uses the readout. View reports don't target a surface.
+/// Zone mode has its own panel, and view reports no crosshair.
 fn show_ui(inspect: Res<Inspect>, mut ui: Query<(&mut Visibility, Has<Readout>), With<InspectUi>>) {
     for (mut v, readout) in &mut ui {
         let show = match inspect.mode {
-            None => false,
+            None | Some(Mode::Zones) => false,
             Some(Mode::ViewReport) => readout,
             Some(_) => true,
         };
@@ -312,10 +332,7 @@ fn probe(
     meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<Readout>>,
-    no_collision: Res<crate::fpv::drone::NoCollision>,
-    wires: Res<crate::fpv::drone::Wires>,
-    emissive: Res<crate::render::gi::EmissiveMaterials>,
-    no_occlusion: Res<crate::render::gi::NoGiOcclusion>,
+    tags: tagging::MaterialTags,
 ) {
     let Some(mode) = inspect.mode else { return };
     let (camera, transform) = *camera;
@@ -369,22 +386,6 @@ fn probe(
             distance: hit.distance,
         })
     });
-    let tags = |material: &str| {
-        let mut tags = String::new();
-        if no_collision.0.contains(material) {
-            tags += " (no collision)";
-        }
-        if wires.0.contains(material) {
-            tags += " (wire)";
-        }
-        if emissive.0.contains(material) {
-            tags += " (emissive)";
-        }
-        if no_occlusion.0.contains(material) {
-            tags += " (no GI occlusion)";
-        }
-        tags
-    };
     let target = match &inspect.target {
         Some(t) => format!(
             "{} {}  object {}  material {}{}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
@@ -393,7 +394,7 @@ fn probe(
             t.object,
             t.material,
             if mode == Mode::Tagging {
-                tags(&t.material)
+                tags.names(&t.material)
             } else {
                 String::new()
             },

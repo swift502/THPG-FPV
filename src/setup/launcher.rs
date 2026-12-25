@@ -559,24 +559,17 @@ fn round_corners(windows: Query<&RawHandleWrapper, Added<RawHandleWrapper>>) {
     for handle in &windows {
         #[cfg(windows)]
         if let raw_window_handle::RawWindowHandle::Win32(h) = handle.get_window_handle() {
-            #[link(name = "dwmapi")]
-            unsafe extern "system" {
-                fn DwmSetWindowAttribute(
-                    hwnd: isize,
-                    attr: u32,
-                    value: *const u32,
-                    size: u32,
-                ) -> i32;
-            }
-            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-            const DWMWCP_ROUND: u32 = 2;
+            use windows_sys::Win32::Graphics::Dwm::{
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+            };
+            let round = DWMWCP_ROUND;
             // Fails harmlessly before Windows 11.
             unsafe {
                 DwmSetWindowAttribute(
                     h.hwnd.get(),
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &DWMWCP_ROUND,
-                    4,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&raw const round).cast(),
+                    size_of_val(&round) as u32,
                 );
             }
         }

@@ -1,6 +1,10 @@
-//! Surface lightmaps. Build a single atlas from the placed meshes after loading,
-//! trace light from the sun, sky and emissive materials on the GPU, then cache the finished HDR image.
-//! The live sun and shadow cascades still supply direct light. Baking runs in the background.
+//! Baked GI: one lightmap atlas for the whole map, path traced on the GPU from the sun, the sky and emissive materials.
+//! It holds indirect light and sky visibility; the sun's direct light and shadows stay live. Our `bevy_pbr` patch reads
+//! it for every map material.
+//!
+//! Once the map has loaded, `geometry` collects its meshes (with colours from `albedo`), `atlas` lays them out and gives
+//! them lightmap UVs, and `bake` fills the atlas over the ray scene in `trace`. `schedule` runs it all in the background
+//! and `cache` keeps the result, under a key made from the `inputs`. `emission` makes the emissive materials glow.
 
 mod albedo;
 mod atlas;
@@ -8,35 +12,30 @@ mod bake;
 mod cache;
 mod emission;
 mod geometry;
+mod inputs;
 mod schedule;
-mod tags;
 mod trace;
-
-#[cfg(feature = "dev")]
-pub(crate) use schedule::Baker;
-pub(crate) use tags::{EmissiveMaterials, NoGiOcclusion};
 
 use bevy::{
     prelude::*,
     render::{ExtractSchedule, RenderApp},
 };
 
+#[cfg(feature = "dev")]
+pub use schedule::Baker;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<GiSettings>()
-        .insert_resource(EmissiveMaterials::load())
-        .insert_resource(NoGiOcclusion::load())
-        .add_systems(PostUpdate, emission::apply)
+        .init_resource::<GiSuppressed>()
+        .init_resource::<GiProgress>()
         .init_resource::<geometry::Geometry>()
         .init_resource::<schedule::Baker>()
-        .init_resource::<GiProgress>()
-        .init_resource::<GiSuppressed>()
         .add_observer(geometry::gather_geometry)
-        .add_systems(Update, schedule::schedule);
-    if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render
-            .init_resource::<bevy::pbr::MapLightmap>()
-            .add_systems(ExtractSchedule, schedule::extract);
-    }
+        .add_systems(Update, schedule::schedule)
+        .add_systems(PostUpdate, emission::apply);
+    app.sub_app_mut(RenderApp)
+        .init_resource::<bevy::pbr::MapLightmap>()
+        .add_systems(ExtractSchedule, schedule::extract);
 }
 
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -55,7 +54,7 @@ pub const GI_RAYS: [u32; 4] = [256, 512, 1024, 2048];
 impl Default for GiSettings {
     fn default() -> Self {
         Self {
-            enabled: std::env::var_os("THPG_NO_GI").is_none(),
+            enabled: !crate::env::flag("THPG_NO_GI"),
             rays: GI_RAYS[2],
             denoise_passes: 1,
             emissive_strength: 10_000.0,

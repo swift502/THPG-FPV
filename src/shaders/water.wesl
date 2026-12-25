@@ -31,8 +31,6 @@ import bevy_pbr::ssr::raymarch::{
 };
 @if(ENVIRONMENT_MAP)
 import bevy_pbr::light_probe::environment_map;
-@if(IRRADIANCE_VOLUME)
-import bevy_pbr::light_probe::irradiance_volume;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -110,8 +108,8 @@ fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-// What Bevy's lighting added as the sky's reflection (the environment map, dimmed by the irradiance volume where it
-// sees no sky, plus the bounced light seen instead), so screen-space hits can stand in for it.
+// What Bevy's lighting added as the sky's reflection (the environment map; water has no lightmap), so screen-space hits
+// can stand in for it.
 fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness: f32) -> vec3<f32> {
     var out = vec3(0.0);
 @if(ENVIRONMENT_MAP) {
@@ -133,14 +131,7 @@ fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness
     // The camera's cubemap is the only reflection probe.
     var ranges: clustered_forward::ClusterableObjectIndexRanges;
     let env = environment_map::environment_map_light(&input, &ranges, true);
-    var sky = 1.0;
-    var bounce = vec3(0.0);
-@if(IRRADIANCE_VOLUME) {
-    let r = irradiance_volume::irradiance_volume_light(P, R);
-    sky = saturate(r.a);
-    bounce = r.rgb * F0 * (1.0 - sky);
-}
-    out = (env.specular * sky + bounce) * view.exposure;
+    out = env.specular * view.exposure;
 }
     return out;
 }

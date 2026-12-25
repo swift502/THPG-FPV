@@ -1,36 +1,48 @@
-//! Planar charts at a fixed world density. Split vertices only at seams and
-//! keep triangle order for collision and reports. Each chart owns a texel of
-//! padding on every side, sampled from the closest point on its triangles.
+//! The lightmap's layout: flat pieces of the map's meshes (charts) at one density, packed into one atlas. Each chart has
+//! a texel of padding on every side, sampled from the closest point on its triangles. Meshes only split vertices at
+//! seams, and keep their triangle order for collision and reports.
+//!
+//! The atlas is baked in square tiles, rasterised here to a surface sample per texel.
 
-use super::geometry::Surface;
 use bevy::{pbr::MAP_LIGHT_UV, platform::collections::HashMap, prelude::*};
 use rayon::prelude::*;
+
+use super::{MAX_DENOISE_PASSES, geometry::Surface};
 
 /// Lightmap texels per metre, shared by every zone.
 const DENSITY: f32 = 2.0;
 pub(super) const WIDTH: u32 = 8192;
+/// A tile's side; `lightmap.wgsl` has the same.
 pub(super) const TILE: u32 = 128;
-/// Each 3x3 pass consumes one pixel of overlap on all four sides.
+const COLUMNS: u32 = WIDTH / TILE;
+
+/// The side of a tile as it is traced: each 3x3 denoising pass uses up a texel of overlap on all four sides.
 pub(super) fn pitch(passes: u32) -> u32 {
     TILE + 2 * passes
 }
 
-// xyz = world position, w = one component of the triangle's albedo.
+/// Its corners' world positions, each with a component of its albedo in `w`.
 pub(super) type Triangle = [[f32; 4]; 3];
+/// A rasterised texel: triangle, chart (0: empty), and the bits of two barycentric weights.
+pub(super) type Sample = [u32; 4];
 pub(super) type MappedMeshes = Vec<(Entity, Mesh)>;
 
 pub(super) struct Atlas {
     pub triangles: Vec<Triangle>,
-    /// Linear emission and sidedness for each caster, in primitive order.
-    pub emission: Vec<[f32; 4]>,
+    /// The first `casters` triangles are the ray scene, each with its emission (see [`Surface`]).
     pub casters: usize,
+    pub emission: Vec<[f32; 4]>,
     pub height: u32,
+    /// Of the layout and the ray scene, for the cache key.
     pub checksum: u32,
+    /// Each triangle's corners in texels, and its chart (0: none).
     uv: Vec<[Vec2; 3]>,
     chart: Vec<u32>,
+    /// Each tile's triangles.
     bins: Vec<Vec<u32>>,
 }
 
+/// Connected triangles in one plane.
 struct Chart {
     faces: Vec<usize>,
     size: UVec2,
@@ -46,7 +58,8 @@ fn normal(t: &Triangle) -> Vec3 {
         .normalize_or_zero()
 }
 
-/// Grow only across shared edges with the same facing and plane.
+/// Cuts a mesh (its triangles start at `base`) into charts, growing each across shared edges with the same facing and
+/// plane, and gives them UVs in texels from the chart's corner.
 fn unwrap(
     triangles: &[Triangle],
     indices: &[[u32; 3]],
@@ -133,30 +146,86 @@ fn unwrap(
     }
 }
 
+/// Places the charts in rows, tallest first, moving their UVs. Returns each triangle's chart (from 1, 0: none) and
+/// the atlas's height.
+fn pack(mut charts: Vec<Chart>, uv: &mut [[Vec2; 3]]) -> Result<(Vec<u32>, u32), String> {
+    charts.sort_by_key(|c| std::cmp::Reverse(c.size.y));
+    let mut chart = vec![0; uv.len()];
+    let mut at = UVec2::ZERO;
+    let mut row = 0;
+    for (i, c) in charts.into_iter().enumerate() {
+        if c.size.x > WIDTH {
+            return Err("Lightmap chart wider than atlas".into());
+        }
+        if at.x + c.size.x > WIDTH {
+            at = uvec2(0, at.y + row);
+            row = 0;
+        }
+        for face in c.faces {
+            chart[face] = i as u32 + 1;
+            for v in &mut uv[face] {
+                *v += at.as_vec2();
+            }
+        }
+        row = row.max(c.size.y);
+        at.x += c.size.x;
+    }
+    Ok((chart, (at.y + row).next_multiple_of(TILE)))
+}
+
+/// The triangles each tile needs: with the charts' padding and the widest filter's overlap, so every pass count can
+/// use them.
+fn bin(uv: &[[Vec2; 3]], chart: &[u32], height: u32) -> Vec<Vec<u32>> {
+    let margin = (MAX_DENOISE_PASSES + 1) as f32;
+    let last = vec2(WIDTH as f32, height as f32) - 1.0;
+    let mut bins = vec![Vec::new(); (COLUMNS * (height / TILE)) as usize];
+    for (i, &[a, b, c]) in uv.iter().enumerate() {
+        if chart[i] == 0 {
+            continue;
+        }
+        let lo = (a.min(b).min(c) - margin).as_uvec2() / TILE;
+        let hi = (a.max(b).max(c) + margin).min(last).as_uvec2() / TILE;
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                bins[(y * COLUMNS + x) as usize].push(i as u32);
+            }
+        }
+    }
+    bins
+}
+
 impl Atlas {
+    /// Lays out the receivers of `surfaces` (casters first), which get their UVs as `MAP_LIGHT_UV`. `limit`: the GPU's
+    /// largest texture.
     pub fn build(surfaces: Vec<Surface>, limit: u32) -> Result<(Self, MappedMeshes), String> {
         let mut triangles = Vec::new();
-        let mut uv = Vec::new();
-        let mut meshes = Vec::new();
-        let mut charts = Vec::new();
-        let mut casters = 0;
         let mut emission = Vec::new();
+        let mut casters = 0;
+        let mut uv = Vec::new();
+        let mut charts = Vec::new();
+        let mut receivers = Vec::new();
         for s in surfaces {
             let positions = s
                 .mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
+                .and_then(|a| a.as_float3())
                 .ok_or("GI needs float positions")?;
-            let indices: Vec<_> = s.mesh.indices().unwrap().iter().map(|i| i as u32).collect();
+            let indices: Vec<_> = s
+                .mesh
+                .indices()
+                .ok_or("GI needs indexed meshes")?
+                .iter()
+                .map(|i| i as u32)
+                .collect();
             let faces = indices.as_chunks::<3>().0;
-            let base = triangles.len();
-            triangles.extend(faces.iter().map(|idx| {
+            let first = triangles.len();
+            triangles.extend(faces.iter().map(|face| {
                 std::array::from_fn(|k| {
-                    let p = s
-                        .transform
-                        .transform_point3(positions[idx[k] as usize].into());
-                    p.extend(s.colour[k]).to_array()
+                    let p = positions[face[k] as usize].into();
+                    s.transform
+                        .transform_point3(p)
+                        .extend(s.colour[k])
+                        .to_array()
                 })
             }));
             if s.caster {
@@ -165,36 +234,15 @@ impl Atlas {
             }
             uv.resize(triangles.len(), [Vec2::ZERO; 3]);
             if s.receiver {
-                unwrap(&triangles, faces, base, &mut uv, &mut charts);
-                meshes.push((s.entity, s.mesh, base..triangles.len()));
+                unwrap(&triangles, faces, first, &mut uv, &mut charts);
+                receivers.push((s.entity, s.mesh, first..triangles.len()));
             }
         }
         if casters == 0 || charts.is_empty() {
             return Err("No geometry for the lightmap".into());
         }
-        charts.sort_by_key(|c| std::cmp::Reverse(c.size.y));
-        let mut chart = vec![0; triangles.len()];
-        let (mut x, mut y, mut row) = (0, 0, 0);
         let count = charts.len();
-        for (i, c) in charts.into_iter().enumerate() {
-            if c.size.x > WIDTH {
-                return Err("Lightmap chart wider than atlas".into());
-            }
-            if x + c.size.x > WIDTH {
-                y += row;
-                row = 0;
-                x = 0
-            }
-            for face in c.faces {
-                chart[face] = i as u32 + 1;
-                for u in &mut uv[face] {
-                    *u += vec2(x as f32, y as f32)
-                }
-            }
-            row = row.max(c.size.y);
-            x += c.size.x;
-        }
-        let height = (y + row).next_multiple_of(TILE);
+        let (chart, height) = pack(charts, &mut uv)?;
         if height.max(WIDTH) > limit {
             return Err(format!(
                 "Lightmap {WIDTH}x{height} exceeds GPU limit {limit}"
@@ -203,14 +251,14 @@ impl Atlas {
         info!(
             "GI: {count} charts, {WIDTH}x{height} at {DENSITY} texels/m, {casters} occluder triangles"
         );
-        let dims = vec2(WIDTH as f32, height as f32);
-        let meshes = meshes
+        let size = vec2(WIDTH as f32, height as f32);
+        let meshes = receivers
             .into_par_iter()
             .map(|(entity, mut mesh, range)| {
                 let coords: Vec<_> = uv[range]
                     .iter()
                     .flatten()
-                    .map(|&v| (v / dims).to_array())
+                    .map(|&v| (v / size).to_array())
                     .collect();
                 mesh.duplicate_vertices();
                 mesh.insert_attribute(MAP_LIGHT_UV, coords);
@@ -223,49 +271,35 @@ impl Atlas {
         hash.update(bytemuck::cast_slice(&uv));
         hash.update(bytemuck::cast_slice(&emission));
         hash.update(&(casters as u32).to_le_bytes());
-        // Include chart padding and the widest filter so changing the pass
-        // count can reuse the same atlas and triangle bins.
-        let margin = (super::MAX_DENOISE_PASSES + 1) as f32;
-        let mut bins = vec![Vec::new(); ((WIDTH / TILE) * (height / TILE)) as usize];
-        for (i, &[a, b, c]) in uv.iter().enumerate() {
-            if chart[i] == 0 {
-                continue;
-            }
-            let lo = (a.min(b).min(c) - margin).as_uvec2() / TILE;
-            let hi = (a.max(b).max(c) + margin).min(dims - 1.0).as_uvec2() / TILE;
-            for ty in lo.y..=hi.y {
-                for tx in lo.x..=hi.x {
-                    bins[(ty * (WIDTH / TILE) + tx) as usize].push(i as u32)
-                }
-            }
-        }
-        Ok((
-            Self {
-                triangles,
-                emission,
-                casters,
-                height,
-                checksum: hash.finalize(),
-                uv,
-                chart,
-                bins,
-            },
-            meshes,
-        ))
+        let atlas = Self {
+            bins: bin(&uv, &chart, height),
+            triangles,
+            emission,
+            casters,
+            height,
+            checksum: hash.finalize(),
+            uv,
+            chart,
+        };
+        Ok((atlas, meshes))
     }
 
     pub fn tiles(&self) -> usize {
         self.bins.len()
     }
 
-    pub fn origin(tile: usize) -> UVec2 {
-        let cols = WIDTH / TILE;
-        uvec2(tile as u32 % cols, tile as u32 / cols) * TILE
+    /// The size of its texels, four half floats each.
+    pub fn bytes(&self) -> usize {
+        WIDTH as usize * self.height as usize * 8
     }
 
-    /// Evaluate positions in atlas coordinates so overlapping tiles use the
-    /// same barycentric weights and ray seeds. Empty pixels have chart 0.
-    pub fn raster(&self, tile: usize, passes: u32) -> Vec<[u32; 4]> {
+    fn origin(tile: usize) -> UVec2 {
+        uvec2(tile as u32 % COLUMNS, tile as u32 / COLUMNS) * TILE
+    }
+
+    /// A tile's samples with its overlap. They are computed in atlas coordinates, so tiles agree on the texels they
+    /// share, ray seeds included.
+    pub fn raster(&self, tile: usize, passes: u32) -> Vec<Sample> {
         let origin = Self::origin(tile).as_vec2() - passes as f32;
         let pitch = pitch(passes);
         let pixels = (pitch * pitch) as usize;
@@ -304,7 +338,7 @@ impl Atlas {
                             let error = (v + edge * t - p).length_squared();
                             if error < d {
                                 d = error;
-                                w = start + t * delta
+                                w = start + t * delta;
                             }
                         }
                     }
@@ -325,17 +359,16 @@ impl Atlas {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::render::gi::bake::{Control, Gpu};
+pub(super) mod tests {
     use bevy::{
         math::Affine3A,
         mesh::{Indices, PrimitiveTopology},
-        render::renderer::RenderQueue,
-        tasks::block_on,
     };
 
-    fn panel(y: f32, half: f32, receiver: bool) -> Surface {
+    use super::*;
+
+    /// A square, facing up.
+    pub fn panel(y: f32, half: f32, receiver: bool) -> Surface {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default());
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_POSITION,
@@ -401,7 +434,7 @@ mod tests {
     #[test]
     fn neighbouring_tiles_share_filter_samples() {
         let (atlas, _) = Atlas::build(vec![panel(0., 40., true)], WIDTH).unwrap();
-        for passes in 1..=crate::render::gi::MAX_DENOISE_PASSES {
+        for passes in 1..=MAX_DENOISE_PASSES {
             let left = atlas.raster(0, passes);
             let right = atlas.raster(1, passes);
             let stride = pitch(passes) as usize;
@@ -411,153 +444,5 @@ mod tests {
                 assert_eq!(&a[stride - overlap..], &b[..overlap]);
             }
         }
-    }
-
-    /// Repeatable bake timing without rendering or touching the live cache.
-    #[test]
-    #[ignore = "requires converted Lansdowne and a Vulkan ray query device"]
-    fn benchmark_lightmap() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("thpg_fpv/assets/Z_LANSDOWNE/Z_LANSDOWNE.glb");
-        let glb = bevy::gltf::gltf::Gltf::open(path).unwrap();
-        let mut surfaces = Vec::new();
-        for node in glb.nodes() {
-            let Some(mesh) = node.mesh() else { continue };
-            let transform =
-                Affine3A::from_mat4(Mat4::from_cols_array_2d(&node.transform().matrix()));
-            for p in mesh.primitives() {
-                let reader = p.reader(|_| glb.blob.as_deref());
-                let positions = reader.read_positions().unwrap().collect::<Vec<_>>();
-                let indices = reader.read_indices().unwrap().into_u32().collect();
-                let mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
-                    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-                    .with_inserted_indices(Indices::U32(indices));
-                surfaces.push(Surface {
-                    entity: Entity::PLACEHOLDER,
-                    mesh,
-                    transform,
-                    colour: Vec3::splat(0.5),
-                    emission: Vec4::ZERO,
-                    caster: true,
-                    receiver: true,
-                });
-            }
-        }
-        let (atlas, _) = Atlas::build(surfaces, 16384).unwrap();
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = block_on(instance.request_adapter(&default())).unwrap();
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-            required_limits: adapter.limits(),
-            // SAFETY: exercise the same optional ray query feature as Bevy.
-            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-            ..default()
-        }))
-        .unwrap();
-        let gpu = Gpu(device, RenderQueue::new(queue));
-        let sun = crate::render::sky::SunAngles::DEFAULT.to_sun();
-        eprintln!(
-            "{} triangles, {} tiles",
-            atlas.triangles.len(),
-            atlas.tiles()
-        );
-        for rays in crate::render::gi::GI_RAYS {
-            let start = std::time::Instant::now();
-            let work = Control::default();
-            let pixels = gpu.bake(&atlas, sun, rays, 1, 0.0, &work).unwrap();
-            let elapsed = start.elapsed().as_secs_f32();
-            let sum: f64 = pixels
-                .chunks_exact(8)
-                .map(|p| half::f16::from_le_bytes([p[0], p[1]]).to_f64())
-                .sum();
-            eprintln!(
-                "{rays} samples: {elapsed:.3}s, red sum {sum:.0}, CRC {:08x}",
-                crc32fast::hash(&pixels)
-            );
-            assert!(sum.is_finite() && sum > 0.);
-            assert_eq!(
-                work.done.load(std::sync::atomic::Ordering::Relaxed) as usize,
-                atlas.tiles()
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "requires a Vulkan device"]
-    fn gpu_blocks_sky_behind_thin_walls() {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(desc);
-        let (atlas, _) = Atlas::build(
-            vec![
-                panel(0., 2., true),
-                panel(0.01, 20., false),
-                panel(0.02, 2., true),
-            ],
-            WIDTH,
-        )
-        .unwrap();
-        for features in [
-            wgpu::Features::empty(),
-            wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-        ] {
-            let adapter = block_on(instance.request_adapter(&default())).unwrap();
-            if !adapter.features().contains(features) {
-                continue;
-            }
-            eprintln!("Testing {:?} on {}", features, adapter.get_info().name);
-            let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: features,
-                required_limits: adapter.limits(),
-                // SAFETY: exercise the same optional wgpu feature as Bevy on a supported adapter.
-                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-                ..default()
-            }))
-            .unwrap();
-            let gpu = Gpu(device, RenderQueue::new(queue));
-            check_emission(&gpu);
-            for passes in 1..=crate::render::gi::MAX_DENOISE_PASSES {
-                let pixels = gpu
-                    .bake(&atlas, Vec3::Y, 256, passes, 0.0, &Control::default())
-                    .unwrap();
-                let pixel = |x: usize| {
-                    let offset = (4 * WIDTH as usize + x) * 8;
-                    &pixels[offset..offset + 8]
-                };
-                assert_eq!(pixel(4), [0; 8]);
-                assert_eq!(&pixel(14)[6..], &half::f16::ONE.to_le_bytes());
-                assert_ne!(&pixel(14)[..6], [0; 6]);
-            }
-        }
-    }
-
-    fn check_emission(gpu: &Gpu) {
-        // Look up from the receiver at the back of a large panel.
-        let bake = |mode: f32, strength: f32| {
-            let mut lamp = panel(0.01, 20., false);
-            lamp.emission = vec4(1., 0.25, 0., mode);
-            let (atlas, _) = Atlas::build(vec![panel(0., 2., true), lamp], WIDTH).unwrap();
-            let bytes = gpu
-                .bake(&atlas, -Vec3::Y, 256, 1, strength, &Control::default())
-                .unwrap();
-            let offset = (4 * WIDTH as usize + 4) * 8;
-            let pixel: [f32; 4] = std::array::from_fn(|i| {
-                let j = offset + 2 * i;
-                half::f16::from_le_bytes([bytes[j], bytes[j + 1]]).to_f32()
-            });
-            (pixel, atlas.checksum)
-        };
-        let (dark, key) = bake(1., 100.);
-        assert_eq!(dark, [0.; 4]);
-        let (lit, lit_key) = bake(2., 100.);
-        assert_ne!(key, lit_key);
-        assert_eq!(lit, [100., 25., 0., 0.]);
-        assert_eq!(bake(2., 200.).0, [200., 50., 0., 0.]);
-        assert_eq!(bake(2., 0.).0, dark);
-        let (through, _) = bake(3., 100.);
-        assert!(through[0] > 100. && through[2] > 0.);
-        assert_eq!(through[3], 1.);
     }
 }

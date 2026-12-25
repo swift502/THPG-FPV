@@ -15,32 +15,22 @@ fn set_icon(windows: Query<&RawHandleWrapper, Added<RawHandleWrapper>>) {
     for handle in &windows {
         #[cfg(windows)]
         if let raw_window_handle::RawWindowHandle::Win32(h) = handle.get_window_handle() {
-            unsafe extern "system" {
-                fn GetModuleHandleW(name: *const u16) -> isize;
-                fn LoadImageW(
-                    instance: isize,
-                    name: usize,
-                    kind: u32,
-                    cx: i32,
-                    cy: i32,
-                    flags: u32,
-                ) -> isize;
-                fn GetSystemMetrics(index: i32) -> i32;
-                fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
-            }
-            const IMAGE_ICON: u32 = 1;
-            const WM_SETICON: u32 = 0x80;
-            const SM_CXICON: i32 = 11;
-            const SM_CXSMICON: i32 = 49;
+            use windows_sys::Win32::{
+                System::LibraryLoader::GetModuleHandleW,
+                UI::WindowsAndMessaging::{
+                    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, PostMessageW,
+                    SM_CXICON, SM_CXSMICON, WM_SETICON,
+                },
+            };
             unsafe {
                 let instance = GetModuleHandleW(std::ptr::null());
-                // ICON_SMALL (0): title bar; ICON_BIG (1): taskbar, Alt+Tab
-                for (which, metric) in [(0, SM_CXSMICON), (1, SM_CXICON)] {
+                // small: title bar; big: taskbar, Alt+Tab
+                for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
                     let size = GetSystemMetrics(metric);
-                    let icon = LoadImageW(instance, ICON_ID, IMAGE_ICON, size, size, 0);
+                    let icon = LoadImageW(instance, ICON_ID as _, IMAGE_ICON, size, size, 0);
                     // posted, not sent: the window's thread may be waiting on this schedule
                     if icon != 0 {
-                        PostMessageW(h.hwnd.get(), WM_SETICON, which, icon);
+                        PostMessageW(h.hwnd.get(), WM_SETICON, which as usize, icon);
                     }
                 }
             }

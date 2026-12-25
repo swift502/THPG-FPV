@@ -27,10 +27,7 @@ pub fn plugin(app: &mut App) {
                 bake_progress,
             ),
         );
-    if let Some(seconds) = std::env::var("THPG_FPS_LOG")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-    {
+    if let Some(seconds) = crate::env::parse("THPG_FPS_LOG") {
         app.insert_resource(Benchmark {
             seconds,
             ..default()
@@ -40,7 +37,7 @@ pub fn plugin(app: &mut App) {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Benchmark {
+pub struct Benchmark {
     seconds: f32,
     last: u32,
     frames: Vec<f32>,

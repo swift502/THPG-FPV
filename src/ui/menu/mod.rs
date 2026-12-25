@@ -256,7 +256,7 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Quality");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     p.spawn((
-        controls::Part::DlssSettings,
+        controls::DlssRows,
         Node {
             display: Display::None,
             flex_direction: FlexDirection::Column,

@@ -8,7 +8,7 @@
 //! Foliage is what the drone flies through (`no_collision.json`, the materials with a cut-out): the same list
 //! names the running water and spray sheets, which blend.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Cards whose centres are this close (metres) belong to the same plant.
 const LINK: f64 = 1.2;
@@ -19,15 +19,6 @@ const PLANT: f64 = 7.0;
 const MIN_RADIUS: f64 = 0.3;
 /// Normals lean up by this much: crowns face the sky more than the ground.
 const UP_BIAS: f64 = 0.15;
-
-/// Material names (glTF material name: key in hex) of the drone's no-collision list.
-pub fn no_collision() -> HashSet<String> {
-    serde_json::from_str(&crate::paths::read_data(
-        "no_collision.json",
-        include_str!("../../data/no_collision.json"),
-    ))
-    .unwrap_or_default()
-}
 
 /// A mesh's positions (xyz, f64), triangles and normals (xyz, f32), rewritten together.
 pub struct Part<'a> {

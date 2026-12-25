@@ -1,140 +1,174 @@
-//! Snapshot placements before any animated transforms change. Sort the scenes
-//! independently of asset load order to reproduce the same lightmap on replay.
+//! The baked scene: the map's meshes where their scenes placed them (before anything moves), with the colours and
+//! tags of their materials.
 
-use super::albedo::{Materials, TextureCache};
-use crate::world::{ShadowProxy, TunnelShell, ZoneMesh, ZoneName};
-use bevy::{math::Affine3A, prelude::*, world_serialization::WorldInstanceReady};
+use std::collections::BTreeMap;
+
+use bevy::{
+    ecs::system::SystemParam, math::Affine3A, prelude::*, world_serialization::WorldInstanceReady,
+};
+
+use super::albedo::{self, TextureMeans};
+use crate::world::{
+    MapMaterials, MapSurface, SceneMeshes, ZoneMesh, ZoneName,
+    tags::{Emissive, NoGiOcclusion, Tagged},
+};
 
 struct Placement {
     entity: Entity,
     mesh: Handle<Mesh>,
+    material: String,
     transform: Affine3A,
     shell: bool,
 }
 
+/// Every loaded scene's placements by LOD shell and zone, so the atlas doesn't depend on the order they load in.
 #[derive(Resource, Default)]
-pub(super) struct Geometry {
-    scenes: std::collections::BTreeMap<(bool, String), Vec<Placement>>,
-    pub version: u32,
-}
-
-pub(super) struct Surface {
-    pub entity: Entity,
-    pub mesh: Mesh,
-    pub transform: Affine3A,
-    pub colour: Vec3,
-    pub emission: Vec4,
-    pub caster: bool,
-    pub receiver: bool,
-}
-
-impl Geometry {
-    pub fn snapshot(
-        &self,
-        meshes: &Assets<Mesh>,
-        materials: &Materials,
-        images: &Assets<Image>,
-        cache: &mut TextureCache,
-        emissive: &super::EmissiveMaterials,
-        no_occlusion: &super::NoGiOcclusion,
-    ) -> Option<Vec<Surface>> {
-        let mut ready = Vec::new();
-        for ((lod, _), scene) in &self.scenes {
-            for p in scene {
-                let Some(mesh) = meshes.get(&p.mesh) else {
-                    continue;
-                };
-                if mesh.indices().is_none() || mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_none() {
-                    continue;
-                }
-                let Some(name) = materials.name(p.entity) else {
-                    continue; // Water has its own shader.
-                };
-                let (base, light, colour) =
-                    materials.surface(images, p.entity, cache, emissive.0.contains(name))?;
-                // Omit tagged surfaces from the ray scene unless they emit.
-                // Emitting cards use the existing pass-through hit mode.
-                let transparent = !p.shell
-                    && (no_occlusion.0.contains(name)
-                        || base.diffuse_transmission != 0.0
-                        || matches!(
-                            base.alpha_mode,
-                            AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied
-                        ));
-                let emission = if !lod && !p.shell && light.max_element() > 0.0 {
-                    let mode = if transparent {
-                        3.0
-                    } else if base.cull_mode.is_none() {
-                        2.0
-                    } else {
-                        1.0
-                    };
-                    light.extend(mode)
-                } else {
-                    Vec4::ZERO
-                };
-                let caster = !lod && (!transparent || emission.w != 0.0);
-                ready.push((p, mesh, colour, emission, caster));
-            }
-        }
-        // Clone only after all the albedo textures are ready.
-        ready.sort_by_key(|(_, _, _, _, caster)| !*caster);
-        Some(
-            ready
-                .into_iter()
-                .map(|(p, mesh, colour, emission, caster)| Surface {
-                    entity: p.entity,
-                    mesh: mesh.clone(),
-                    transform: p.transform,
-                    colour,
-                    emission,
-                    caster,
-                    receiver: !p.shell,
-                })
-                .collect(),
-        )
-    }
-}
+pub(super) struct Geometry(BTreeMap<(bool, String), Vec<Placement>>);
 
 pub(super) fn gather_geometry(
     ready: On<WorldInstanceReady>,
     zones: Query<(&ZoneMesh, &ZoneName), With<WorldAssetRoot>>,
-    children: Query<&Children>,
-    nodes: Query<(
-        &Transform,
-        Option<&ChildOf>,
-        Option<&Mesh3d>,
-        Has<TunnelShell>,
-    )>,
-    proxies: Query<(), With<ShadowProxy>>,
+    scenes: SceneMeshes,
     mut geometry: ResMut<Geometry>,
 ) {
     let Ok((zone, name)) = zones.get(ready.entity) else {
         return;
     };
-    let mut scene = Vec::new();
-    for entity in children.iter_descendants(ready.entity) {
-        let Ok((_, _, Some(Mesh3d(mesh)), shell)) = nodes.get(entity) else {
-            continue;
-        };
-        if proxies.contains(entity) {
-            continue;
-        }
-        let mut transform = Affine3A::IDENTITY;
-        let mut node = Some(entity);
-        while let Some(e) = node
-            && let Ok((local, parent, _, _)) = nodes.get(e)
-        {
-            transform = local.compute_affine() * transform;
-            node = parent.map(ChildOf::parent);
-        }
-        scene.push(Placement {
-            entity,
-            mesh: mesh.clone(),
-            transform,
-            shell,
-        });
+    let placements = scenes
+        .of(ready.entity)
+        .map(|placed| Placement {
+            entity: placed.entity,
+            mesh: placed.mesh.clone(),
+            material: placed.material.to_owned(),
+            transform: placed.transform,
+            shell: placed.shell,
+        })
+        .collect();
+    geometry.0.insert((zone.lod, name.0.clone()), placements);
+}
+
+/// How a surface emits: the `w` of its emission. `lightmap.wgsl` has the same values.
+pub(super) mod emitter {
+    pub const NONE: f32 = 0.0;
+    /// From its front face.
+    pub const FRONT: f32 = 1.0;
+    /// From both faces.
+    pub const BOTH: f32 = 2.0;
+    /// From both faces, and rays pass through.
+    pub const THROUGH: f32 = 3.0;
+}
+
+/// A mesh for the atlas, which owns it.
+pub(super) struct Surface {
+    pub entity: Entity,
+    pub mesh: Mesh,
+    pub transform: Affine3A,
+    pub colour: Vec3,
+    /// Linear colour, and its [`emitter`].
+    pub emission: Vec4,
+    /// Rays hit it.
+    pub caster: bool,
+    /// It has a place in the atlas.
+    pub receiver: bool,
+}
+
+/// What the bake reads of the world.
+#[derive(SystemParam)]
+pub(super) struct RayScene<'w, 's> {
+    geometry: Res<'w, Geometry>,
+    surfaces: Query<'w, 's, &'static MapSurface>,
+    materials: MapMaterials<'w>,
+    emissive: Res<'w, Tagged<Emissive>>,
+    no_occlusion: Res<'w, Tagged<NoGiOcclusion>>,
+    server: Res<'w, AssetServer>,
+}
+
+impl RayScene<'_, '_> {
+    pub fn is_empty(&self) -> bool {
+        self.geometry.0.is_empty()
     }
-    geometry.scenes.insert((zone.lod, name.0.clone()), scene);
-    geometry.version += 1;
+
+    /// A zone loaded, or a tag that decides which triangles are in the scene changed.
+    pub fn is_changed(&self) -> bool {
+        self.geometry.is_changed() || self.emissive.is_changed() || self.no_occlusion.is_changed()
+    }
+
+    /// The surfaces, casters first. `None` while a texture is still loading.
+    pub fn snapshot(
+        &self,
+        meshes: &Assets<Mesh>,
+        images: &Assets<Image>,
+        textures: &mut TextureMeans,
+    ) -> Option<Vec<Surface>> {
+        let mut ready = Vec::new();
+        for ((lod, _), placements) in &self.geometry.0 {
+            for placement in placements {
+                let Some(mesh) = meshes.get(&placement.mesh) else {
+                    continue;
+                };
+                if mesh.indices().is_none() || mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_none() {
+                    continue;
+                }
+                // water has its own shaders, and no surface
+                let Ok(surface) = self.surfaces.get(placement.entity) else {
+                    continue;
+                };
+                let (base, layers) = self.materials.get(surface)?;
+                let mut mean =
+                    |texture: Option<&Handle<Image>>| textures.mean(texture, images, &self.server);
+                let colour = albedo::base_colour(base, layers, &mut mean)?;
+                let light = if self.emissive.contains(&placement.material) {
+                    albedo::tagged_emission(colour, layers)
+                } else {
+                    albedo::native_emission(base, &mut mean)?
+                };
+                let open = !placement.shell
+                    && (self.no_occlusion.contains(&placement.material)
+                        || base.diffuse_transmission != 0.0
+                        || matches!(
+                            base.alpha_mode,
+                            AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied
+                        ));
+                let emitter = if *lod || placement.shell || light.max_element() <= 0.0 {
+                    emitter::NONE
+                } else if open {
+                    emitter::THROUGH
+                } else if base.cull_mode.is_none() {
+                    emitter::BOTH
+                } else {
+                    emitter::FRONT
+                };
+                let emits = emitter != emitter::NONE;
+                let emission = if emits {
+                    light.extend(emitter)
+                } else {
+                    Vec4::ZERO
+                };
+                let caster = !lod && (!open || emits);
+                ready.push((
+                    placement,
+                    mesh,
+                    albedo::albedo(colour, base, layers),
+                    emission,
+                    caster,
+                ));
+            }
+        }
+        ready.sort_by_key(|(.., caster)| !caster);
+        // the meshes are copied only once every texture is there
+        Some(
+            ready
+                .into_iter()
+                .map(|(placement, mesh, colour, emission, caster)| Surface {
+                    entity: placement.entity,
+                    mesh: mesh.clone(),
+                    transform: placement.transform,
+                    colour,
+                    emission,
+                    caster,
+                    receiver: !placement.shell,
+                })
+                .collect(),
+        )
+    }
 }

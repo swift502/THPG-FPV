@@ -14,6 +14,8 @@ use std::{
 
 use bevy::prelude::*;
 
+use super::inputs::Key;
+
 /// Bump when the bake's output changes, so older caches are ignored.
 const FORMAT: &[u8] = b"THPG lightmap 6";
 
@@ -22,8 +24,14 @@ pub(super) fn path() -> PathBuf {
 }
 
 /// The cache key: the format, the map (its version, and `world.json`'s size and time, which every conversion
-/// rewrites) and `parts` (the bake's inputs and layout).
-pub(super) fn key(parts: &[u8]) -> Vec<u8> {
+/// rewrites) and the bake's inputs and layout.
+pub(super) fn key(key: &Key) -> Vec<u8> {
+    let mut bytes = map_key();
+    bytes.extend_from_slice(bytemuck::bytes_of(key));
+    bytes
+}
+
+fn map_key() -> Vec<u8> {
     let mut key = FORMAT.to_vec();
     key.extend_from_slice(crate::setup::MAP_VERSION.as_bytes());
     if let Ok(meta) = std::fs::metadata(crate::paths::assets().join("world.json")) {
@@ -35,10 +43,10 @@ pub(super) fn key(parts: &[u8]) -> Vec<u8> {
             .map_or(0, |d| d.as_nanos());
         key.extend_from_slice(&modified.to_le_bytes());
     }
-    key.extend_from_slice(parts);
     key
 }
 
+/// The file past `prefix`, if its key starts with it, and how much of the key is left.
 fn open(path: &Path, prefix: &[u8]) -> Option<(BufReader<File>, usize)> {
     let mut file = BufReader::new(File::open(path).ok()?);
     let mut len = [0; 4];
@@ -49,32 +57,22 @@ fn open(path: &Path, prefix: &[u8]) -> Option<(BufReader<File>, usize)> {
     (saved == prefix).then_some((file, remaining))
 }
 
+/// The file past its key, if that is `key`.
 fn matching(path: &Path, key: &[u8]) -> Option<BufReader<File>> {
     let (file, remaining) = open(path, key)?;
     (remaining == 0).then_some(file)
 }
 
-/// Read the bake inputs after the map key. Loading still checks the full key including the layout.
+/// The inputs and layout a bake of this map was saved with.
 #[cfg(feature = "dev")]
-pub(super) fn inputs(path: &Path) -> Option<Vec<u32>> {
-    let (mut file, remaining) = open(path, &key(&[]))?;
-    if remaining != 32 {
-        return None;
-    }
-    let mut bytes = vec![0; remaining];
-    file.read_exact(&mut bytes).ok()?;
-    Some(
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .copied()
-            .map(u32::from_le_bytes)
-            .collect(),
-    )
+pub(super) fn inputs(path: &Path) -> Option<Key> {
+    let (file, remaining) = open(path, &map_key())?;
+    let mut bytes = Vec::new();
+    file.take(remaining as u64).read_to_end(&mut bytes).ok()?;
+    bytemuck::try_pod_read_unaligned(&bytes).ok()
 }
 
-/// Reject truncated and oversized atlases before handing them to the renderer.
+/// The atlas texels saved under `key`, if there are exactly `bytes` of them.
 pub(super) fn load(path: &Path, key: &[u8], bytes: usize) -> Option<Vec<u8>> {
     let file = matching(path, key)?;
     let mut data = Vec::with_capacity(bytes + 1);
@@ -86,7 +84,8 @@ pub(super) fn load(path: &Path, key: &[u8], bytes: usize) -> Option<Vec<u8>> {
     (data.len() == bytes).then_some(data)
 }
 
-/// Copy the verified file handle so a concurrent cache replacement can't change the source.
+/// Copies the bake at `source` into `reports`, unless it's already there. Returns its path in it. The copy is made from
+/// the handle whose key was checked: the live cache may be replaced meanwhile.
 #[cfg(feature = "dev")]
 pub(super) fn archive(source: &Path, reports: &Path, key: &[u8]) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
@@ -110,7 +109,7 @@ pub(super) fn archive(source: &Path, reports: &Path, key: &[u8]) -> std::io::Res
     Ok(relative)
 }
 
-/// Compress and save off the frame thread.
+/// Compresses and writes the live cache on a thread.
 pub(super) fn save(key: Vec<u8>, data: Vec<u8>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let started = std::time::Instant::now();

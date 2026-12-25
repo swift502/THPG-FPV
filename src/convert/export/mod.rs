@@ -17,7 +17,6 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::{
-    foliage,
     gltf::Gltf,
     io_error,
     pak::{first_of, pak_files, qbkey},
@@ -26,6 +25,7 @@ use super::{
     scene::{self, Material, SceneObject},
     textures::{self as tx, Texture},
 };
+use crate::world::tags::{NoCollision, Tagged};
 use material::MatInfo;
 use mesh::{MeshData, metres_per_uv};
 
@@ -91,7 +91,7 @@ pub struct SceneExport<'a> {
     scale_shaders: HashMap<u32, bool>,
     r: &'static Recipes,
     /// The drone's no-collision materials: foliage where they're cut-outs (see `foliage`).
-    no_collision: HashSet<String>,
+    no_collision: Tagged<NoCollision>,
 }
 
 impl<'a> SceneExport<'a> {
@@ -136,7 +136,7 @@ impl<'a> SceneExport<'a> {
             colour_shaders: HashMap::new(),
             scale_shaders: HashMap::new(),
             r: recipes::get(),
-            no_collision: foliage::no_collision(),
+            no_collision: Tagged::load(),
         };
         s.survey_meshes();
         s.survey_shaders();

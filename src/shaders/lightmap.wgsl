@@ -1,5 +1,17 @@
-// Path trace indirect light at each rasterised texel. The host supplies
-// intersect() and binding 0 for hardware ray queries or the compute BVH.
+// Path traces indirect light at each covered texel of the lightmap, then denoises it (`render::gi::bake`). The host puts
+// lightmap_rt.wgsl or lightmap_bvh.wgsl before it, which have binding 0 and intersect().
+
+// A tile's side without its overlap (`atlas::TILE`).
+const TILE = 128u;
+
+// How a surface emits: emission.w (`geometry::emitter`).
+const EMITS_FRONT = 1.0;
+const EMITS_BOTH = 2.0;
+const EMITS_THROUGH = 3.0;
+
+// Layers of pass-through emitters a ray crosses at most.
+const MAX_LAYERS = 8u;
+
 struct Triangle {
     a: vec4f,
     b: vec4f,
@@ -30,8 +42,7 @@ struct Settings {
 @group(0) @binding(6) var<storage, read> occupied: array<u32>;
 @group(0) @binding(7) var<storage, read> order: array<u32>;
 @group(0) @binding(8) var<storage, read_write> filtered: array<vec4f>;
-// RGB is the mean linear colour. W is 0 for ordinary geometry, 1 for
-// front-face emission, 2 for both sides, 3 for a transparent emitter.
+// Mean linear colour, and how it emits.
 @group(0) @binding(9) var<storage, read> emission: array<vec4f>;
 
 fn random(state: ptr<function, u32>) -> f32 {
@@ -77,12 +88,12 @@ fn receiver(index: u32) -> Receiver {
 fn sun_visible(start: vec3f) -> bool {
     let first = intersect(start, settings.to_sun, true);
     if first.distance < 0.0 { return true; }
-    if emission[first.id].w != 3.0 { return false; }
+    if emission[first.id].w != EMITS_THROUGH { return false; }
     var origin = start;
-    for (var layer = 0u; layer < 8u; layer++) {
+    for (var layer = 0u; layer < MAX_LAYERS; layer++) {
         let hit = intersect(origin, settings.to_sun, false);
         if hit.distance < 0.0 { return true; }
-        if emission[hit.id].w != 3.0 { return false; }
+        if emission[hit.id].w != EMITS_THROUGH { return false; }
         origin += settings.to_sun * (hit.distance + 0.0005);
     }
     return false;
@@ -97,8 +108,8 @@ fn path(surface: Receiver, i: u32, offset: f32, state: ptr<function, u32>) -> ve
     for (var depth = 0u; depth <= settings.bounces; depth++) {
         var hit = intersect(origin, dir, false);
         // Additive cards contribute without consuming a bounce or sealing a gap.
-        for (var layer = 0u; layer < 8u; layer++) {
-            if hit.distance < 0.0 || emission[hit.id].w != 3.0 { break; }
+        for (var layer = 0u; layer < MAX_LAYERS; layer++) {
+            if hit.distance < 0.0 || emission[hit.id].w != EMITS_THROUGH { break; }
             total += vec4f(weight * emission[hit.id].rgb * settings.emissive_strength, 0.0);
             origin += dir * (hit.distance + 0.0005);
             hit = intersect(origin, dir, false);
@@ -117,7 +128,7 @@ fn path(surface: Receiver, i: u32, offset: f32, state: ptr<function, u32>) -> ve
         let front = dot(n,dir) < 0.0;
         // Incoming radiance is emitted before any reflection at this surface,
         // even at the last hit. Back faces still block the path.
-        if light.w == 2.0 || (front && light.w == 1.0) {
+        if light.w == EMITS_BOTH || (front && light.w == EMITS_FRONT) {
             total += vec4f(weight * light.rgb * settings.emissive_strength, 0.0);
         }
         if !front || depth == settings.bounces { break; }
@@ -178,7 +189,7 @@ fn filter_texel(center: u32, pitch: u32) -> vec4f {
 // Filter the overlap too. Each step consumes one ring of valid neighbours.
 @compute @workgroup_size(64)
 fn denoise_intermediate(@builtin(global_invocation_id) gid: vec3u) {
-    let pitch = 128u + 2u*settings.passes;
+    let pitch = TILE + 2u*settings.passes;
     let x = gid.x % pitch;
     let y = gid.x / pitch;
     if x == 0u || y == 0u || x >= pitch-1u || y >= pitch-1u { return; }
@@ -188,18 +199,18 @@ fn denoise_intermediate(@builtin(global_invocation_id) gid: vec3u) {
     }
 }
 
-// Only the final pass writes the 128x128 tile to the atlas.
+// The last pass writes the tile, without its overlap, to the atlas.
 @compute @workgroup_size(64)
 fn denoise(@builtin(global_invocation_id) gid: vec3u) {
-    let tile = gid.x / (128u*128u);
-    let pixel = gid.x % (128u*128u);
+    let tile = gid.x / (TILE*TILE);
+    let pixel = gid.x % (TILE*TILE);
     let halo = settings.passes;
-    let pitch = 128u + 2u*halo;
-    let center = tile*pitch*pitch + (pixel/128u+halo)*pitch + pixel%128u+halo;
+    let pitch = TILE + 2u*halo;
+    let center = tile*pitch*pitch + (pixel/TILE+halo)*pitch + pixel%TILE+halo;
     if samples[center].y == 0u { return; }
-    let columns = textureDimensions(output_pixels).x / 128u;
+    let columns = textureDimensions(output_pixels).x / TILE;
     let id = settings.first_tile + tile;
-    let coords = vec2u(id%columns, id/columns)*128u + vec2u(pixel%128u,pixel/128u);
+    let coords = vec2u(id%columns, id/columns)*TILE + vec2u(pixel%TILE, pixel/TILE);
     let value = min(filter_texel(center, pitch),vec4f(65504.0));
     // Preserve the same binary16 rounding as the cache and Bevy texture.
     textureStore(output_pixels, coords, vec4u(pack2x16float(value.xy), pack2x16float(value.zw), 0u, 0u));

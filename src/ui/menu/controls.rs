@@ -32,10 +32,13 @@ pub(super) struct Control(Setting);
 #[derive(Component)]
 pub(super) struct ValueLabel(Setting);
 
+/// Rows shown only while DLSS is on.
+#[derive(Component)]
+pub(super) struct DlssRows;
+
 /// The moving parts of a setting's toggle or slider.
 #[derive(Component)]
 pub(super) enum Part {
-    DlssSettings,
     Knob(Setting),
     Fill(Setting),
     Thumb(Setting),
@@ -323,12 +326,14 @@ pub(super) fn fold_dropdowns(mut lists: Query<&mut Node, With<DropdownList>>) {
 }
 
 /// Redraws the controls from the settings.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync(
     mut commands: Commands,
     settings: Settings,
     mut toggles: Query<(Entity, &Control, Has<Checked>, &mut BackgroundColor), With<Checkbox>>,
     sliders: Query<(Entity, &Control, &SliderValue)>,
-    mut parts: Query<(&Part, &mut Node)>,
+    mut parts: Query<(&Part, &mut Node), Without<DlssRows>>,
+    mut dlss_rows: Query<&mut Node, With<DlssRows>>,
     mut labels: Query<(&ValueLabel, &mut Text)>,
     mut options: Query<(&OptionText, &mut TextColor)>,
 ) {
@@ -349,18 +354,18 @@ pub(super) fn sync(
             commands.entity(entity).insert(SliderValue(v));
         }
     }
+    for mut node in &mut dlss_rows {
+        let display = if settings.using_dlss() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     for (part, mut node) in &mut parts {
         match *part {
-            Part::DlssSettings => {
-                let display = if settings.using_dlss() {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
-                if node.display != display {
-                    node.display = display;
-                }
-            }
             Part::Knob(s) => {
                 let inset = (TOGGLE_H - KNOB) / 2.0;
                 let on = settings.get(s).on();

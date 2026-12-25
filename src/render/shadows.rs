@@ -140,6 +140,7 @@ fn restore(mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>, mut cached: ResMu
     phases.extend(cached.0.drain());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reuse(
     mut commands: Commands,
     camera: Single<(&ViewShadowBindings, &mut ViewLightEntities), With<Camera3d>>,

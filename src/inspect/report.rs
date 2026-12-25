@@ -5,7 +5,7 @@
 //!
 //! Both record camera pose and lighting. X includes the zone, object, material, hit point, UV and LOD.
 //! Reproduce with THPG_CAM, THPG_EV, THPG_SUN and THPG_UNLIT. Pass F's optional `lighting_cache`
-//! to `--screenshot out.png -gi_path <file>` for the archived bake.
+//! to `--screenshot out.png --gi <file>` for the archived bake.
 
 use std::{io::Write, path::PathBuf};
 
@@ -108,7 +108,7 @@ fn text_entry(
                     target, reason, typed, &camera, ev.0, *sun, unlit.0, gi.enabled,
                 );
                 if inspect.mode == Some(Mode::ViewReport) && gi.enabled {
-                    match baker.archive(&sun, &gi) {
+                    match baker.archive(&gi) {
                         Ok(Some(path)) => {
                             line["lighting_cache"] = path.into();
                         }

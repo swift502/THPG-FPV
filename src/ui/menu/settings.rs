@@ -476,7 +476,7 @@ pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<Scree
     let saved = crate::config::section("settings");
     for s in Setting::ALL {
         let spec = s.spec();
-        if spec.env.is_some_and(|v| std::env::var_os(v).is_some()) {
+        if spec.env.is_some_and(crate::env::is_set) {
             continue;
         }
         if let Some(text) = saved.get(spec.key) {
@@ -527,11 +527,9 @@ mod tests {
     fn dlss_row(world: &mut World) -> Display {
         world.run_system_once(controls::sync).unwrap();
         world
-            .query::<(&controls::Part, &Node)>()
-            .iter(world)
-            .find(|(part, _)| matches!(part, controls::Part::DlssSettings))
+            .query_filtered::<&Node, With<controls::DlssRows>>()
+            .single(world)
             .unwrap()
-            .1
             .display
     }
 
