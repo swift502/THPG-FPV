@@ -1,4 +1,4 @@
-//! B selects the nearest end. Tab cycles, 1–3 edit, 4 places each end and 5 toggles one-way travel.
+//! B selects the nearest end. Tab cycles, 1–3 edit, 4 places each end, 5 toggles one-way travel and 6 deletes the pair.
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -25,11 +25,10 @@ impl Editor {
     }
 
     /// Only a completed pair changes the world or triggers a save.
-    fn place(&mut self, end: End, index: usize) -> Option<Link> {
+    fn place(&mut self, end: End) -> Option<Link> {
         self.tool = None;
         if let Some(entrance) = self.entrance.take() {
-            self.target = Some((index, 1));
-            self.pinned = true;
+            self.pinned = false;
             Some(Link {
                 size: NEW_SIZE,
                 one_way: false,
@@ -42,10 +41,10 @@ impl Editor {
     }
 }
 
-/// Aim four metres along the crosshair. Fly into A and out of B along the viewing direction.
-fn placement(camera: &Transform, exit: bool) -> Transform {
+/// Four metres along the crosshair, facing the camera.
+fn placement(camera: &Transform) -> Transform {
     let right = camera.right();
-    let yaw = (-right.z).atan2(right.x) + if exit { 0.0 } else { std::f32::consts::PI };
+    let yaw = (-right.z).atan2(right.x) + std::f32::consts::PI;
     Transform::from_translation(camera.translation + camera.forward() * 4.0)
         .with_rotation(Quat::from_rotation_y(yaw))
 }
@@ -68,7 +67,7 @@ pub(super) fn select(
 ) {
     let editor = &mut inspect.editor;
     if keys.just_pressed(KeyCode::Digit4) {
-        let pose = placement(&camera, editor.entrance.is_some());
+        let pose = placement(&camera);
         let Some(zone) = zones.at(pose.translation) else {
             inspect.status = "Aim inside a mapped zone".into();
             return;
@@ -86,7 +85,7 @@ pub(super) fn select(
             inspect.status = "Move away from the entrance before placing the exit".into();
             return;
         }
-        if let Some(pair) = editor.place(end, portals.0.len()) {
+        if let Some(pair) = editor.place(end) {
             portals.0.push(pair);
         }
         inspect.status.clear();
@@ -121,6 +120,13 @@ pub(super) fn select(
     let Some((index, _)) = editor.target else {
         return;
     };
+    if keys.just_pressed(KeyCode::Digit6) {
+        portals.0.remove(index);
+        editor.target = None;
+        editor.pinned = false;
+        editor.tool = None;
+        return;
+    }
     if keys.just_pressed(KeyCode::Digit5) {
         let link = &mut portals.0[index];
         link.one_way = !link.one_way;
@@ -290,11 +296,16 @@ pub(super) fn draw(
     let draft = editor
         .entrance
         .as_ref()
-        .map(|a| ([a.pose(), placement(&camera, true)], NEW_SIZE));
+        .map(|a| ([a.pose(), placement(&camera)], NEW_SIZE));
     let pairs = portals
         .0
         .iter()
         .map(|link| (link.ends.each_ref().map(End::pose), link.size));
+    let shown = 2 * (portals.0.len() + usize::from(draft.is_some()));
+    let kept = shown.min(previews.entities.len());
+    for entity in previews.entities.drain(kept..) {
+        commands.entity(entity).despawn();
+    }
     for (index, (ends, size)) in pairs.chain(draft).enumerate() {
         for (side, pose) in ends.into_iter().enumerate() {
             let slot = 2 * index + side;

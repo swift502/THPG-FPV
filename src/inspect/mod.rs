@@ -128,7 +128,7 @@ impl Mode {
             }
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
             Mode::Portals => {
-                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   B Close"
+                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   B Close"
             }
             // its panel has its own
             Mode::Zones => "",
