@@ -85,6 +85,9 @@ pub struct SpecialShaders {
     pub two_uv_mask: Keys,
     /// Additive shaders exported opaque: lamp panels. Other additive shaders stay skipped.
     pub opaque_additive: Keys,
+    /// The same for single materials, where the shader also draws light effects: the Monuments display cases'
+    /// insides and shelves.
+    pub opaque_materials: Keys,
     /// Car paint: the diffuse's alpha is the paint mask.
     pub paint: Keys,
     /// Diffuses drawn opaque although the game blends them by their alpha, which is a reflection amount over a

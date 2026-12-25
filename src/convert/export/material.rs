@@ -308,7 +308,10 @@ impl SceneExport<'_> {
             return Some(MatInfo::plain(None));
         };
         let additive = m.blend == BLEND_ADDITIVE;
-        if additive && !lists::get().shaders.opaque_additive.contains(&m.shader)
+        let shaders = &lists::get().shaders;
+        if additive
+            && !shaders.opaque_additive.contains(&m.shader)
+            && !shaders.opaque_materials.contains(&key)
             || lists::get().materials.shaders.contains(&m.shader)
             || self.skipped_texture(&m)
         {
@@ -386,7 +389,7 @@ impl SceneExport<'_> {
         {
             return Some(self.water_material(key, m, normal, n));
         }
-        // the lamp panels are flagged two-sided, for the glow; opaque, only their front is wanted
+        // additive panels are flagged two-sided, for the glow; opaque, only their front is wanted
         let two_sided = m.flags & TWO_SIDED_FLAG != 0 && m.blend != BLEND_ADDITIVE;
         let mut mat = json!({"name": format!("{key:08x}"), "doubleSided": two_sided,
             "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9}});
@@ -419,7 +422,7 @@ impl SceneExport<'_> {
                     && !(r.alpha.vc && self.vertex_alpha.contains(&key))
             })
         });
-        // additive materials that get here are in `opaque_additive`
+        // additive materials that get here are in the opaque lists
         let opaque = m.blend == BLEND_ADDITIVE
             || paint
             || alpha_from_base
@@ -492,7 +495,9 @@ impl SceneExport<'_> {
         {
             return None; // a blended decal whose alpha comes from somewhere glTF can't express: it'd be a solid square
         }
-        if let Some(cutoff) = alpha_cutoff(m.blend, alpha_test) {
+        // a flat see-through tint (glass) passes its test everywhere, so it blends; as a cut-out it would be solid
+        let pane = flat && alpha < 1.0 && alpha * 255.0 >= alpha_test as f64;
+        if let Some(cutoff) = alpha_cutoff(m.blend, alpha_test).filter(|_| !pane) {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(cutoff);
         } else if !opaque && m.blend == BLEND_ALPHA {
