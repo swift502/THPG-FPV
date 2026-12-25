@@ -81,13 +81,8 @@ pub fn libfpv_version() -> Option<String> {
         .map(|v| v.trim().to_owned())
 }
 
-/// The game folder from `config.ini` (`[launcher] game`). An older home folder's `game_path.txt` moves there.
+/// The game folder from `config.ini` (`[launcher] game`).
 pub fn remembered_game() -> Option<PathBuf> {
-    let old = paths::home().join("game_path.txt");
-    if let Ok(text) = std::fs::read_to_string(&old) {
-        remember_game(Path::new(text.trim()));
-        let _ = std::fs::remove_file(old);
-    }
     crate::config::get("launcher", "game")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
