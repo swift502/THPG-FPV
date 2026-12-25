@@ -1,5 +1,5 @@
-//! When to bake: once the map has loaded and settled, and again when the sun, the GI settings or the material tags
-//! change. The atlas is laid out again only when the ray scene changes; other rebakes keep the last image until the
+//! When to bake: once the map has loaded and settled, and again when the sun, the GI settings, the material tags or
+//! the placed lights change. The atlas is laid out again only when the ray scene changes; other rebakes keep the last image until the
 //! new one is done.
 
 #[cfg(feature = "dev")]
@@ -23,15 +23,15 @@ use bevy::{
 };
 
 use super::{
-    GiProgress, GiSettings, GiSuppressed,
+    GiProgress, GiSettings, GiSuppressed, LightsHeld,
     albedo::TextureMeans,
     atlas::{Atlas, MappedMeshes, WIDTH},
     bake::{Control, Gpu},
     cache,
     geometry::RayScene,
-    inputs::Inputs,
+    inputs::{GpuLight, Inputs, gpu_lights},
 };
-use crate::render::sky::SunAngles;
+use crate::{render::sky::SunAngles, world::lights::Lights};
 
 /// A changed ray scene, and changed inputs, wait this long for more changes, seconds.
 const SCENE_DELAY: f64 = 2.0;
@@ -45,6 +45,8 @@ pub struct Baker {
     gpu: OnceLock<Gpu>,
     textures: TextureMeans,
     inputs: Option<Inputs>,
+    /// The placed lights to bake, as of when they were last not being edited.
+    lights: Arc<[GpuLight]>,
     /// When the next bake may start (real time), if one is needed.
     due: Option<f64>,
     layout: Layout,
@@ -115,6 +117,8 @@ pub(super) fn schedule(
     settings: Res<GiSettings>,
     suppressed: Res<GiSuppressed>,
     sun: Res<SunAngles>,
+    lights: Res<Lights>,
+    held: Res<LightsHeld>,
     scene: RayScene,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -133,8 +137,11 @@ pub(super) fn schedule(
         baker.baked = None;
         baker.due = Some(now + SCENE_DELAY);
     }
-    let inputs = Inputs::new(*sun, &settings);
-    baker.set_inputs(inputs, now);
+    if !held.0 && (lights.is_changed() || held.is_changed()) {
+        baker.lights = gpu_lights(&lights.0);
+    }
+    let inputs = Inputs::new(*sun, &settings, baker.lights.clone());
+    baker.set_inputs(inputs.clone(), now);
     baker.poll_job(active, &mut images);
     if baker.job.is_some() || !active || scene.is_empty() || baker.due.is_none_or(|due| now < due) {
         return;
@@ -171,8 +178,7 @@ impl Baker {
 
     /// Changed inputs need another bake.
     fn set_inputs(&mut self, inputs: Inputs, now: f64) {
-        let old = self.inputs.replace(inputs);
-        if old.is_some_and(|old| old != inputs) {
+        if self.inputs.as_ref() != Some(&inputs) && self.inputs.replace(inputs).is_some() {
             self.due = Some(self.due.unwrap_or(now).max(now + INPUT_DELAY));
             self.baked = None;
             self.outdated_cache = self.replay.is_none();
@@ -275,7 +281,7 @@ impl Baker {
     fn start(&mut self, bake: Baked, gpu: Gpu) {
         let control = Arc::new(Control::default());
         let replay = self.replay.clone();
-        let (atlas, inputs) = (bake.atlas.clone(), bake.inputs);
+        let (atlas, inputs) = (bake.atlas.clone(), bake.inputs.clone());
         let thread = std::thread::spawn({
             let control = control.clone();
             move || {
@@ -324,6 +330,11 @@ impl Baker {
             rays: saved.rays,
             denoise_passes: saved.denoise_passes,
             emissive_strength: saved.emissive_strength,
+            low_emissive_strength: saved.low_emissive_strength,
+            spot_angle: saved.spot_angle,
+            point_light_strength: saved.point_light_strength,
+            spot_light_strength: saved.spot_light_strength,
+            point_light_radius: saved.point_light_radius,
         };
         self.replay = Some(path.to_owned());
         self.due = Some(0.0);

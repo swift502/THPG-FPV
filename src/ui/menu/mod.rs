@@ -269,7 +269,12 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     });
     dropdown(p, f, Setting::GiRays, "Global illumination");
     slider(p, f, Setting::GiDenoisePasses, "Denoising passes");
-    slider(p, f, Setting::EmissiveStrength, "Emissive strength");
+    slider(p, f, Setting::EmissiveStrength, "High emissive strength");
+    slider(p, f, Setting::LowEmissiveStrength, "Low emissive strength");
+    slider(p, f, Setting::PointLightStrength, "Point light intensity");
+    slider(p, f, Setting::PointLightRadius, "Point light size");
+    slider(p, f, Setting::SpotLightStrength, "Spot light intensity");
+    slider(p, f, Setting::SpotAngle, "Spot light angle");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
     dropdown(p, f, Setting::Water, "Water");
     dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");
@@ -288,12 +293,12 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     #[cfg(feature = "dev")]
     {
         heading(p, f, "Debug");
-        shortcut(p, f, "Report surface (free camera)", "X");
-        shortcut(p, f, "Report view (free camera)", "F");
-        shortcut(p, f, "Tagging mode (free camera)", "C");
-        shortcut(p, f, "Rebuilt normals (free camera)", "V");
+        shortcut(p, f, "Report surface or view (free camera)", "R");
+        shortcut(p, f, "Tagging mode (free camera)", "T");
+        shortcut(p, f, "Rebuilt normals (free camera)", "N");
         shortcut(p, f, "Zone mode (free camera)", "Z");
-        shortcut(p, f, "Portal editor (free camera)", "B");
+        shortcut(p, f, "Portal editor (free camera)", "P");
+        shortcut(p, f, "Light editor (free camera)", "L");
     }
 }
 

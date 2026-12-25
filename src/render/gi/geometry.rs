@@ -10,7 +10,7 @@ use bevy::{
 use super::albedo::{self, TextureMeans};
 use crate::world::{
     MapMaterials, MapSurface, SceneMeshes, ZoneMesh, ZoneName,
-    tags::{Emissive, NoGiOcclusion, Tagged},
+    tags::{Emissive, LowEmissive, NoGiOcclusion, Tagged},
 };
 
 struct Placement {
@@ -56,6 +56,8 @@ pub(super) mod emitter {
     pub const BOTH: f32 = 2.0;
     /// From both faces, and rays pass through.
     pub const THROUGH: f32 = 3.0;
+    /// Added to the above: at the low strength.
+    pub const LOW: f32 = 4.0;
 }
 
 /// A mesh for the atlas, which owns it.
@@ -79,6 +81,7 @@ pub(super) struct RayScene<'w, 's> {
     surfaces: Query<'w, 's, &'static MapSurface>,
     materials: MapMaterials<'w>,
     emissive: Res<'w, Tagged<Emissive>>,
+    low_emissive: Res<'w, Tagged<LowEmissive>>,
     no_occlusion: Res<'w, Tagged<NoGiOcclusion>>,
     server: Res<'w, AssetServer>,
 }
@@ -90,7 +93,10 @@ impl RayScene<'_, '_> {
 
     /// A zone loaded, or a tag that decides which triangles are in the scene changed.
     pub fn is_changed(&self) -> bool {
-        self.geometry.is_changed() || self.emissive.is_changed() || self.no_occlusion.is_changed()
+        self.geometry.is_changed()
+            || self.emissive.is_changed()
+            || self.low_emissive.is_changed()
+            || self.no_occlusion.is_changed()
     }
 
     /// The surfaces, casters first. `None` while a texture is still loading.
@@ -117,7 +123,9 @@ impl RayScene<'_, '_> {
                 let mut mean =
                     |texture: Option<&Handle<Image>>| textures.mean(texture, images, &self.server);
                 let colour = albedo::base_colour(base, layers, &mut mean)?;
-                let light = if self.emissive.contains(&placement.material) {
+                let high = self.emissive.contains(&placement.material);
+                let low = !high && self.low_emissive.contains(&placement.material);
+                let light = if high || low {
                     albedo::tagged_emission(colour, layers)
                 } else {
                     albedo::native_emission(base, &mut mean)?
@@ -140,7 +148,7 @@ impl RayScene<'_, '_> {
                 };
                 let emits = emitter != emitter::NONE;
                 let emission = if emits {
-                    light.extend(emitter)
+                    light.extend(emitter + if low { emitter::LOW } else { 0.0 })
                 } else {
                     Vec4::ZERO
                 };

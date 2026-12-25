@@ -1,10 +1,11 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
 //! LOD scenes; which of them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials:
-//! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), glow, foliage, or the plain glTF one.
+//! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
 //! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
 //! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake.
 //! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
 
+pub mod lights;
 pub mod portals;
 pub mod tags;
 pub mod zones;
@@ -32,6 +33,7 @@ use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
+        .insert_resource(lights::Lights::load())
         .add_plugins((portals::plugin, tags::plugin, zones::plugin))
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
@@ -170,11 +172,6 @@ fn tunnel_shell(zone: &str) -> Option<(Mesh, Transform)> {
     let transform = Transform::from_matrix(Mat4::from_cols_array_2d(&node.transform().matrix()));
     Some((mesh, transform))
 }
-
-/// Light panels (the converter names their materials `glow_*`): the game draws
-/// them additive, unlit.
-#[derive(Component)]
-struct Glow;
 
 /// Foliage (the converter marks it, extras `foliage`): its normals are its plant's (see `convert::foliage`), so it
 /// draws without specular, both faces with the same normal, and lets this much light through from behind.
@@ -622,23 +619,14 @@ impl MeshSetup<'_, '_> {
             .insert((MeshMaterial3d(handle), NotShadowCaster));
     }
 
-    /// Tunes the glTF material: glow panels, blended surfaces.
+    /// Tunes the glTF material: blended surfaces.
     fn plain(&mut self, node: &ZoneNode) {
-        let glow = node.name.starts_with("glow_");
-        if glow {
-            self.commands
-                .entity(node.entity)
-                .insert((Glow, NotShadowCaster));
-        }
         let Some(mut mat) = self.materials.standard.get_mut(node.material) else {
             return;
         };
         mat.occlusion_texture = None;
         mat.depth_bias = node.depth_bias();
-        mat.unlit = self.unlit.0 || glow;
-        if glow {
-            mat.alpha_mode = AlphaMode::Add;
-        }
+        mat.unlit = self.unlit.0;
         if !matches!(mat.alpha_mode, AlphaMode::Blend) {
             drop(mat);
             self.surface(node, MapSurface::Standard(node.material.clone()));
@@ -674,7 +662,7 @@ impl MeshSetup<'_, '_> {
 
 fn apply_unlit(
     unlit: Res<Unlit>,
-    surfaces: Query<&MapSurface, (With<ZoneMesh>, Without<Glow>)>,
+    surfaces: Query<&MapSurface, With<ZoneMesh>>,
     mut materials: MapMaterials,
 ) {
     for surface in &surfaces {

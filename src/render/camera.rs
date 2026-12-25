@@ -368,7 +368,7 @@ fn pause_camera(
         && !overlay.wants_input
         && *cam_mode.get() == CamMode::Free;
     #[cfg(feature = "dev")]
-    let enabled = enabled && !inspect.moving_portal();
+    let enabled = enabled && !inspect.moving_something();
     for mut camera in &mut cameras {
         if camera.enabled != enabled {
             camera.enabled = enabled;

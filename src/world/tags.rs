@@ -11,6 +11,7 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(Tagged::<NoCollision>::load())
         .insert_resource(Tagged::<Wire>::load())
         .insert_resource(Tagged::<Emissive>::load())
+        .insert_resource(Tagged::<LowEmissive>::load())
         .insert_resource(Tagged::<NoGiOcclusion>::load());
 }
 
@@ -44,14 +45,24 @@ impl Tag for Wire {
     const DEFAULT: &'static [u8] = include_bytes!("../../data/wires.json");
 }
 
-/// Glows, and lights its surroundings through the lightmap.
+/// Glows, and lights its surroundings through the lightmap, at the menu's high strength.
 pub struct Emissive;
 
 impl Tag for Emissive {
     #[cfg(feature = "dev")]
-    const NAME: &'static str = "emissive";
+    const NAME: &'static str = "high emissive";
     const FILE: &'static str = "emissive.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/emissive.json");
+}
+
+/// [`Emissive`] at the menu's low strength. A material is in one of the two lists at most.
+pub struct LowEmissive;
+
+impl Tag for LowEmissive {
+    #[cfg(feature = "dev")]
+    const NAME: &'static str = "low emissive";
+    const FILE: &'static str = "emissive_low.json";
+    const DEFAULT: &'static [u8] = include_bytes!("../../data/emissive_low.json");
 }
 
 /// Receives baked light but lets GI rays through. Its live shadows are unchanged.

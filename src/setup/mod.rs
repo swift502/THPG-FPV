@@ -25,7 +25,7 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 
 /// Stamped into `assets\VERSION` by a full conversion. Bump it whenever the converter's output changes: the
 /// launcher then asks to set up the map again.
-pub const MAP_VERSION: &str = "27";
+pub const MAP_VERSION: &str = "32";
 
 /// The libfpv release the app is built and tested against; setup installs exactly this one. To upgrade, try the
 /// new release in a dev build (`--install-libfpv --latest`, which prints its hashes), test it, then update the

@@ -8,17 +8,17 @@ struct Node {
 
 @group(0) @binding(0) var<storage, read> nodes: array<Node>;
 
-fn intersect(origin: vec3f, dir: vec3f, shadow: bool) -> Hit {
+fn intersect(origin: vec3f, dir: vec3f, far: f32, shadow: bool) -> Hit {
     let inv = 1.0 / select(dir, vec3f(1e-20), abs(dir)<vec3f(1e-20));
-    var closest = Hit(5000.0,0u);
+    var closest = Hit(far,0u);
     var index = 0u;
     while index < arrayLength(&nodes) {
         let node = nodes[index];
         let a = (node.lo-origin)*inv;
         let b = (node.hi-origin)*inv;
         let near = min(a,b);
-        let far = max(a,b);
-        if max(max(near.x,near.y),max(near.z,0.0005)) > min(min(far.x,far.y),min(far.z,closest.distance)) {
+        let out = max(a,b);
+        if max(max(near.x,near.y),max(near.z,0.0005)) > min(min(out.x,out.y),min(out.z,closest.distance)) {
             index=node.end;
             continue;
         }
@@ -41,6 +41,6 @@ fn intersect(origin: vec3f, dir: vec3f, shadow: bool) -> Hit {
             if shadow { return closest; }
         }
     }
-    if closest.distance == 5000.0 {return Hit(-1.0,0u);}
+    if closest.distance == far {return Hit(-1.0,0u);}
     return closest;
 }

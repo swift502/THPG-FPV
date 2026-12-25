@@ -4,7 +4,7 @@
 //!
 //! The file starts with its key (format, map, bake inputs, atlas layout), then the atlas texels, zstd-compressed.
 //! A file whose key doesn't match is ignored and replaced by the next full bake.
-//! F reports keep a separate copy per key under `reports/lighting/`.
+//! View reports keep a separate copy per key under `reports/lighting/`.
 
 use std::{
     fs::File,
@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use super::inputs::Key;
 
 /// Bump when the bake's output changes, so older caches are ignored.
-const FORMAT: &[u8] = b"THPG lightmap 6";
+const FORMAT: &[u8] = b"THPG lightmap 9";
 
 pub(super) fn path() -> PathBuf {
     crate::paths::cache().join("lighting.bin")

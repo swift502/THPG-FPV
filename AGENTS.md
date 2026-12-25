@@ -8,7 +8,7 @@ The map is converted from the user's own copy of the game by the app's converter
 
 The release is one exe on GitHub Releases, built from main and published by the Publish release workflow (`.github/workflows/release.yml`, run by hand with a version like `v0.1.0`). Run without arguments it opens the launcher (`src/setup/launcher.rs`): pick the game folder, then one button: Build (downloads the pinned libfpv, converts the map, both from scratch) until setup is complete, then Play (checks setup again, then starts the exe again with `--play`; a missing piece shows an error and brings back Build). `--play` goes straight into the game, or to the launcher while setup is incomplete.
 - It is a Windows GUI program (no console window); from a terminal it writes to the terminal's console (`attach_console` in `src/main.rs`).
-- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun and GI settings, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
+- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun, GI settings and lamps, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
 - **Don't introduce migration code unless explicitly asked** When a format changes, change the code and update the user's own files to match. No migration, compatibility or auto-wipe code.
@@ -82,6 +82,7 @@ src/                  Bevy app
   world/              mod.rs: loads assets/world.json, spawns zones and gives their meshes the final materials (`MapSurface`, `MapMaterials`), lists placed meshes (`SceneMeshes`), unlit view (`THPG_UNLIT`)
     tags.rs           material tags, `Tagged<T>`: no collision, wire, emissive, no GI occlusion (data/*.json)
     portals.rs        paired portals (data/portals.json) and free camera travel
+    lights.rs         hand-placed lamps (data/lights.json), which exist only in the baked lightmap
     zones.rs          which zone the camera is in (32 m cell grid, data/zone_cells.bin, hand-edited) and how every zone draws from there (data/zone_display.json: off / LOD / full / both; off also stops collision, except behind a nearby portal)
   render/             rendering
     layers.rs         the game's layered materials (extension of StandardMaterial, bindless)
@@ -104,7 +105,7 @@ src/                  Bevy app
     hud.rs            FPS readout, free camera label, GI bake progress bar
     window_icon.rs    window icon (title bar, taskbar) from the exe's icon resource
     menu/             Esc pause menu (tabs General, Display, Graphics, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
-  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface (X, `THPG_REPORT=1`) and view (F) reports; tagging.rs: tagging mode (C) and rebuilt normals (V); portals.rs: portal editor (B); zones.rs: zone mode (Z)
+  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); tagging.rs: tagging mode (T) and rebuilt normals (N); portals.rs: portal editor (P); lights.rs: light editor (L); zones.rs: zone mode (Z); select.rs: what the portal and light editors share
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
     pak.rs            PAK archives, QB checksums
@@ -119,7 +120,7 @@ src/                  Bevy app
     export/           zone -> glTF export: mod.rs (objects, nodes, props), material.rs (plain materials), layered.rs (recipe materials), mesh.rs (meshes)
     foliage.rs        foliage normals: each plant's cards get an ellipsoid's normals
     normals.rs        rebuilds normals with 60° smoothing for the objects in data/rebuilt_normals.json
-data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, no_gi_occlusion.json, portals.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, opened_doors.json, special_shaders.json, rebuilt_normals.json. Generated: shader_recipes.json
+data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, emissive_low.json, no_gi_occlusion.json, portals.json, lights.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, opened_doors.json, special_shaders.json, rebuilt_normals.json. Generated: shader_recipes.json
                       icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
 patches/              vendored crates, see Patched crates
@@ -137,28 +138,28 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
-| X, F, C, V, B, Z | free camera, dev builds: surface reports, view reports, tagging, rebuilt normals (purple), portal editor, zone mode. Each turns its mode on / off or switches from another; the drone turns it off |
+| R, T, N, P, L, Z | free camera, dev builds: reports, tagging, rebuilt normals (purple), portal editor, light editor, zone mode. Each turns its mode on / off or switches from another; the drone turns it off |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them, the modes only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (X in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (C), see Drone, and zone mode (Z), see Zone mode.
+These are all; the menu's Shortcuts tab lists them, the modes only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (R in free camera, where it doesn't respawn; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (T), see Drone, the light editor (L), see Lights, and zone mode (Z), see Zone mode.
 
 ### Drone
 
 libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). Radio, gamepad and keyboard input, the quad preset, rates, camera FOV and uptilt are libfpv's, set in its F8 overlay; F8 also offers installing its runtime.
 
 - `fpv/ffi.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
-- World collision is libfpv's static surfaces: the render meshes per zone, minus materials tagged no collision (foliage, grass) and, with the menu's Wire collision off (the default), wires (hard to see, unfair to hit), loaded on a thread a second after the zones settle. Tagging mode (C) toggles the targeted material's tags and draws tagged materials in their colour: 1 no collision (red), 2 wire (green), 3 emissive (blue), 4 no GI occlusion (yellow). Collision reloads on a change of the first two, the lightmap on the others. Each world segment is its own material (segment index + 1), switched to no-collision while `world/zones.rs` has it off.
+- World collision is libfpv's static surfaces: the render meshes per zone, minus materials tagged no collision (foliage, grass) and, with the menu's Wire collision off (the default), wires (hard to see, unfair to hit), loaded on a thread a second after the zones settle. Tagging mode (T) toggles the targeted material's tags and draws tagged materials in their colour: 1 no collision (red), 2 wire (green), 3 steps through high emissive (blue, `emissive.json`), low emissive (cyan, `emissive_low.json`) and neither, 4 no GI occlusion (yellow); the menu has a strength for each emissive level; both levels look as bright as the low one, the level only changes what goes into the lightmap. Collision reloads on a change of the first two, the lightmap on the others. Each world segment is its own material (segment index + 1), switched to no-collision while `world/zones.rs` has it off.
 - `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
 - Our key bindings (Esc, Space, R) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
 - The OSD and video feed are libfpv's (`fpv/video.rs`); the menu's Video effect picks Off, TRYP Digital (default) or libfpv; F8's camera effects apply only in libfpv mode, its OSD style in all.
 
 ### Rendering
 
-- **GI** (`render/gi/`): one lightmap atlas for the whole map (8192 wide, 2 texels per metre) with indirect light in RGB and sky visibility in A; the sun's direct light stays live. Two seconds after the last zone loads, the placed meshes are cut into planar charts, packed, and given lightmap UVs. The GPU path traces it in 128-texel tiles (sun, sky, emissive materials, 2 bounces; Vulkan ray queries, or a compute BVH), denoises within each chart, and the result is read back once and cached. LOD shells receive light but don't block it. A change of the sun or the GI settings rebakes and keeps the old image meanwhile; an emissive or no-GI-occlusion tag also lays the atlas out again. Turning GI off, or a surface report, hides the lightmap and pauses the bake. The HUD shows a progress bar while it runs (menu: Show lighting bake progress).
-  - `Inputs` and `Key` (`inputs.rs`) are what the cache is keyed by; `Key`'s layout is in every saved bake. `Settings` (`bake.rs`), `TILE` (`atlas.rs`) and `emitter` (`geometry.rs`) are mirrored in `lightmap.wgsl`.
+- **GI** (`render/gi/`): one lightmap atlas for the whole map (8192 wide, 2 texels per metre) with indirect light in RGB and sky visibility in A; the sun's direct light stays live. Two seconds after the last zone loads, the placed meshes are cut into planar charts, packed, and given lightmap UVs. The GPU path traces it in 128-texel tiles (sun, sky, emissive materials, placed lamps, 2 bounces; Vulkan ray queries, or a compute BVH), denoises within each chart, and the result is read back once and cached. LOD shells receive light but don't block it. A change of the sun, the GI settings or the lamps rebakes and keeps the old image meanwhile; an emissive or no-GI-occlusion tag also lays the atlas out again. Turning GI off, or 4 in report mode, hides the lightmap and pauses the bake. The HUD shows a progress bar while it runs (menu: Show lighting bake progress).
+  - `Inputs` and `Key` (`inputs.rs`) are what the cache is keyed by; `Key`'s layout is in every saved bake. `Settings` (`bake.rs`), `GpuLight` (`inputs.rs`), `TILE` (`atlas.rs`) and `emitter` (`geometry.rs`) are mirrored in `lightmap.wgsl`.
   - To check that a change keeps the output, run the two ignored tests in `bake.rs` before and after (`cargo test --release -- --ignored --nocapture --test-threads=1`, about 15 s): the benchmark prints a CRC per preset.
 - **Video feed** (`fpv/video.rs`, `shaders/video.wesl`): post process after tonemapping, ported from libfpv's `fpv_video_gl3.h`. The signal is drawn into a ping-pong texture only on a new field / frame, then presented each frame. An analog OSD is built on the CPU into the signal; otherwise libfpv's OSD draw data goes on the overlay camera (hidden under the pause menu). TRYP Digital (`fs_tryp`, digital goggles after the game TRYP: smear, oversharpening, colour split, grain, round vignette) is a further pass after the lens, with libfpv's OSD rasterised by `fpv_osd_render_rgba` at half window size and baked in. The HUD still draws over the video. In WGSL, index arrays dynamically only as `var<private>`, not `const`.
 - **Layered materials:** see Conversion. Their textures (`*_l.ktx2`, `*_ln.ktx2`) are loaded linear by `render/layers.rs`. They must never be glTF textures: Bevy's glTF loader loads every glTF texture as sRGB (normal maps aside), and a path loaded twice keeps whichever settings came first.
@@ -174,9 +175,13 @@ The DLSS viewport also applies to the transmission pass (`bevy_pbr/src/transmiss
 
 ## Reports
 
-The user flags problems in the app: in report mode (dev builds only; X in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) and a typed description. Each appends a line to `thpg_fpv\reports\reports.jsonl` (zone, object node checksum, material key, point, UV, camera, EV, sun, unlit, LOD) and saves `reports\<id>.png` (UI and outlines hidden). GI is off in report mode, so `--screenshot` (also without GI) reproduces it. View reports (F, then 1) keep GI and have no target; their `lighting_cache` is a copy of the bake in `reports\lighting\`, for `--screenshot out.png --gi <lighting_cache>`. Tab steps to the next surface along the ray. Tagging (C) and rebuilt normals (V) share the crosshair, readout and Tab (`src/inspect/mod.rs`).
+The user flags problems in the app: in report mode (dev builds only; R in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) report the surface under the crosshair and 3 the view, each with a typed description; 4 hides or shows GI until the mode closes. Each report appends a line to `thpg_fpv\reports\reports.jsonl` (camera, EV, sun, unlit, whether GI was shown; surface reports add zone, object node checksum, material key, point, UV, LOD) and saves `reports\<id>.png` (UI and outlines hidden). With `gi` false, `--screenshot` (also without GI) reproduces it; with `gi` true, `lighting_cache` is a copy of the bake in `reports\lighting\`, for `--screenshot out.png --gi <lighting_cache>` (it needs the same `lights.json`). Tab steps to the next surface along the ray. Tagging (T) and rebuilt normals (N) share the crosshair, readout and Tab (`src/inspect/mod.rs`).
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
+
+## Lights
+
+L in free camera (dev builds; `src/inspect/lights.rs`): 1 places a point light (yellowish) and 2 a spot light (white, pointing down) just off the surface under the crosshair (2 m ahead if there is none), 3 moves the selected one (the portal editor's keys), 4 flips a spot up / down, 5 deletes; L selects the nearest, Tab steps on. They're saved to `data/lights.json` and are not drawn or lit in real time: only the lightmap has them, rebaked when the editor closes. The bake adds their direct light, with ray-traced shadows, after denoising, and their bounce light in the path tracer. A point light is a sphere (menu: Point light size) for soft shadows: each texel looks for 32 fixed points on it, leaving out those hidden from the lamp's centre, so a lamp against a wall isn't half dark; spot lights and bounce light use the centre. A grid (`render/gi/lamps.rs`) lists the lamps within range of each 8 m cell, so far lamps cost almost nothing. The point and spot intensities, the point lights' size and the spot's angle are in the menu; the range is a constant in `shaders/lightmap.wgsl`; colours are in `world/lights.rs`. Shadows are as sharp as the lightmap (2 texels per metre).
 
 ## Zone mode
 
@@ -205,7 +210,7 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
 - `ignored_faces.json`: single triangles of objects otherwise kept, per zone, from a report's `object`, `material`, `triangle`. The indices are the game's: its triangle strips unrolled in order, degenerate joins skipped, as the glb keeps them.
 - `opened_doors.json`: degrees added to a placing node's yaw. Hinged LevelObject doors turn 90° inward, the Lansdowne skatepark gate outward. Check the interior side at each entrance.
 - `ignored_materials.json`: `materials` are reported meshes, left out in every scene including LODs (only the meshes go: their objects often hold street geometry too); `object_textures` (chalk goal markers) take the whole object. `textures` and `shaders`: see Skipped meshes.
-- `special_shaders.json`: the shaders and textures exported differently (glazing, glows, car paint, two-UV masks, opaque bases).
+- `special_shaders.json`: the shaders and textures exported differently (glazing, lamp panels, car paint, two-UV masks, opaque bases).
 
 ### Geometry and materials
 
@@ -228,7 +233,7 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
   - 3: alpha blend.
   - A non-zero alpha-test reference (top byte of `+0xE8`) becomes glTF MASK.
   - Alpha blends with a low reference (up to `BLEND_TEST_MAX`) stay BLEND but write depth, as in the game: the test drops clear pixels, so a self-overlapping blended mesh (the Slums brick shells over glass) still draws in order. The converter marks them with the glTF extras `depth_write`; the app's blend wrapper (`Unbindless`) turns depth writes on, and the layered shader discards clear pixels.
-- **Rebuilt normals** (`normals.rs`): `data/rebuilt_normals.json` lists affected prop masters and static (owner, material) pairs. The converter rebuilds their normals in local space, weighting by corner angle and smoothing across shared edges up to 60° (including UV and material seams). It splits vertices at creases and preserves triangle order. Foliage keeps its crown normals. V in free camera highlights the marked primitives (`extras.rebuilt_normals`) in purple.
+- **Rebuilt normals** (`normals.rs`): `data/rebuilt_normals.json` lists affected prop masters and static (owner, material) pairs. The converter rebuilds their normals in local space, weighting by corner angle and smoothing across shared edges up to 60° (including UV and material seams). It splits vertices at creases and preserves triangle order. Foliage keeps its crown normals. N in free camera highlights the marked primitives (`extras.rebuilt_normals`) in purple.
 - **Texture addressing:** `+0xEA` holds one byte per texture slot (up to the slot count, zero after): bit 0 clamps U, bit 1 clamps V, bit 2 is probably W; 0 wraps. Decals (USA on the museum plane) clamp; road paint and crosswalks wrap, sometimes on one axis only. Plain materials get matching glTF samplers; the layered shader clamps half a texel inside the edge, since its samplers repeat. Neither the GCM texture header nor `MATERIALLIBRARY.BIN.PS3`'s per-shader sampler states carry this (the library's states clamp only a few units, unrelated to the decals).
 - **Cut-out masks:** many alpha-test and alpha-blend shaders take alpha from a separate greyscale layer, not from the diffuse.
   - The mask is the last layer before the world-map and env slots. Materials without a world map keep the slot filled, usually with a 32×32 white texture, so the per-shader world-slot count comes from the zone's other materials.
@@ -249,7 +254,7 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
 - **Skipped meshes** (counted as `unsupported` in the stats):
   - **Blended decals without a usable alpha:** alpha-blended layers whose alpha comes from neither the texture, a mask nor vertex alpha would draw as solid squares.
   - **Puddle overlays** (`shaders` in `ignored_materials.json`, shader `7b278ef6`): only normal, environment and reflection maps; they drew as opaque patches of sky.
-  - **Light effects:** additive materials (light shafts, cones, flares, glows), in every zone, which showed as solid blobs. Except `glow` shaders (`295d9c09`, lamp panels): exported plain as `glow_<key>`, drawn by the app unlit, additive and without shadows. Also `textures` in `ignored_materials.json`: the soft glow cards, a flare card and the museum tunnels' light shaft cards: materials drawn only with them (2c794494 is also a shared reflection cube map, which stays).
+  - **Light effects:** additive materials (light shafts, cones, flares, glows), in every zone, which showed as solid blobs. Except `opaque_additive` shaders (`295d9c09`, lamp panels), exported as plain opaque one-sided materials. Also `textures` in `ignored_materials.json`: the soft glow cards, a flare card and the museum tunnels' light shaft cards: materials drawn only with them (2c794494 is also a shared reflection cube map, which stays).
   - **Shader `e06b5bf4` cut-outs** (`two_uv_mask`) when no layer recipe covers them: the leaf overlays' mask is on its own UV set, which a plain glTF material can't express. With the recipe table they're drawn as layered materials.
 
 ## Format notes
@@ -268,5 +273,5 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
 - **Glass and reflections:** only the sky reflects (atmosphere environment map, occluded by the lightmap's sky visibility; water isn't in the lightmap). Screen-space reflections or a reflection probe would help glass, water and polished floors.
 - **Layered cut-outs on UV sets 2-3** cast no shadows: the prepass carries only UV sets 0 and 1 (`layers_prepass.wesl`).
 - **Performance:** tree shadows cost about 1.5 ms, water filling the screen about 1 ms (its 32-step reflection march, off at Low water quality).
-- **Additive light shafts** are skipped. The app draws `glow_*` materials additively; adding their shaders to `glow` may work where the texture fades to black.
+- **Additive light shafts** are skipped. Drawing them needs an additive material in the app.
 - **Scrolling textures:** waterfall sheets and fountain water are animated, and the Harbor fountain globe turns (`world::SPINNING`); river foam is still static.

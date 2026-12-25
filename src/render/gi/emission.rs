@@ -1,5 +1,5 @@
-//! Materials tagged [`Emissive`] glow in their own colour. The same strength lights the visible surface and drives the
-//! lightmap, also for the additive glow panels.
+//! Materials tagged [`Emissive`] or [`LowEmissive`] glow in their own colour. The surface itself always looks as bright as the low
+//! strength; the tag's own strength only goes into the lightmap.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,8 +7,8 @@ use bevy::{gltf::GltfMaterialName, prelude::*};
 
 use super::GiSettings;
 use crate::world::{
-    MapMaterials, MapSurface, Unlit,
-    tags::{Emissive, Tagged},
+    MapMaterials, MapSurface,
+    tags::{Emissive, LowEmissive, Tagged},
 };
 
 /// A tagged material's own emission, put back when the tag goes.
@@ -19,27 +19,24 @@ pub(super) struct Original {
 }
 
 pub(super) fn apply(
-    tags: Res<Tagged<Emissive>>,
+    high: Res<Tagged<Emissive>>,
+    low: Res<Tagged<LowEmissive>>,
     settings: Res<GiSettings>,
-    unlit: Res<Unlit>,
     surfaces: Query<(&GltfMaterialName, &MapSurface)>,
     added: Query<(), Added<MapSurface>>,
     mut originals: Local<HashMap<MapSurface, Original>>,
     mut materials: MapMaterials,
 ) {
-    if !tags.is_changed() && !settings.is_changed() && !unlit.is_changed() && added.is_empty() {
+    if !high.is_changed() && !low.is_changed() && !settings.is_changed() && added.is_empty() {
         return;
     }
     let mut seen = HashSet::new();
     for (name, surface) in &surfaces {
-        let tagged = tags.contains(&name.0);
+        let tagged = high.contains(&name.0) || low.contains(&name.0);
         if (!tagged && !originals.contains_key(surface)) || !seen.insert(surface) {
             continue;
         }
         materials.edit(surface, |mat| {
-            if name.0.starts_with("glow_") {
-                mat.unlit = unlit.0 || !tagged;
-            }
             if tagged {
                 originals
                     .entry(surface.clone())
@@ -49,7 +46,7 @@ pub(super) fn apply(
                         exposure: mat.emissive_exposure_weight,
                     });
                 let tint = mat.base_color.to_linear();
-                let strength = settings.emissive_strength;
+                let strength = settings.low_emissive_strength;
                 mat.emissive = LinearRgba::rgb(
                     tint.red * strength,
                     tint.green * strength,

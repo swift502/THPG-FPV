@@ -83,8 +83,8 @@ pub struct SpecialShaders {
     /// Cut-outs whose mask samples its own, differently tiled UV set. A glTF material has one base colour texture,
     /// so the mask can't be baked in and the plain export skips them.
     pub two_uv_mask: Keys,
-    /// Additive shaders drawn as glows (`glow_*` materials). Other additive shaders stay skipped.
-    pub glow: Keys,
+    /// Additive shaders exported opaque: lamp panels. Other additive shaders stay skipped.
+    pub opaque_additive: Keys,
     /// Car paint: the diffuse's alpha is the paint mask.
     pub paint: Keys,
     /// Diffuses drawn opaque although the game blends them by their alpha, which is a reflection amount over a

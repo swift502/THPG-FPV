@@ -1,7 +1,7 @@
-//! Tagging mode: material tags (see [`crate::world::tags`]). 1 to 4 toggle no collision, wire, emissive and no GI
-//! occlusion on the targeted material, wherever it is used. Tagged materials are drawn solid and unlit in the tag's
+//! Tagging mode: material tags (see [`crate::world::tags`]). 1, 2 and 4 toggle no collision, wire and no GI occlusion
+//! on the targeted material, wherever it is used; 3 steps it through high emissive, low emissive and neither. Tagged materials are drawn solid and unlit in the tag's
 //! colour. Collision reloads on a change of the first two, the lightmap on the others.
-//! The same colouring shows meshes with rebuilt normals in purple in V mode.
+//! The same colouring shows meshes with rebuilt normals in purple in N mode.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -14,7 +14,7 @@ use crate::{
     render::layers,
     world::{
         MapSurface, ShadowProxy, ZoneMesh,
-        tags::{Emissive, NoCollision, NoGiOcclusion, Tag, Tagged, Wire},
+        tags::{Emissive, LowEmissive, NoCollision, NoGiOcclusion, Tag, Tagged, Wire},
     },
 };
 
@@ -25,7 +25,7 @@ pub(super) fn plugin(app: &mut App) {
             (
                 toggle::<NoCollision>(KeyCode::Digit1),
                 toggle::<Wire>(KeyCode::Digit2),
-                toggle::<Emissive>(KeyCode::Digit3),
+                cycle_emissive,
                 toggle::<NoGiOcclusion>(KeyCode::Digit4),
             )
                 .after(Probe)
@@ -59,12 +59,46 @@ fn toggle<T: Tag>(
     }
 }
 
+/// 3 steps the targeted material: neither, high, low.
+fn cycle_emissive(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut inspect: ResMut<Inspect>,
+    mut high: ResMut<Tagged<Emissive>>,
+    mut low: ResMut<Tagged<LowEmissive>>,
+) {
+    if !keys.just_pressed(KeyCode::Digit3) {
+        return;
+    }
+    inspect.status = match &inspect.target {
+        Some(Target { material, .. }) if material != "?" => {
+            let result = if high.contains(material) {
+                high.toggle(material)
+                    .and_then(|_| low.toggle(material))
+                    .map(|_| LowEmissive::NAME)
+            } else if low.contains(material) {
+                low.toggle(material).map(|_| "emissive off")
+            } else {
+                high.toggle(material).map(|_| Emissive::NAME)
+            };
+            match result {
+                Ok(state) => format!("material {material}: {state}"),
+                Err(e) => {
+                    error!("saving emissive tags: {e}");
+                    format!("couldn't save emissive tags: {e}")
+                }
+            }
+        }
+        _ => "no material under the crosshair".into(),
+    };
+}
+
 /// Every tag.
 #[derive(SystemParam)]
 pub(super) struct MaterialTags<'w> {
     no_collision: Res<'w, Tagged<NoCollision>>,
     wire: Res<'w, Tagged<Wire>>,
     emissive: Res<'w, Tagged<Emissive>>,
+    low_emissive: Res<'w, Tagged<LowEmissive>>,
     no_gi_occlusion: Res<'w, Tagged<NoGiOcclusion>>,
 }
 
@@ -75,6 +109,7 @@ impl MaterialTags<'_> {
             (self.no_collision.contains(material), NoCollision::NAME),
             (self.wire.contains(material), Wire::NAME),
             (self.emissive.contains(material), Emissive::NAME),
+            (self.low_emissive.contains(material), LowEmissive::NAME),
             (self.no_gi_occlusion.contains(material), NoGiOcclusion::NAME),
         ]
         .into_iter()
@@ -87,6 +122,7 @@ impl MaterialTags<'_> {
         self.no_collision.is_changed()
             || self.wire.is_changed()
             || self.emissive.is_changed()
+            || self.low_emissive.is_changed()
             || self.no_gi_occlusion.is_changed()
     }
 
@@ -96,6 +132,8 @@ impl MaterialTags<'_> {
             Some(Tint::NoGiOcclusion)
         } else if self.emissive.contains(material) {
             Some(Tint::Emissive)
+        } else if self.low_emissive.contains(material) {
+            Some(Tint::LowEmissive)
         } else if self.no_collision.contains(material) {
             Some(Tint::NoCollision)
         } else if self.wire.contains(material) {
@@ -113,16 +151,18 @@ enum Tint {
     Emissive,
     NoGiOcclusion,
     RebuiltNormals,
+    LowEmissive,
 }
 
 impl Tint {
-    /// Red, green, blue, yellow and purple, in the order above.
-    const COLOURS: [Color; 5] = [
+    /// Red, green, blue, yellow, purple and cyan, in the order above.
+    const COLOURS: [Color; 6] = [
         Color::srgb(1.0, 0.0, 0.0),
         Color::srgb(0.0, 1.0, 0.0),
         Color::srgb(0.0, 0.0, 1.0),
         Color::srgb(1.0, 1.0, 0.0),
         Color::linear_rgb(4.0, 0.03, 12.0),
+        Color::srgb(0.0, 1.0, 1.0),
     ];
 }
 
@@ -130,7 +170,7 @@ impl Tint {
 #[derive(Component)]
 struct Tinted;
 
-/// Colours tagged materials in tagging mode, and meshes with rebuilt normals in V mode.
+/// Colours tagged materials in tagging mode, and meshes with rebuilt normals in N mode.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn tint(
     mut commands: Commands,
@@ -138,7 +178,7 @@ fn tint(
     tags: MaterialTags,
     mut shown: Local<Option<Mode>>,
     added: Query<(), Added<ZoneMesh>>,
-    mut colours: Local<Option<[Handle<StandardMaterial>; 5]>>,
+    mut colours: Local<Option<[Handle<StandardMaterial>; 6]>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     meshes: Query<
         (

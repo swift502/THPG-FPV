@@ -21,6 +21,7 @@ use wgpu::{util::DeviceExt, *};
 use super::{
     atlas::{Atlas, Sample, TILE, WIDTH, pitch},
     inputs::Inputs,
+    lamps,
     trace::Scene,
 };
 use crate::shaders;
@@ -70,6 +71,14 @@ struct Settings {
     passes: u32,
     first_tile: u32,
     emissive_strength: f32,
+    lights: u32,
+    low_emissive_strength: f32,
+    /// Half the spot lights' cone, radians.
+    spot_angle: f32,
+    point_light_strength: f32,
+    spot_light_strength: f32,
+    light_radius: f32,
+    _padding: [u32; 2],
 }
 
 impl Settings {
@@ -92,6 +101,13 @@ impl Settings {
             passes: inputs.denoise_passes,
             first_tile: 0,
             emissive_strength: inputs.emissive_strength,
+            lights: inputs.lights.len() as u32,
+            low_emissive_strength: inputs.low_emissive_strength,
+            spot_angle: (inputs.spot_angle / 2.0).to_radians(),
+            point_light_strength: inputs.point_light_strength,
+            spot_light_strength: inputs.spot_light_strength,
+            light_radius: inputs.point_light_radius,
+            _padding: [0; 2],
         }
     }
 }
@@ -208,6 +224,21 @@ impl Batch {
             bytemuck::cast_slice(&path_order(rays)),
             storage,
         );
+        // a buffer can't be empty
+        let none = [[0.0; 8]];
+        let lights = if inputs.lights.is_empty() {
+            &none[..]
+        } else {
+            &inputs.lights
+        };
+        let count = lights.len();
+        let lights = init("GI lights", bytemuck::cast_slice(lights), storage);
+        let grid = init(
+            "GI light grid",
+            bytemuck::cast_slice(&lamps::grid(&inputs.lights)),
+            storage,
+        );
+        let masks = buffer("GI light masks", count * 4, storage);
         let uniform = init(
             "GI settings",
             bytemuck::bytes_of(&settings),
@@ -217,6 +248,7 @@ impl Batch {
         let covered = buffer("GI covered texels", texels * 4, written);
         let radiance = ["GI radiance", "GI denoised radiance"]
             .map(|label| buffer(label, batch_bytes, storage));
+        let direct = buffer("GI direct light", batch_bytes, storage);
         let output = device.create_texture(&TextureDescriptor {
             label: Some("GI atlas"),
             size: Extent3d {
@@ -261,8 +293,33 @@ impl Batch {
                 entry(6, covered.as_entire_binding()),
                 entry(7, order.as_entire_binding()),
                 entry(9, emission.as_entire_binding()),
+                entry(10, lights.as_entire_binding()),
+                entry(11, grid.as_entire_binding()),
+                entry(12, masks.as_entire_binding()),
+                entry(13, direct.as_entire_binding()),
             ],
         );
+        if !inputs.lights.is_empty() {
+            let mut entries = vec![
+                entry(0, scene.binding()),
+                entry(3, uniform.as_entire_binding()),
+                entry(9, emission.as_entire_binding()),
+                entry(10, lights.as_entire_binding()),
+                entry(12, masks.as_entire_binding()),
+            ];
+            // only the BVH's intersect() reads the triangles
+            if !rt {
+                entries.push(entry(1, triangles.as_entire_binding()));
+            }
+            let pass = Pass::new(device, &pipeline("lamp_masks"), &entries);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            pass.dispatch(
+                &mut encoder.begin_compute_pass(&Default::default()),
+                count as u32,
+                1,
+            );
+            queue.submit([encoder.finish()]);
+        }
         // the passes take turns between the two radiance buffers
         let passes = passes as usize;
         let smooth_pipeline = pipeline("denoise_intermediate");
@@ -285,6 +342,7 @@ impl Batch {
             &pipeline("denoise"),
             &[
                 entry(2, samples.as_entire_binding()),
+                entry(13, direct.as_entire_binding()),
                 entry(3, uniform.as_entire_binding()),
                 entry(4, radiance[(passes - 1) % 2].as_entire_binding()),
                 entry(5, BindingResource::TextureView(&view)),
@@ -473,8 +531,9 @@ mod tests {
     use crate::render::{
         gi::{
             GI_RAYS, MAX_DENOISE_PASSES,
-            atlas::tests::panel,
+            atlas::{pitch, tests::panel},
             geometry::{Surface, emitter},
+            inputs::GpuLight,
         },
         sky::SunAngles,
     };
@@ -508,6 +567,12 @@ mod tests {
             rays,
             denoise_passes,
             emissive_strength,
+            low_emissive_strength: 10.0,
+            spot_angle: 110.0,
+            point_light_strength: 40_000.0,
+            spot_light_strength: 40_000.0,
+            point_light_radius: 0.4,
+            lights: Default::default(),
         }
     }
 
@@ -587,6 +652,7 @@ mod tests {
         for features in [Features::empty(), Features::EXPERIMENTAL_RAY_QUERY] {
             let Some(gpu) = gpu(features) else { continue };
             check_emission(&gpu);
+            check_lights(&gpu);
             for passes in 1..=MAX_DENOISE_PASSES {
                 let pixels = gpu
                     .bake(&atlas, &inputs(UP, 256, passes, 0.0), &Control::default())
@@ -600,6 +666,40 @@ mod tests {
                 assert_ne!(&pixel(14)[..6], [0; 6]);
             }
         }
+    }
+
+    /// A lamp a metre above the receiver adds its own light, unless a panel is between or a spot points away.
+    fn check_lights(gpu: &Gpu) {
+        let texel = |shade: f32, light: Option<GpuLight>| {
+            let surfaces = vec![panel(0., 2., true), panel(shade, 2., false)];
+            let (atlas, _) = Atlas::build(surfaces, WIDTH).unwrap();
+            let inputs = Inputs {
+                lights: light.into_iter().collect(),
+                ..inputs(-UP, 256, 1, 100.)
+            };
+            let bytes = gpu.bake(&atlas, &inputs, &Control::default()).unwrap();
+            let offset = (4 * WIDTH as usize + 4) * 8;
+            half::f16::from_le_bytes([bytes[offset], bytes[offset + 1]]).to_f32()
+        };
+        // over the panel out of the way below, white, a metre above the texel
+        let (atlas, _) = Atlas::build(vec![panel(0., 2., true)], WIDTH).unwrap();
+        let sample = atlas.raster(0, 1)[4 * pitch(1) as usize + 4 + pitch(1) as usize + 1];
+        let t = atlas.triangles[sample[0] as usize];
+        let (u, v) = (f32::from_bits(sample[2]), f32::from_bits(sample[3]));
+        let [x, z] = [0, 2].map(|i| t[0][i] + (t[1][i] - t[0][i]) * u + (t[2][i] - t[0][i]) * v);
+        let lamp = |axis: f32| Some([x, 1., z, axis, 1., 1., 1., 0.]);
+        let dark = texel(-1., None);
+        for axis in [0., -1.] {
+            assert!(texel(-1., lamp(axis)) > dark + 36_000., "lit, axis {axis}");
+        }
+        assert!(texel(-1., lamp(1.)) < dark + 1., "a spot shining up");
+        // half inside the receiver: the part above it still lights it in full
+        let low = Some([x, 0.1, z, 0., 1., 1., 1., 0.]);
+        assert!(
+            texel(-1., low) > dark + 36_000.,
+            "lit by a lamp in the floor"
+        );
+        assert!(texel(0.5, lamp(0.)) < dark + 1., "behind a panel");
     }
 
     fn check_emission(gpu: &Gpu) {
@@ -625,6 +725,11 @@ mod tests {
         assert_eq!(lit, [100., 25., 0., 0.]);
         assert_eq!(bake(emitter::BOTH, 200.).0, [200., 50., 0., 0.]);
         assert_eq!(bake(emitter::BOTH, 0.).0, dark);
+        // the low level has its own strength, whatever the high one is
+        assert_eq!(
+            bake(emitter::BOTH + emitter::LOW, 200.).0,
+            [10., 2.5, 0., 0.]
+        );
         let (through, _) = bake(emitter::THROUGH, 100.);
         assert!(through[0] > 100. && through[2] > 0.);
         assert_eq!(through[3], 1.);

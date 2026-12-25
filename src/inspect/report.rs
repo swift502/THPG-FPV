@@ -1,17 +1,17 @@
-//! X reports a surface (1 texture/material, 2 object). F reports the view (1) with the current GI setting.
-//! Both ask for a typed description (Enter saves, Esc cancels), appending a line to `reports/reports.jsonl` and
-//! saving `reports/<id>.png` (in `paths::reports`), taken with the UI and the outlines hidden. While typing, the other
+//! Report mode: 1 (texture / material) and 2 (object) report the surface under the crosshair, 3 the view; 4 hides or
+//! shows GI. Each report asks for
+//! a typed description (Enter saves, Esc cancels), appending a line to `reports/reports.jsonl` and saving
+//! `reports/<id>.png` (in `paths::reports`), taken with the UI and the outlines hidden. While typing, the other
 //! controls are paused (see [`crate::ui::menu::Typing`]).
 //!
-//! Both record camera pose and lighting. X includes the zone, object, material, hit point, UV and LOD.
-//! Reproduce with THPG_CAM, THPG_EV, THPG_SUN and THPG_UNLIT. Pass F's optional `lighting_cache`
-//! to `--screenshot out.png --gi <file>` for the archived bake.
+//! All record camera pose, lighting and whether GI was shown; surface reports add the zone, object, material, hit
+//! point, UV and LOD. Reproduce with THPG_CAM, THPG_EV, THPG_SUN and THPG_UNLIT. A shot without GI is what
+//! `--screenshot` draws; one with GI archives the bake: pass its `lighting_cache` to `--screenshot out.png --gi <file>`.
 
 use std::{io::Write, path::PathBuf};
 
 use bevy::{
     camera::visibility::VisibilitySystems,
-    gizmos::config::GizmoConfigStore,
     input::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
@@ -20,7 +20,7 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
 };
 
-use super::{Inspect, InspectGizmos, Mode, Probe, Readout, Target};
+use super::{Inspect, Mode, Probe, Readout, Target};
 use crate::{
     render::{
         camera::ExposureCompensation,
@@ -42,13 +42,15 @@ pub(super) fn plugin(app: &mut App) {
             )
                 .chain()
                 .after(Probe)
-                .run_if(|i: Res<Inspect>| matches!(i.mode, Some(Mode::Report | Mode::ViewReport))),
+                .run_if(|i: Res<Inspect>| i.mode == Some(Mode::Report)),
         )
         .add_systems(
             PostUpdate,
             capture.before(VisibilitySystems::VisibilityPropagate),
         );
 }
+
+const VIEW: &str = "view";
 
 /// The reason and the description being typed. The camera stays still meanwhile.
 #[derive(Resource, Default)]
@@ -61,15 +63,21 @@ impl Note {
     }
 }
 
-/// Only X requires a hit under the crosshair.
+/// Surface reports need a hit under the crosshair.
 fn start(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut note: ResMut<Note>) {
-    let reason = match inspect.mode {
-        Some(Mode::ViewReport) if keys.just_pressed(KeyCode::Digit1) => "view",
-        Some(Mode::Report) if keys.just_pressed(KeyCode::Digit1) => "texture/material",
-        Some(Mode::Report) if keys.just_pressed(KeyCode::Digit2) => "object",
-        _ => return,
+    let reason = if keys.just_pressed(KeyCode::Digit1) {
+        "texture/material"
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        "object"
+    } else if keys.just_pressed(KeyCode::Digit3) {
+        VIEW
+    } else if keys.just_pressed(KeyCode::Digit4) {
+        inspect.hide_gi ^= true;
+        return;
+    } else {
+        return;
     };
-    if inspect.mode == Some(Mode::Report) && inspect.target.is_none() {
+    if reason != VIEW && inspect.target.is_none() {
         inspect.status = "nothing to report".into();
         return;
     }
@@ -80,7 +88,7 @@ fn start(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut note
 /// Collects the report's description. Always drains the keyboard messages, so the key
 /// that opened the prompt isn't typed into it.
 #[allow(clippy::too_many_arguments)]
-fn text_entry(
+pub(super) fn text_entry(
     mut shot: ResMut<PendingShot>,
     mut input: MessageReader<KeyboardInput>,
     mut inspect: ResMut<Inspect>,
@@ -103,28 +111,34 @@ fn text_entry(
                 let typed = std::mem::take(typed);
                 note.0 = None;
                 let typed = typed.trim();
-                let target = inspect.target.as_ref();
-                let mut line = report_line(
-                    target, reason, typed, &camera, ev.0, *sun, unlit.0, gi.enabled,
-                );
-                if inspect.mode == Some(Mode::ViewReport) && gi.enabled {
+                let target = inspect.target.as_ref().filter(|_| reason != VIEW);
+                let shown = gi.enabled && !inspect.hide_gi;
+                let mut line =
+                    report_line(target, reason, typed, &camera, ev.0, *sun, unlit.0, shown);
+                if shown {
                     match baker.archive(&gi) {
                         Ok(Some(path)) => {
                             line["lighting_cache"] = path.into();
                         }
-                        Ok(None) => info!("View report has no finished GI bake"),
+                        Ok(None) => info!("Report has no finished GI bake"),
                         Err(e) => warn!("Couldn't archive report lighting: {e}"),
                     }
                 }
-                let missing_bake = gi.enabled && line.get("lighting_cache").is_none();
+                let missing_bake = shown && line.get("lighting_cache").is_none();
                 inspect.status = match write_report(line) {
                     Ok(screenshot) => {
-                        shot.0 = Some(screenshot);
+                        shot.0 = Some(Shot {
+                            path: screenshot,
+                            waited: 0,
+                            hidden: Vec::new(),
+                        });
                         let mut status = match target {
-                            None if missing_bake => "reported view without GI cache".into(),
                             None => "reported view".into(),
                             Some(t) => format!("reported {} {}: {reason}", t.zone, t.material),
                         };
+                        if missing_bake {
+                            status += " (without GI cache)";
+                        }
                         if !typed.is_empty() {
                             status += &format!(": {typed}");
                         }
@@ -151,44 +165,65 @@ fn text_entry(
     }
 }
 
-/// The prompt replaces the normal readout while typing. X gets its idle text from probe.
-fn readout(inspect: Res<Inspect>, note: Res<Note>, mut text: Single<&mut Text, With<Readout>>) {
+/// The prompt replaces the normal readout while typing; `probe` writes it otherwise.
+fn readout(note: Res<Note>, mut text: Single<&mut Text, With<Readout>>) {
     if let Some((reason, typed)) = &note.0 {
         text.0 = format!(
             "{}: describe the problem, Enter to save, Esc to cancel\n> {typed}_",
             reason.to_uppercase()
         );
-    } else if inspect.mode == Some(Mode::ViewReport) && inspect.is_changed() {
-        text.0 = Mode::ViewReport.readout("", &inspect.status);
     }
 }
 
 type UiRoot = (With<Node>, Without<ChildOf>);
 
-#[derive(Resource, Default)]
-struct PendingShot(Option<PathBuf>);
+/// Frames between hiding the UI and outlines and the shot: temporal anti-aliasing (DLSS) keeps what earlier frames
+/// drew for a while.
+const SETTLE_FRAMES: u32 = 30;
 
-/// Hide UI after Update so the GI progress bar and prompt can't reappear in the shot.
+#[derive(Resource, Default)]
+pub(super) struct PendingShot(Option<Shot>);
+
+struct Shot {
+    path: PathBuf,
+    waited: u32,
+    /// The UI's visibility before the shot.
+    hidden: Vec<(Entity, Visibility)>,
+}
+
+impl PendingShot {
+    /// A report's image is on the way: draw no outlines.
+    pub fn taking(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// Hides the UI after each Update, so the GI progress bar and prompt can't reappear, and takes the shot once the image
+/// has settled.
 fn capture(
-    mut shot: ResMut<PendingShot>,
+    mut pending: ResMut<PendingShot>,
     mut commands: Commands,
     mut roots: Query<(Entity, &mut Visibility), UiRoot>,
-    mut gizmos: ResMut<GizmoConfigStore>,
 ) {
-    let Some(path) = shot.0.take() else { return };
-    gizmos.config_mut::<InspectGizmos>().0.enabled = false;
-    let hidden: Vec<(Entity, Visibility)> = roots
-        .iter_mut()
-        .map(|(e, mut v)| (e, std::mem::replace(&mut *v, Visibility::Hidden)))
-        .collect();
+    let Some(shot) = &mut pending.0 else { return };
+    for (entity, mut visibility) in &mut roots {
+        if shot.waited == 0 {
+            shot.hidden.push((entity, *visibility));
+        }
+        *visibility = Visibility::Hidden;
+    }
+    shot.waited += 1;
+    if shot.waited < SETTLE_FRAMES {
+        return;
+    }
+    let Some(Shot { path, hidden, .. }) = pending.0.take() else {
+        return;
+    };
     commands
         .spawn(Screenshot::primary_window())
         .observe(save_to_disk(path))
         .observe(
-            move |_: On<ScreenshotCaptured>,
-                  mut gizmos: ResMut<GizmoConfigStore>,
-                  mut visibility: Query<&mut Visibility>| {
-                gizmos.config_mut::<InspectGizmos>().0.enabled = true;
+            move |_: On<ScreenshotCaptured>, mut visibility: Query<&mut Visibility>| {
                 for (e, v) in &hidden {
                     if let Ok(mut current) = visibility.get_mut(*e) {
                         *current = *v;
@@ -218,6 +253,7 @@ fn report_line(
         "ev": ev,
         "sun": format!("{},{}", sun.azimuth, sun.elevation),
         "unlit": unlit,
+        "gi": gi,
         "camera": format!("{},{},{},{},{},{}", eye.x, eye.y, eye.z, look.x, look.y, look.z),
     });
     if let Some(t) = target {
@@ -229,8 +265,6 @@ fn report_line(
         line["normal"] = serde_json::json!(t.normal.to_array());
         line["uv0"] = serde_json::json!(t.uv.map(|uv| uv.to_array()));
         line["triangle"] = serde_json::json!(t.triangle);
-    } else {
-        line["gi"] = gi.into();
     }
     line
 }

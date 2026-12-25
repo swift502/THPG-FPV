@@ -308,11 +308,11 @@ impl SceneExport<'_> {
             return Some(MatInfo::plain(None));
         };
         let additive = m.blend == BLEND_ADDITIVE;
-        if additive && !lists::get().shaders.glow.contains(&m.shader)
+        if additive && !lists::get().shaders.opaque_additive.contains(&m.shader)
             || lists::get().materials.shaders.contains(&m.shader)
             || self.skipped_texture(&m)
         {
-            return None; // light effects (shafts, cones, flares, glows): glTF has no additive blending; puddles
+            return None; // light effects (shafts, cones, flares): glTF has no additive blending; puddles
         }
         if let Some(water) = WATER_SHADERS.iter().find(|w| w.shader == m.shader)
             && let Some(info) = self.flowing_water(key, &m, water)
@@ -325,7 +325,7 @@ impl SceneExport<'_> {
         {
             return Some(layered);
         }
-        self.plain_material(key, &m, additive)
+        self.plain_material(key, &m)
     }
 
     /// Water: the game's shader draws it from scrolling normal maps and reflections alone, with no diffuse. The app
@@ -376,8 +376,7 @@ impl SceneExport<'_> {
     }
 
     /// A glTF material of the diffuse (tinted, its cut-out mask or car paint baked in), normal map and world map.
-    /// `additive`: a glow (`glow_*`).
-    fn plain_material(&mut self, key: u32, m: &Material, additive: bool) -> Option<MatInfo> {
+    fn plain_material(&mut self, key: u32, m: &Material) -> Option<MatInfo> {
         let roles = self.roles(m);
         let n = roles.iter().position(|&r| r == b'N');
         let normal = n.and_then(|n| self.tex(m.textures[n]));
@@ -387,12 +386,9 @@ impl SceneExport<'_> {
         {
             return Some(self.water_material(key, m, normal, n));
         }
-        let name = if additive {
-            format!("glow_{key:08x}")
-        } else {
-            format!("{key:08x}")
-        };
-        let mut mat = json!({"name": name, "doubleSided": m.flags & TWO_SIDED_FLAG != 0,
+        // the lamp panels are flagged two-sided, for the glow; opaque, only their front is wanted
+        let two_sided = m.flags & TWO_SIDED_FLAG != 0 && m.blend != BLEND_ADDITIVE;
+        let mut mat = json!({"name": format!("{key:08x}"), "doubleSided": two_sided,
             "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9}});
         let b = self.base_slot(m, &roles);
         let base = b.map(|b| self.textures[&m.textures[b]].clone());
@@ -423,7 +419,9 @@ impl SceneExport<'_> {
                     && !(r.alpha.vc && self.vertex_alpha.contains(&key))
             })
         });
-        let opaque = paint
+        // additive materials that get here are in `opaque_additive`
+        let opaque = m.blend == BLEND_ADDITIVE
+            || paint
             || alpha_from_base
                 && base.as_ref().is_some_and(|t| !flat && !t.has_alpha())
                 && alpha == 1.0;
@@ -497,7 +495,7 @@ impl SceneExport<'_> {
         if let Some(cutoff) = alpha_cutoff(m.blend, alpha_test) {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(cutoff);
-        } else if !opaque && (m.blend == BLEND_ADDITIVE || m.blend == BLEND_ALPHA) {
+        } else if !opaque && m.blend == BLEND_ALPHA {
             mat["alphaMode"] = json!("BLEND");
             if alpha_test != 0 {
                 mat["extras"] = json!({"depth_write": true});

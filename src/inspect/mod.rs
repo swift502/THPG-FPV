@@ -2,17 +2,17 @@
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
 //! through transparent and cut-out ones. Each key toggles its mode or switches from another mode.
 //! The drone turns inspection off.
-//! - surface reports (X, or `THPG_REPORT=1`, which starts there), see [`report`];
-//! - view reports (F): the same readout without the crosshair or mesh outlines, GI unchanged;
-//! - tagging mode (C): material tags (no collision, wires, emissive, no GI occlusion), see [`tagging`];
-//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
-//! - portal editor (B): create and edit upright portal pairs, see [`portals`];
+//! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
+//! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion), see [`tagging`];
+//! - rebuilt normals (N): meshes with normals rebuilt from geometry are purple;
+//! - portal editor (P): create and edit upright portal pairs, see [`portals`];
+//! - light editor (L): lamps for the baked lighting, see [`lights`];
 //! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`].
-//!
-//! Only X suppresses GI ([`crate::render::gi::GiSuppressed`]) to match `--screenshot`.
 
+mod lights;
 mod portals;
 mod report;
+mod select;
 mod tagging;
 mod zones;
 
@@ -28,7 +28,8 @@ use bevy::{
 
 use crate::{
     fpv::drone::CamMode,
-    world::{self, ShadowProxy, ZoneMesh, ZoneName},
+    render::gi::{GiSuppressed, LightsHeld},
+    world::{self, ShadowProxy, ZoneMesh, ZoneName, lights::Lights, portals::Portals},
 };
 
 pub use report::Note;
@@ -43,7 +44,11 @@ pub fn plugin(app: &mut App) {
         })
         .add_systems(
             PreUpdate,
-            (toggle, portals::select.run_if(in_mode(Mode::Portals)))
+            (
+                toggle,
+                portals::select.run_if(in_mode(Mode::Portals)),
+                lights::select.run_if(in_mode(Mode::Lights)),
+            )
                 .chain()
                 .after(crate::fpv::forward_input)
                 .run_if(crate::ui::menu::controls_active)
@@ -57,13 +62,17 @@ pub fn plugin(app: &mut App) {
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Portals)),
                 portals::draw.after(portals::edit),
+                lights::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Lights)),
+                lights::draw.after(lights::edit),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(inspects_surface),
-                highlight.run_if(inspects_surface),
-                suppress_gi,
+                highlight.after(report::text_entry).run_if(inspects_surface),
+                gi_holds,
             ),
         )
         .add_systems(
@@ -78,7 +87,14 @@ pub fn plugin(app: &mut App) {
                 .after(world::zones::locate)
                 .before(world::zones::apply),
         )
-        .add_systems(Last, portals::save.before(crate::fpv::terminate))
+        .add_systems(
+            Last,
+            (
+                select::save_edits(Portals::save),
+                select::save_edits(Lights::save),
+            )
+                .before(crate::fpv::terminate),
+        )
         .add_plugins((report::plugin, tagging::plugin));
 }
 
@@ -90,30 +106,30 @@ pub fn starts_in_report() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Report,
-    ViewReport,
     Tagging,
     Normals,
     Portals,
+    Lights,
     Zones,
 }
 
 impl Mode {
     const ALL: [Mode; 6] = [
         Mode::Report,
-        Mode::ViewReport,
         Mode::Tagging,
         Mode::Normals,
         Mode::Portals,
+        Mode::Lights,
         Mode::Zones,
     ];
 
     fn key(self) -> KeyCode {
         match self {
-            Mode::Report => KeyCode::KeyX,
-            Mode::ViewReport => KeyCode::KeyF,
-            Mode::Tagging => KeyCode::KeyC,
-            Mode::Normals => KeyCode::KeyV,
-            Mode::Portals => KeyCode::KeyB,
+            Mode::Report => KeyCode::KeyR,
+            Mode::Tagging => KeyCode::KeyT,
+            Mode::Normals => KeyCode::KeyN,
+            Mode::Portals => KeyCode::KeyP,
+            Mode::Lights => KeyCode::KeyL,
             Mode::Zones => KeyCode::KeyZ,
         }
     }
@@ -121,14 +137,18 @@ impl Mode {
     /// The readout's first line.
     fn header(self) -> &'static str {
         match self {
-            Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
-            Mode::ViewReport => "VIEW REPORT  1 report view  F close",
-            Mode::Tagging => {
-                "TAGGING MODE  1 toggle collision  2 toggle wire  3 toggle emissive  4 toggle GI occlusion  C close"
+            Mode::Report => {
+                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R close"
             }
-            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
+            Mode::Tagging => {
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  T close"
+            }
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  N close",
             Mode::Portals => {
-                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   B Close"
+                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   P Close"
+            }
+            Mode::Lights => {
+                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Select   L Close"
             }
             // its panel has its own
             Mode::Zones => "",
@@ -164,6 +184,9 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
 pub struct Inspect {
     mode: Option<Mode>,
     editor: portals::Editor,
+    lights: lights::Editor,
+    /// Report mode's 4: the lightmap is hidden until the mode closes.
+    hide_gi: bool,
     target: Option<Target>,
     /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
     pick: usize,
@@ -176,6 +199,8 @@ impl Default for Inspect {
         Self {
             mode: starts_in_report().then_some(Mode::Report),
             editor: default(),
+            lights: default(),
+            hide_gi: false,
             target: None,
             pick: 0,
             status: String::new(),
@@ -184,8 +209,9 @@ impl Default for Inspect {
 }
 
 impl Inspect {
-    pub fn moving_portal(&self) -> bool {
-        self.editor.active()
+    /// An editor has the movement keys.
+    pub fn moving_something(&self) -> bool {
+        self.editor.active() || self.lights.moving()
     }
 
     fn set_mode(&mut self, mode: Option<Mode>) {
@@ -301,14 +327,10 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
     }
 }
 
-/// Zone mode has its own panel, and view reports no crosshair.
-fn show_ui(inspect: Res<Inspect>, mut ui: Query<(&mut Visibility, Has<Readout>), With<InspectUi>>) {
-    for (mut v, readout) in &mut ui {
-        let show = match inspect.mode {
-            None | Some(Mode::Zones) => false,
-            Some(Mode::ViewReport) => readout,
-            Some(_) => true,
-        };
+/// Zone mode has its own panel.
+fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>>) {
+    for mut v in &mut ui {
+        let show = !matches!(inspect.mode, None | Some(Mode::Zones));
         v.set_if_neq(if show {
             Visibility::Inherited
         } else {
@@ -407,15 +429,18 @@ fn probe(
         ),
         None => "nothing under the crosshair".into(),
     };
-    text.0 = mode.readout(&target, &inspect.status);
+    let gi = if inspect.hide_gi { "\nGI hidden" } else { "" };
+    text.0 = mode.readout(&format!("{target}{gi}"), &inspect.status);
 }
 
-/// Only surface reports suppress GI.
-fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::render::gi::GiSuppressed>) {
-    let on = inspect.mode == Some(Mode::Report);
-    if gi.0 != on {
-        gi.0 = on;
-    }
+/// Report mode can hide the lightmap, and lamps are baked once their editor closes.
+fn gi_holds(
+    inspect: Res<Inspect>,
+    mut hidden: ResMut<GiSuppressed>,
+    mut lights: ResMut<LightsHeld>,
+) {
+    hidden.set_if_neq(GiSuppressed(inspect.hide_gi));
+    lights.set_if_neq(LightsHeld(inspect.mode == Some(Mode::Lights)));
 }
 
 /// Outlines the target: the object's bounds in cyan, the hit mesh (its material) as a yellow wireframe, the hit
@@ -426,8 +451,11 @@ fn highlight(
     primitives: Query<(&Mesh3d, &GlobalTransform, &Aabb)>,
     children: Query<&Children>,
     meshes: Res<Assets<Mesh>>,
+    shot: Res<report::PendingShot>,
 ) {
-    let Some(t) = &inspect.target else { return };
+    let Some(t) = inspect.target.as_ref().filter(|_| !shot.taking()) else {
+        return;
+    };
     let corners = |aabb: &Aabb, tf: &GlobalTransform| -> [Vec3; 8] {
         let (lo, hi) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
         std::array::from_fn(|i| {
