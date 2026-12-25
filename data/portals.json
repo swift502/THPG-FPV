@@ -481,7 +481,7 @@
   },
   {
     "size": 4.18834,
-    "one_way": false,
+    "one_way": true,
     "ends": [
       {
         "zone": "Z_BELL",
