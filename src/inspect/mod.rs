@@ -4,7 +4,7 @@
 //! The drone turns inspection off.
 //! - surface reports (X, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - view reports (F): the same readout without the crosshair or mesh outlines, GI unchanged;
-//! - tagging mode (C): material tags (no collision, wires), see [`tagging`];
+//! - tagging mode (C): material tags (no collision, wires, emissive, no GI occlusion), see [`tagging`];
 //! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
 //! - portal editor (B): create and edit upright portal pairs, see [`portals`].
 //!
@@ -105,7 +105,9 @@ impl Mode {
         match self {
             Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
             Mode::ViewReport => "VIEW REPORT  1 report view  F close",
-            Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
+            Mode::Tagging => {
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 toggle emissive  4 toggle GI occlusion  C close"
+            }
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
             Mode::Portals => {
                 "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   B Close"
@@ -312,6 +314,8 @@ fn probe(
     mut text: Single<&mut Text, With<Readout>>,
     no_collision: Res<crate::fpv::drone::NoCollision>,
     wires: Res<crate::fpv::drone::Wires>,
+    emissive: Res<crate::render::gi::EmissiveMaterials>,
+    no_occlusion: Res<crate::render::gi::NoGiOcclusion>,
 ) {
     let Some(mode) = inspect.mode else { return };
     let (camera, transform) = *camera;
@@ -372,6 +376,12 @@ fn probe(
         }
         if wires.0.contains(material) {
             tags += " (wire)";
+        }
+        if emissive.0.contains(material) {
+            tags += " (emissive)";
+        }
+        if no_occlusion.0.contains(material) {
+            tags += " (no GI occlusion)";
         }
         tags
     };

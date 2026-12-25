@@ -34,6 +34,8 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
+@if(MAP_LIGHTMAP)
+    out.map_uv = vertex_no_morph.map_uv;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 @if(MORPH_TARGETS)
     var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);

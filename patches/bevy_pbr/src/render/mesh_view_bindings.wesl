@@ -135,3 +135,7 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
 @group(1) @binding(6) var clustered_decal_textures: binding_array<texture_2d<f32>, 8u>;
 @group(1) @binding(7) var clustered_decal_sampler: sampler;
 }
+
+// THPG patch: indirect diffuse radiance and sky visibility.
+@group(0) @binding(39) var map_lightmap: texture_2d<f32>;
+@group(0) @binding(40) var map_sampler: sampler;

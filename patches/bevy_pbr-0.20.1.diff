@@ -15,236 +15,6 @@ diff --git a/src/light_probe/environment_map.wesl b/src/light_probe/environment_
      let radiances = compute_radiances(
          (*input).layers[LAYER_BASE],
          clusterable_object_index_ranges,
-diff --git a/src/light_probe/irradiance_volume.wesl b/src/light_probe/irradiance_volume.wesl
---- a/src/light_probe/irradiance_volume.wesl
-+++ b/src/light_probe/irradiance_volume.wesl
-@@ -1,13 +1,98 @@
--import package::light_probe::{light_probe_iterator_new, light_probe_iterator_next};
-+import package::light_probe::transpose_affine_matrix;
- import package::render::mesh_view_bindings::{
-     irradiance_volumes,
-     irradiance_volume,
--    irradiance_volume_sampler,
-     light_probes,
- };
--import package::render::clustered_forward::ClusterableObjectIndexRanges;
- 
- @if(LIGHTMAP) import package::render::mesh_view_types::LIGHT_PROBE_FLAG_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE;
-+
-+// THPG patch: probes per brick side of the app's sparse volume. Keep in sync with `render::gi::volume::BRICK`.
-+const BRICK: i32 = 4;
-+
-+// THPG patch: sample the four corners of each Z slice together. Keeping
-+// independent texture reads in flight hides the sparse brick lookup latency.
-+struct ProbeGrid {
-+    header: vec4<i32>,
-+    size: vec3<i32>,
-+    spacing: vec3<f32>,
-+}
-+
-+struct ProbeSample {
-+    surface: vec3<f32>,
-+    biased: vec3<f32>,
-+    base: vec3<i32>,
-+    alpha: vec3<f32>,
-+    normal: vec3<f32>,
-+}
-+
-+struct ProbeSum {
-+    light: vec4<f32>,
-+    weight: f32,
-+}
-+
-+fn add_probe(
-+    texture_index: i32,
-+    grid: ProbeGrid,
-+    sample: ProbeSample,
-+    o: vec3<i32>,
-+    total: ptr<function, ProbeSum>,
-+) {
-+    @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
-+    let tex = irradiance_volumes[texture_index];
-+    @else
-+    let tex = irradiance_volume;
-+    let header = grid.header;
-+    let size = grid.size;
-+    let spacing = grid.spacing;
-+    let surface = sample.surface;
-+    let biased = sample.biased;
-+    let base = sample.base;
-+    let alpha = sample.alpha;
-+    let N = sample.normal;
-+    let neg = select(vec3(0), vec3(1), N < vec3(0.0f)) * BRICK;
-+    let NN = N * N;
-+    // Width and height are powers of two (Volume::shape).
-+    let shift = firstLeadingBit(vec2<u32>(size.xy));
-+    let g = clamp(base + o, vec3(0), header.xyz * BRICK - 1);
-+    let probe = vec3<f32>(g) + 0.5;
-+
-+    let b = g >> vec3(2u);
-+    let k = b.x + header.x * (b.y + header.y * b.z);
-+    let row = k >> shift.x;
-+    let entry = textureLoad(tex,
-+        vec3(k & (size.x - 1), row & (size.y - 1), header.w + (row >> shift.y)), 0);
-+    let c = vec3<i32>(entry.xyz) * vec3(BRICK, 2 * BRICK, 5 * BRICK) + g - b * BRICK;
-+
-+    let to_probe = (probe - surface) * spacing;
-+    let facing = (dot(to_probe * inverseSqrt(max(dot(to_probe, to_probe), 1e-8)), N) + 1.0) * 0.5;
-+    var weight = facing * facing + 0.2;
-+
-+    let offset = (biased - probe) * spacing;
-+    let d2 = dot(offset, offset);
-+    let d = sqrt(d2);
-+    let dneg = select(vec3(0), vec3(1), offset < vec3(0.0f)) * BRICK;
-+    let mx = textureLoad(tex, vec3(c.x, c.y + dneg.x, c.z + 3 * BRICK), 0).rg;
-+    let my = textureLoad(tex, vec3(c.x, c.y + dneg.y, c.z + 3 * BRICK), 0).ba;
-+    let mz = textureLoad(tex, vec3(c.x, c.y + dneg.z, c.z + 4 * BRICK), 0).rg;
-+    let dd = offset * offset / max(d2, 1e-8);
-+    let moments = mx * dd.x + my * dd.y + mz * dd.z;
-+    let variance = max(abs(moments.y - moments.x * moments.x), 0.01);
-+    let excess = max(d - moments.x, 0.0);
-+    let visible = variance / (variance + excess * excess);
-+    weight = max(weight * visible * visible * visible, 1e-6);
-+    // Crush tiny weights continuously. Empty bricks have entry.a = 0.
-+    weight *= min(weight * weight / 0.04, 1.0);
-+    let t = select(1.0 - alpha, alpha, o == vec3(1));
-+    weight *= t.x * t.y * t.z * entry.a;
-+
-+    let light =
-+        textureLoad(tex, vec3(c.x, c.y + neg.x, c.z), 0) * NN.x +
-+        textureLoad(tex, vec3(c.x, c.y + neg.y, c.z + BRICK), 0) * NN.y +
-+        textureLoad(tex, vec3(c.x, c.y + neg.z, c.z + 2 * BRICK), 0) * NN.z;
-+    (*total).light += light * weight;
-+    (*total).weight += weight;
-+}
-
- @if(IRRADIANCE_VOLUMES_ARE_USABLE)
- 
-@@ -17,70 +102,61 @@
- fn irradiance_volume_light(
-     world_position: vec3<f32>,
-     N: vec3<f32>,
--    clusterable_object_index_ranges: ptr<function, ClusterableObjectIndexRanges>,
--) -> vec3<f32> {
--    // Find all irradiance volumes that contain the fragment. We're going to
--    // accumulate all the irradiance from them in a weighted sum.
--    var iterator = light_probe_iterator_new(
--        world_position,
--        /*is_irradiance_volume=*/ true,
--        clusterable_object_index_ranges,
--    );
--
--    var total_weight = 0.0;
--    var total_irradiance = vec3(0.0);
--
--    while (true) {
--        var query_result = light_probe_iterator_next(&iterator);
--
--        // If there was no irradiance volume found, we're done.
--        if (query_result.texture_index < 0) {
--            break;
--        }
--
--        // If we're lightmapped, and the irradiance volume contributes no diffuse
--        // light, then bail out.
--        @if(LIGHTMAP)
--        if ((query_result.flags & LIGHT_PROBE_FLAG_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE) == 0u) {
--            continue;
--        }
--
--        @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
--        let irradiance_volume_texture = irradiance_volumes[query_result.texture_index];
--        @else
--        let irradiance_volume_texture = irradiance_volume;
--
--        let atlas_resolution = vec3<f32>(textureDimensions(irradiance_volume_texture));
--        let resolution = vec3<f32>(textureDimensions(irradiance_volume_texture) / vec3(1u, 2u, 3u));
--
--        // Make sure to clamp to the edges to avoid texture bleed.
--        var unit_pos = (query_result.light_from_world * vec4(world_position, 1.0f)).xyz;
--        let stp = clamp((unit_pos + 0.5) * resolution, vec3(0.5f), resolution - vec3(0.5f));
--        let uvw = stp / atlas_resolution;
--
--        // The bottom half of each cube slice is the negative part, so choose it if applicable on each
--        // slice.
--        let neg_offset = select(vec3(0.0f), vec3(0.5f), N < vec3(0.0f));
--
--        let uvw_x = uvw + vec3(0.0f, neg_offset.x, 0.0f);
--        let uvw_y = uvw + vec3(0.0f, neg_offset.y, 1.0f / 3.0f);
--        let uvw_z = uvw + vec3(0.0f, neg_offset.z, 2.0f / 3.0f);
--
--        let rgb_x = textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_x, 0.0).rgb;
--        let rgb_y = textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_y, 0.0).rgb;
--        let rgb_z = textureSampleLevel(irradiance_volume_texture, irradiance_volume_sampler, uvw_z, 0.0).rgb;
--
--        // Use Valve's formula to sample.
--        let NN = N * N;
--        total_irradiance += (rgb_x * NN.x + rgb_y * NN.y + rgb_z * NN.z) * query_result.intensity *
--            query_result.weight;
--
--        total_weight += query_result.weight;
-+) -> vec4<f32> {
-+    // THPG patch: one irradiance volume covers the map. Its weight cancels
-+    // on normalization. Preserve the iterator's open bounds and outside value.
-+    let outside = vec4(0.0, 0.0, 0.0, 1.0);
-+    if light_probes.irradiance_volume_count == 0 {
-+        return outside;
-+    }
-+    let volume = light_probes.irradiance_volumes[0];
-+    let m = transpose_affine_matrix(volume.light_from_world_transposed);
-+    let local = (m * vec4(world_position, 1.0)).xyz;
-+    if volume.cubemap_index < 0 || any(abs(local) >= vec3(0.5)) {
-+        return outside;
-+    }
-+    @if(LIGHTMAP)
-+    if ((volume.flags & LIGHT_PROBE_FLAG_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE) == 0u) {
-+        return outside;
-     }
- 
--    if (total_weight != 0.0) {
--        total_irradiance /= total_weight;
-+    @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
-+    let irradiance_volume_texture = irradiance_volumes[volume.cubemap_index];
-+    @else
-+    let irradiance_volume_texture = irradiance_volume;
-+
-+    // THPG patch: the app's volume is sparse (see `render::gi::volume::Volume`): bricks of
-+    // BRICK³ probes in an atlas, an index of the grid's bricks after it in Z, and a
-+    // header in the last texel (bricks per axis, the index's first Z). Each brick's
-+    // block holds Y doubled (positive faces, then negative) and Z quintupled: light
-+    // X, Y, Z, then DDGI depth moments (mean distance and its square, per face: X in
-+    // RG and Y in BA of block 3, Z in RG of block 4). The 8 surrounding probes are
-+    // blended by hand, each weighted by whether it faces the surface and, by
-+    // Chebyshev's inequality, whether it can see it, so light doesn't bleed through
-+    // walls; probes of missing bricks are skipped.
-+    // See https://jcgt.org/published/0008/02/01/
-+    let size = vec3<i32>(textureDimensions(irradiance_volume_texture));
-+    let header = vec4<i32>(textureLoad(irradiance_volume_texture, size - 1, 0));
-+    let res = header.xyz * BRICK;
-+    let resolution = vec3<f32>(res);
-+    // the volume isn't rotated, so this is the probe spacing in metres
-+    let spacing = 1.0 / (resolution * vec3(m[0][0], m[1][1], m[2][2]));
-+    // in probes; probe c sits at c + 0.5
-+    let surface = local * resolution + 0.5 * resolution;
-+    let biased = surface + N * (0.25 * min(spacing.x, min(spacing.y, spacing.z))) / spacing;
-+    let base = vec3<i32>(floor(biased - 0.5));
-+    let alpha = clamp(biased - 0.5 - vec3<f32>(base), vec3(0.0), vec3(1.0));
-+    let grid = ProbeGrid(header, size, spacing);
-+    let sample = ProbeSample(surface, biased, base, alpha, N);
-+    var total: ProbeSum;
-+    for (var z = 0; z < 2; z++) {
-+        add_probe(volume.cubemap_index, grid, sample, vec3(0, 0, z), &total);
-+        add_probe(volume.cubemap_index, grid, sample, vec3(1, 0, z), &total);
-+        add_probe(volume.cubemap_index, grid, sample, vec3(0, 1, z), &total);
-+        add_probe(volume.cubemap_index, grid, sample, vec3(1, 1, z), &total);
-     }
--
--    return total_irradiance;
-+    if (total.weight <= 0.0) {
-+        return outside;
-+    }
-+    return total.light / total.weight * vec4(vec3(volume.intensity), 1.0);
- }
 diff --git a/src/pbr_material.rs b/src/pbr_material.rs
 --- a/src/pbr_material.rs
 +++ b/src/pbr_material.rs
@@ -257,7 +27,7 @@ diff --git a/src/pbr_material.rs b/src/pbr_material.rs
 +        if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
 +            descriptor.primitive.cull_mode = None;
 +        }
- 
+
          if let Some(label) = &mut descriptor.label {
              *label = format!("pbr_{}", *label).into();
          }
@@ -285,8 +55,22 @@ diff --git a/src/prepass/io.wesl b/src/prepass/io.wesl
 diff --git a/src/render/forward_io.wesl b/src/render/forward_io.wesl
 --- a/src/render/forward_io.wesl
 +++ b/src/render/forward_io.wesl
-@@ -98,7 +98,8 @@
+@@ -21,6 +21,9 @@
+ };
+
+ struct Vertex {
++    // THPG patch: unique UVs per placement.
++    @if(MAP_LIGHTMAP)
++    @location(8) map_uv: vec2<f32>,
+     @builtin(instance_index) instance_index: u32,
+     @if(VERTEX_POSITIONS && VERTEX_POSITIONS_COMPRESSED)
+     @location(0) compressed_position: vec4<f32>,
+@@ -96,9 +99,12 @@
+ }
+
  struct VertexOutput {
++    @if(MAP_LIGHTMAP)
++    @location(8) map_uv: vec2<f32>,
      /// This is `clip position` when the struct is used as a vertex stage output
      /// and `frag coord` when used as a fragment stage input
 -    @builtin(position) position: vec4<f32>,
@@ -324,6 +108,139 @@ diff --git a/src/render/gpu_preprocess.rs b/src/render/gpu_preprocess.rs
      view_depth_pyramids: Query<(&ViewDepthPyramid, &PreviousViewUniformOffset)>,
      render_device: Res<RenderDevice>,
      pipeline_cache: Res<PipelineCache>,
+diff --git a/src/render/mesh.rs b/src/render/mesh.rs
+--- a/src/render/mesh.rs
++++ b/src/render/mesh.rs
+@@ -3384,6 +3384,13 @@
+     }
+ }
+
++// THPG patch: independent of the four UV sets used by layered materials.
++pub const MAP_LIGHT_UV: bevy_mesh::MeshVertexAttribute = bevy_mesh::MeshVertexAttribute::new(
++    "MapLightUv",
++    0x54485047,
++    VertexFormat::Float32x2,
++);
++
+ impl SpecializedMeshPipeline for MeshPipeline {
+     type Key = MeshPipelineKey;
+
+@@ -3521,6 +3528,10 @@
+             shader_defs.push("OIT_ENABLED".into());
+         }
+
++        if layout.0.contains(MAP_LIGHT_UV) {
++            vertex_attributes.push(MAP_LIGHT_UV.at_shader_location(8));
++            shader_defs.push("MAP_LIGHTMAP".into());
++        }
+         let vertex_buffer_layout = layout.0.get_layout(&vertex_attributes)?;
+
+         let (label, blend, depth_write_enabled);
+diff --git a/src/render/mesh.wesl b/src/render/mesh.wesl
+--- a/src/render/mesh.wesl
++++ b/src/render/mesh.wesl
+@@ -34,6 +34,8 @@
+ @vertex
+ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+     var out: VertexOutput;
++@if(MAP_LIGHTMAP)
++    out.map_uv = vertex_no_morph.map_uv;
+     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
+ @if(MORPH_TARGETS)
+     var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+diff --git a/src/render/mesh_view_bindings.rs b/src/render/mesh_view_bindings.rs
+--- a/src/render/mesh_view_bindings.rs
++++ b/src/render/mesh_view_bindings.rs
+@@ -493,6 +493,12 @@
+         ));
+     }
+
++    // THPG patch: one atlas across all zones, without splitting mesh batches.
++    entries = entries.extend_with_indices((
++        (39, texture_2d(TextureSampleType::Float { filterable: true })),
++        (40, sampler(SamplerBindingType::Filtering)),
++    ));
++
+     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
+     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
+         binding_array_entries = binding_array_entries.extend_with_indices((
+@@ -523,6 +529,10 @@
+
+     [entries.to_vec(), binding_array_entries.to_vec()]
+ }
++
++// THPG patch: the 1x1 fallback denotes disabled or pending lighting.
++#[derive(Resource, Default)]
++pub struct MapLightmap(pub Option<bevy_asset::AssetId<bevy_image::Image>>);
+
+ /// Parameters needed by [`layout_entries`].
+ #[derive(Clone, Copy)]
+@@ -672,10 +682,11 @@
+             Has<ScreenSpaceTransmission>,
+         ),
+     )>,
+-    (images, fallback_image, fallback_image_zero): (
++    (images, fallback_image, fallback_image_zero, atlas): (
+         Res<RenderAssets<GpuImage>>,
+         Res<FallbackImage>,
+         Res<FallbackImageZero>,
++        Option<Res<MapLightmap>>,
+     ),
+     globals_buffer: Res<GlobalsBuffer>,
+     tonemapping_luts: Res<TonemappingLuts>,
+@@ -914,6 +925,14 @@
+                 entries = entries.extend_with_indices(((37, dfg_view), (38, dfg_sampler)));
+             }
+
++            let lightmap = atlas.as_ref().and_then(|a| a.0)
++                .and_then(|id| images.get(id))
++                .unwrap_or(&fallback_image.d2);
++            entries = entries.extend_with_indices((
++                (39, &lightmap.texture_view),
++                (40, &lightmap.sampler),
++            ));
++
+             let environment_map_bind_group_entries =
+                 render_view_environment_maps.map(|render_view_environment_maps| {
+                     layout_key |= MeshPipelineViewLayoutKey::ENVIRONMENT_MAP;
+diff --git a/src/render/mesh_view_bindings.wesl b/src/render/mesh_view_bindings.wesl
+--- a/src/render/mesh_view_bindings.wesl
++++ b/src/render/mesh_view_bindings.wesl
+@@ -135,3 +135,7 @@
+ @group(1) @binding(6) var clustered_decal_textures: binding_array<texture_2d<f32>, 8u>;
+ @group(1) @binding(7) var clustered_decal_sampler: sampler;
+ }
++
++// THPG patch: indirect diffuse radiance and sky visibility.
++@group(0) @binding(39) var map_lightmap: texture_2d<f32>;
++@group(0) @binding(40) var map_sampler: sampler;
+diff --git a/src/render/pbr_fragment.wesl b/src/render/pbr_fragment.wesl
+--- a/src/render/pbr_fragment.wesl
++++ b/src/render/pbr_fragment.wesl
+@@ -13,6 +13,7 @@
+     },
+     prepass::utils as prepass_utils,
+     lightmap::lightmap,
++    render::mesh_view_bindings::{map_lightmap, map_sampler},
+ };
+
+ @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+@@ -677,6 +678,15 @@
+
+ }
+
++// THPG patch: use the same lightmap for plain and layered materials.
++@if(MAP_LIGHTMAP) {
++    if textureDimensions(map_lightmap).x > 1u {
++        let baked = textureSampleLevel(map_lightmap,
++            map_sampler, in.map_uv, 0.0);
++        pbr_input.lightmap_light = baked.rgb;
++        pbr_input.map_sky = baked.a;
++    }
++}
+ // TODO: Meshlet support
+ @if(LIGHTMAP) {
+
 diff --git a/src/render/pbr_functions.wesl b/src/render/pbr_functions.wesl
 --- a/src/render/pbr_functions.wesl
 +++ b/src/render/pbr_functions.wesl
@@ -335,54 +252,60 @@ diff --git a/src/render/pbr_functions.wesl b/src/render/pbr_functions.wesl
 -    var clusterable_object_index_ranges =
 -        clustering::unpack_clusterable_object_index_ranges(cluster_index);
 +    // THPG patch: a directional sun, the camera's environment map and
-+    // one directly sampled irradiance volume. The map has no local lights
++    // a shared lightmap. The map has no local lights
 +    // or reflection probes. Keep all their ranges empty in the shader.
 +    let cluster_index = 0u;
 +    var clusterable_object_index_ranges: clustering::ClusterableObjectIndexRanges;
 
      @if(CONTACT_SHADOWS)
      let contact_shadow_steps = view_bindings::contact_shadows_settings.linear_steps;
-@@ -693,6 +695,9 @@
- 
+@@ -693,6 +695,17 @@
+
      var indirect_light = vec3(0.0f);
      var found_diffuse_indirect = false;
-+    // THPG patch: how much sky the reflection direction sees, and the bounced light seen instead
++    // THPG patch: atlas alpha occludes the sky in enclosed spaces.
 +    var sky_visibility = 1.0;
 +    var reflected_bounce = vec3(0.0f);
- 
++@if(MAP_LIGHTMAP) {
++    if in.map_sky >= 0.0 {
++        indirect_light += in.lightmap_light * diffuse_color * diffuse_occlusion;
++        found_diffuse_indirect = true;
++        sky_visibility = saturate(in.map_sky);
++        reflected_bounce = in.lightmap_light * F0 * (1.0 - sky_visibility);
++    }
++}
+
  @if(LIGHTMAP) {
      indirect_light += in.lightmap_light * diffuse_color;
-@@ -705,10 +710,19 @@
-         let irradiance_volume_light = irradiance_volume::irradiance_volume_light(
-             in.world_position.xyz,
-             in.N,
--            &clusterable_object_index_ranges,
-         );
--        indirect_light += irradiance_volume_light * diffuse_color * diffuse_occlusion;
-+        indirect_light += irradiance_volume_light.rgb * diffuse_color * diffuse_occlusion;
-         found_diffuse_indirect = true;
-+        // THPG patch: foliage has zero F0. Both its reflected bounce and
-+        // environment_map_light's specular occlusion factor are then zero.
-+        if any(F0 != vec3(0.0)) {
-+            let reflected = irradiance_volume::irradiance_volume_light(
-+                in.world_position.xyz,
-+                lighting_input.layers[LAYER_BASE].R,
-+            );
-+            sky_visibility = saturate(reflected.a);
-+            reflected_bounce = reflected.rgb * F0 * (1.0 - sky_visibility);
-+        }
-     }
- 
-     // Environment map light (indirect)
-@@ -740,7 +754,7 @@
- 
+@@ -740,7 +753,7 @@
+
      indirect_light += environment_light.diffuse * diffuse_occlusion;
      if (!use_ssr) {
 -        indirect_light += environment_light.specular * specular_occlusion;
 +        indirect_light += (environment_light.specular * sky_visibility + reflected_bounce) * specular_occlusion;
      }
  }
- 
+
+diff --git a/src/render/pbr_types.wesl b/src/render/pbr_types.wesl
+--- a/src/render/pbr_types.wesl
++++ b/src/render/pbr_types.wesl
+@@ -110,6 +110,8 @@
+     /// view world position
+     V: vec3<f32>,
+     lightmap_light: vec3<f32>,
++    // THPG patch: negative when the shared map is disabled.
++    map_sky: f32,
+     clearcoat_N: vec3<f32>,
+     anisotropy_strength: f32,
+     /// These two aren't specific to anisotropy, but we only fill them in if
+@@ -146,6 +148,7 @@
+     pbr_input.anisotropy_B = vec3<f32>(0.0);
+
+     pbr_input.lightmap_light = vec3<f32>(0.0);
++    pbr_input.map_sky = -1.0;
+
+     pbr_input.flags = 0u;
+     pbr_input.directional_shadow_factor = 1.0;
 diff --git a/src/transmission/node.rs b/src/transmission/node.rs
 --- a/src/transmission/node.rs
 +++ b/src/transmission/node.rs

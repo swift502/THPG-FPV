@@ -6,12 +6,13 @@ publish = false
 
 [dependencies]
 bevy = { version = "0.20.1", features = ["free_camera", "audio", "ktx2", "zstd_rust", "dlss"] }
+wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan"] }
+bytemuck = "1"
 crc32fast = "1"
 half = "2"
 indexmap = "2"
 libloading = "0.8"
 memchr = "2"
-parry3d = "0.31"
 ruzstd = "0.9"
 rayon = "1"
 raw-window-handle = "0.6"
@@ -42,7 +43,7 @@ opt-level = 3
 # Worth ~20% FPS: without it the render thread is the bottleneck. Drop it when Bevy moves to a newer wgpu.
 [patch.crates-io]
 wgpu-core = { path = "patches/wgpu-core" }
-# bevy_pbr 0.20.1 whose irradiance volumes also occlude environment-map reflections
+# bevy_pbr 0.20.1 with a shared indirect lightmap for plain and layered meshes
 # (see "THPG patch" in patches/bevy_pbr/src/render/pbr_functions.wesl).
 bevy_pbr = { path = "patches/bevy_pbr" }
 # bevy_post_process 0.20.1 whose bloom thresholds before its firefly reduction, so a high threshold keeps

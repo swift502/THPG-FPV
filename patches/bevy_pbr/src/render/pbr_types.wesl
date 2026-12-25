@@ -110,6 +110,8 @@ struct PbrInput {
     /// view world position
     V: vec3<f32>,
     lightmap_light: vec3<f32>,
+    // THPG patch: negative when the shared map is disabled.
+    map_sky: f32,
     clearcoat_N: vec3<f32>,
     anisotropy_strength: f32,
     /// These two aren't specific to anisotropy, but we only fill them in if
@@ -146,6 +148,7 @@ fn pbr_input_new() -> PbrInput {
     pbr_input.anisotropy_B = vec3<f32>(0.0);
 
     pbr_input.lightmap_light = vec3<f32>(0.0);
+    pbr_input.map_sky = -1.0;
 
     pbr_input.flags = 0u;
     pbr_input.directional_shadow_factor = 1.0;

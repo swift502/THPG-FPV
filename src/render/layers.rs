@@ -240,6 +240,10 @@ impl Layers {
         self.base.as_ref().or(self.layer0.as_ref())
     }
 
+    pub(crate) fn albedo_tint(&self) -> Vec3 {
+        self.params.base_tint.truncate()
+    }
+
     /// The textures it samples (for waiting until they've loaded).
     pub fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
         [

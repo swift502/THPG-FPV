@@ -18,7 +18,7 @@ use crate::{
         AntiAliasing, DEFAULT_EV, DEFAULT_MIN_EXPOSURE, DisplaySettings, ExposureCompensation,
         WindowChoice,
     },
-    render::gi::GiSettings,
+    render::gi::{GI_RAYS, GiSettings, MAX_DENOISE_PASSES, MAX_EMISSIVE_STRENGTH},
     render::sky::SunAngles,
     render::water::WaterQuality,
     screenshot::ScreenshotRequest,
@@ -39,6 +39,8 @@ pub(crate) enum Setting {
     ShadowCascades,
     Water,
     GiRays,
+    GiDenoisePasses,
+    EmissiveStrength,
     Exposure,
     MinExposure,
     MotionBlur,
@@ -77,7 +79,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 20] = [
+    pub const ALL: [Setting; 22] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
@@ -88,6 +90,8 @@ impl Setting {
         Setting::ShadowCascades,
         Setting::Water,
         Setting::GiRays,
+        Setting::GiDenoisePasses,
+        Setting::EmissiveStrength,
         Setting::Exposure,
         Setting::MinExposure,
         Setting::MotionBlur,
@@ -142,6 +146,16 @@ impl Setting {
                 "global_illumination",
                 Some("THPG_NO_GI"),
                 Choice(&["Off", "Low", "Medium", "High", "Ultra"]),
+            ),
+            Setting::GiDenoisePasses => (
+                "gi_denoise_passes",
+                None,
+                slider(1.0, MAX_DENOISE_PASSES as f32, 1.0, |v| format!("{v:.0}")),
+            ),
+            Setting::EmissiveStrength => (
+                "emissive_strength",
+                None,
+                slider(0.0, MAX_EMISSIVE_STRENGTH, 100.0, |v| format!("{v:.0}")),
             ),
             Setting::Exposure => ("exposure_offset", Some("THPG_EV"), EV),
             Setting::MinExposure => ("darkness_exposure_offset", None, EV),
@@ -223,8 +237,6 @@ const ANISOTROPY: [u16; 5] = [1, 2, 4, 8, 16];
 /// Off, then Low to High.
 const SHADOW_CASCADES: [u32; 4] = [0, 2, 3, 4];
 const WATER: [WaterQuality; 2] = [WaterQuality::Low, WaterQuality::High];
-/// Low to Ultra; Off turns GI off.
-const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 /// `value`'s place in `values`, the first for a value not listed.
@@ -317,6 +329,8 @@ impl Settings<'_> {
                 Some(i) if self.gi.enabled => i + 1,
                 _ => 0,
             }),
+            Setting::GiDenoisePasses => Number(self.gi.denoise_passes as f32),
+            Setting::EmissiveStrength => Number(self.gi.emissive_strength),
             Setting::Exposure => Number(self.ev.0 - DEFAULT_EV),
             Setting::MinExposure => Number(DEFAULT_MIN_EXPOSURE - display.min_exposure),
             Setting::MotionBlur => Number(display.motion_blur),
@@ -367,6 +381,8 @@ impl Settings<'_> {
                     put!(self.gi.rays, GI_RAYS[i - 1]);
                 }
             }
+            (Setting::GiDenoisePasses, Number(v)) => put!(self.gi.denoise_passes, v as u32),
+            (Setting::EmissiveStrength, Number(v)) => put!(self.gi.emissive_strength, v),
             (Setting::Exposure, Number(v)) => put!(self.ev.0, DEFAULT_EV + v),
             (Setting::MinExposure, Number(v)) => {
                 put!(display.min_exposure, DEFAULT_MIN_EXPOSURE - v)
@@ -414,7 +430,11 @@ impl Settings<'_> {
     fn load(&mut self, s: Setting, text: &str) {
         let value = match s.spec().kind {
             Kind::Toggle => text.parse().ok().map(Value::Bool),
-            Kind::Slider { .. } => text.parse().ok().map(Value::Number),
+            Kind::Slider { .. } => text
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(Value::Number),
             Kind::Choice(options) => options
                 .iter()
                 .position(|o| o.eq_ignore_ascii_case(text))
@@ -515,8 +535,7 @@ mod tests {
             .display
     }
 
-    #[test]
-    fn dlss_requires_support_and_remembers_its_mode() {
+    fn menu_world() -> World {
         let mut world = World::new();
         world.init_resource::<DisplaySettings>();
         world.init_resource::<HudSettings>();
@@ -534,6 +553,43 @@ mod tests {
             icons: default(),
         });
         world.run_system_once(setup).unwrap();
+        world
+    }
+
+    #[test]
+    fn lightmap_presets_round_trip() {
+        let mut world = menu_world();
+        world
+            .run_system_once(|mut settings: Settings| {
+                for (name, rays) in [
+                    ("Low", 256),
+                    ("Medium", 512),
+                    ("High", 1024),
+                    ("Ultra", 2048),
+                ] {
+                    settings.load(Setting::GiRays, name);
+                    assert!(settings.gi.enabled);
+                    assert_eq!(settings.gi.rays, rays);
+                    assert_eq!(settings.saved(Setting::GiRays), name);
+                }
+                assert_eq!(settings.saved(Setting::GiDenoisePasses), "1");
+                for (raw, expected) in [("0", "1"), ("2.8", "3"), ("6", "5")] {
+                    settings.load(Setting::GiDenoisePasses, raw);
+                    assert_eq!(settings.saved(Setting::GiDenoisePasses), expected);
+                }
+                settings.load(Setting::EmissiveStrength, "7500");
+                assert_eq!(settings.saved(Setting::EmissiveStrength), "7500");
+                settings.load(Setting::GiRays, "Off");
+                assert!(!settings.gi.enabled);
+                assert_eq!(settings.saved(Setting::GiRays), "Off");
+            })
+            .unwrap();
+        world.run_system_once(controls::sync).unwrap();
+    }
+
+    #[test]
+    fn dlss_requires_support_and_remembers_its_mode() {
+        let mut world = menu_world();
         world.run_system_once(controls::disable_options).unwrap();
         assert_eq!(
             world

@@ -179,6 +179,8 @@ fn get_params(slot: u32) -> LayerParams {
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
+@if(MAP_LIGHTMAP)
+    out.map_uv = vertex_in.map_uv;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
 @if(VERTEX_NORMALS)
@@ -361,6 +363,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
 
     pbr_input.material.base_color = vec4<f32>(colour, alpha);
+    // Tagged surfaces emit the final layered colour.
+    pbr_input.material.emissive = vec4<f32>(
+        pbr_input.material.emissive.rgb * colour, pbr_input.material.emissive.a);
     // a glazing shader's wall is matte, its glass glossy
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, clamp(solid, 0.0, 1.0));
     pbr_input.material.base_color = alpha_discard(

@@ -235,12 +235,22 @@ fn spawn_zones(
                     TunnelShell,
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(shadow_material.clone()),
+                    MapSurface::Standard(shadow_material.id()),
                     transform,
                     RenderLayers::layer(SHADOW_LAYER),
                 ));
             }
         }
     }
+}
+
+/// The original material stays available while inspection swaps in a debug tint.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MapSurface {
+    Standard(AssetId<StandardMaterial>),
+    Layered(AssetId<LayeredMaterial>),
+    BlendStandard(AssetId<BlendStandard>),
+    BlendLayered(AssetId<BlendLayered>),
 }
 
 /// Every material asset type the map's meshes use.
@@ -421,13 +431,13 @@ impl MeshSetup<'_, '_> {
             Some(blend) => {
                 self.commands
                     .entity(node.entity)
-                    .insert(MeshMaterial3d(blend));
+                    .insert((MapSurface::BlendLayered(blend.id()), MeshMaterial3d(blend)));
                 self.shadow_proxy(node, MeshMaterial3d(handle));
             }
             None => {
                 self.commands
                     .entity(node.entity)
-                    .insert(MeshMaterial3d(handle));
+                    .insert((MapSurface::Layered(handle.id()), MeshMaterial3d(handle)));
             }
         }
         true
@@ -497,6 +507,9 @@ impl MeshSetup<'_, '_> {
             mat.alpha_mode = AlphaMode::Add;
         }
         if !matches!(mat.alpha_mode, AlphaMode::Blend) {
+            self.commands
+                .entity(node.entity)
+                .insert(MapSurface::Standard(node.material.id()));
             return;
         }
         let blend = self.blend_cache.standard(
@@ -509,7 +522,7 @@ impl MeshSetup<'_, '_> {
         self.commands
             .entity(node.entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(blend));
+            .insert((MapSurface::BlendStandard(blend.id()), MeshMaterial3d(blend)));
         self.shadow_proxy(node, MeshMaterial3d(node.material.clone()));
     }
 

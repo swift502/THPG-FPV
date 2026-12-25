@@ -1,4 +1,4 @@
-//! The app's WGSL / WESL shaders, embedded in the exe. Each is loaded by its path here.
+//! The app's WGSL / WESL shaders, embedded in the exe. The lightmapper includes its raw compute shaders directly.
 
 use bevy::{asset::embedded_asset, prelude::*};
 

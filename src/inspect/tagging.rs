@@ -2,6 +2,8 @@
 //! (`no_collision.json`, see [`crate::fpv::drone::NoCollision`]), 2 whether it is a wire (`wires.json`, see
 //! [`crate::fpv::drone::Wires`], which collide only with the menu's Wire collision on). No-collision materials are drawn
 //! solid unlit red, wires green. Collision reloads on change.
+//! 3 toggles emission (blue, `emissive.json`), 4 toggles GI pass-through
+//! (yellow, `no_gi_occlusion.json`). Both invalidate the lightmap.
 //! The same material swap highlights primitives with rebuilt normals in purple in V mode.
 
 use bevy::{
@@ -13,6 +15,7 @@ use bevy::{
 use super::{Inspect, Mode, Probe, in_mode};
 use crate::{
     fpv::drone::{NoCollision, Wires},
+    render::gi::{EmissiveMaterials, NoGiOcclusion},
     render::layers::{self, BlendLayered, BlendStandard, LayeredMaterial},
     world::{ShadowProxy, ZoneMesh},
 };
@@ -31,15 +34,19 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-/// 1: toggles whether the targeted material collides with the drone; 2: whether it is a wire.
+/// Toggle a tag on every use of the material under the crosshair.
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mut inspect: ResMut<Inspect>,
     mut no_collision: ResMut<NoCollision>,
     mut wires: ResMut<Wires>,
+    mut emissive: ResMut<EmissiveMaterials>,
+    mut no_occlusion: ResMut<NoGiOcclusion>,
 ) {
     let collision = keys.just_pressed(KeyCode::Digit1);
-    if !collision && !keys.just_pressed(KeyCode::Digit2) {
+    let wire = keys.just_pressed(KeyCode::Digit2);
+    let light = keys.just_pressed(KeyCode::Digit3);
+    if !collision && !wire && !light && !keys.just_pressed(KeyCode::Digit4) {
         return;
     }
     inspect.status = match inspect.target.as_ref().map(|t| t.material.clone()) {
@@ -50,10 +57,25 @@ fn toggle(
                 } else {
                     format!("material {material} collides again")
                 }
-            } else if wires.toggle(&material) {
-                format!("material {material}: wire")
+            } else if wire {
+                let tag = if wires.toggle(&material) {
+                    "wire"
+                } else {
+                    "not a wire"
+                };
+                format!("material {material}: {tag}")
+            } else if light {
+                match emissive.toggle(&material) {
+                    Ok(true) => format!("material {material}: emissive"),
+                    Ok(false) => format!("material {material}: emission off"),
+                    Err(e) => format!("couldn't save emissive tag: {e}"),
+                }
             } else {
-                format!("material {material}: not a wire")
+                match no_occlusion.toggle(&material) {
+                    Ok(true) => format!("material {material}: no GI occlusion"),
+                    Ok(false) => format!("material {material}: GI occlusion restored"),
+                    Err(e) => format!("couldn't save GI occlusion tag: {e}"),
+                }
             }
         }
         _ => "no material under the crosshair".into(),
@@ -87,16 +109,18 @@ impl Untinted {
     }
 }
 
-/// Red and green mark material tags. Purple marks a rebuilt primitive, even if other meshes share its material.
+/// Red, green, blue and yellow mark material tags. Purple marks a rebuilt primitive, even if other meshes share its material.
 #[allow(clippy::type_complexity)]
 fn tint(
     mut commands: Commands,
     inspect: Res<Inspect>,
     no_collision: Res<NoCollision>,
     wires: Res<Wires>,
+    emissive: Res<EmissiveMaterials>,
+    no_occlusion: Res<NoGiOcclusion>,
     mut shown: Local<Option<Mode>>,
     added: Query<(), Added<ZoneMesh>>,
-    mut colours: Local<Option<[Handle<StandardMaterial>; 3]>>,
+    mut colours: Local<Option<[Handle<StandardMaterial>; 5]>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     meshes: Query<
         (
@@ -115,8 +139,11 @@ fn tint(
     let mode = inspect
         .mode
         .filter(|m| matches!(m, Mode::Tagging | Mode::Normals));
-    let tags_changed =
-        mode == Some(Mode::Tagging) && (no_collision.is_changed() || wires.is_changed());
+    let tags_changed = mode == Some(Mode::Tagging)
+        && (no_collision.is_changed()
+            || wires.is_changed()
+            || emissive.is_changed()
+            || no_occlusion.is_changed());
     if mode == *shown && !tags_changed && (mode.is_none() || added.is_empty()) {
         return;
     }
@@ -127,6 +154,8 @@ fn tint(
                 Color::srgb(1.0, 0.0, 0.0),
                 Color::srgb(0.0, 1.0, 0.0),
                 Color::linear_rgb(4.0, 0.03, 12.0),
+                Color::srgb(0.0, 0.0, 1.0),
+                Color::srgb(1.0, 1.0, 0.0),
             ]
             .map(|base_color| {
                 materials.add(StandardMaterial {
@@ -143,6 +172,12 @@ fn tint(
         let extras = extras.map(|e| e.value.as_str());
         let wanted = match mode {
             Some(Mode::Normals) if layers::flag(extras, "rebuilt_normals") => Some(&colours[2]),
+            Some(Mode::Tagging) if name.is_some_and(|n| no_occlusion.0.contains(&n.0)) => {
+                Some(&colours[4])
+            }
+            Some(Mode::Tagging) if name.is_some_and(|n| emissive.0.contains(&n.0)) => {
+                Some(&colours[3])
+            }
             Some(Mode::Tagging) if name.is_some_and(|n| no_collision.0.contains(&n.0)) => {
                 Some(&colours[0])
             }
@@ -187,6 +222,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gi_tags_follow_the_material_and_restore_the_original() {
+        let mut app = App::new();
+        app.insert_resource(Inspect {
+            mode: Some(Mode::Tagging),
+            ..default()
+        })
+        .init_resource::<NoCollision>()
+        .init_resource::<Wires>()
+        .init_resource::<EmissiveMaterials>()
+        .init_resource::<NoGiOcclusion>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, tint);
+        let original = Handle::<LayeredMaterial>::default();
+        let mut spawn = |name: &str| {
+            app.world_mut()
+                .spawn((
+                    ZoneMesh { lod: false },
+                    GltfMaterialName(name.into()),
+                    MeshMaterial3d(original.clone()),
+                ))
+                .id()
+        };
+        let id = spawn("lamp");
+        let other = spawn("lamp");
+        let unrelated = spawn("grate");
+        app.world_mut()
+            .resource_mut::<EmissiveMaterials>()
+            .0
+            .insert("lamp".into());
+        app.update();
+        let check = |app: &App, expected| {
+            for entity in [id, other] {
+                let handle = app
+                    .world()
+                    .get::<MeshMaterial3d<StandardMaterial>>(entity)
+                    .unwrap();
+                let mat = app
+                    .world()
+                    .resource::<Assets<StandardMaterial>>()
+                    .get(&handle.0)
+                    .unwrap();
+                assert_eq!(mat.base_color, expected);
+                assert!(mat.unlit);
+            }
+            assert!(app.world().get::<Untinted>(unrelated).is_none());
+        };
+        check(&app, Color::srgb(0., 0., 1.));
+        app.world_mut()
+            .resource_mut::<NoGiOcclusion>()
+            .0
+            .insert("lamp".into());
+        app.update();
+        check(&app, Color::srgb(1., 1., 0.));
+        app.world_mut().resource_mut::<NoGiOcclusion>().0.clear();
+        app.update();
+        check(&app, Color::srgb(0., 0., 1.));
+        app.world_mut()
+            .resource_mut::<EmissiveMaterials>()
+            .0
+            .clear();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<LayeredMaterial>>(id)
+                .unwrap()
+                .0,
+            original
+        );
+        assert!(app.world().get::<Untinted>(id).is_none());
+    }
+
+    #[test]
     fn v_tints_only_rebuilt_primitives_and_restores_the_original() {
         let mut app = App::new();
         app.insert_resource(Inspect {
@@ -196,6 +303,8 @@ mod tests {
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<NoCollision>()
         .init_resource::<Wires>()
+        .init_resource::<EmissiveMaterials>()
+        .init_resource::<NoGiOcclusion>()
         .init_resource::<Assets<StandardMaterial>>()
         .add_systems(Update, (super::super::toggle, tint).chain());
         let original = Handle::<LayeredMaterial>::default();

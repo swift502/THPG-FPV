@@ -1,11 +1,15 @@
-//! Surface colours for the bake: one albedo per mesh, its material's tint times its colour texture's mean.
+//! Mean linear texture colour and tint for each mesh. Read the original
+//! material even while inspection displays a solid debug colour.
 
 use bevy::{
     asset::LoadState, ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
     render::render_resource::TextureFormat,
 };
 
-use crate::render::layers::{BlendLayered, BlendStandard, LayeredMaterial};
+use crate::{
+    render::layers::{BlendLayered, BlendStandard, LayeredMaterial},
+    world::MapSurface,
+};
 
 /// Albedo of meshes without a readable material or texture.
 const FALLBACK: f32 = 0.4;
@@ -15,18 +19,17 @@ const MAX: f32 = 0.9;
 /// Mean colours of the textures already read (`None`: unreadable).
 pub(super) type TextureCache = HashMap<AssetId<Image>, Option<Vec3>>;
 
-/// A mesh's material, of whichever type it has.
-type MeshMaterials = (
-    Option<&'static MeshMaterial3d<StandardMaterial>>,
-    Option<&'static MeshMaterial3d<LayeredMaterial>>,
-    Option<&'static MeshMaterial3d<BlendLayered>>,
-    Option<&'static MeshMaterial3d<BlendStandard>>,
-);
-
 #[derive(SystemParam)]
 pub(super) struct Materials<'w, 's> {
     server: Res<'w, AssetServer>,
-    query: Query<'w, 's, MeshMaterials>,
+    query: Query<
+        'w,
+        's,
+        (
+            &'static MapSurface,
+            Option<&'static bevy::gltf::GltfMaterialName>,
+        ),
+    >,
     standard: Res<'w, Assets<StandardMaterial>>,
     layered: Res<'w, Assets<LayeredMaterial>>,
     blend_layered: Res<'w, Assets<BlendLayered>>,
@@ -34,52 +37,70 @@ pub(super) struct Materials<'w, 's> {
 }
 
 impl Materials<'_, '_> {
-    /// Wait for textures still loading. Never cache a temporary fallback for the whole bake.
-    pub fn albedo(
+    /// Tunnel shells have no material key, but still participate in the bake.
+    pub fn name(&self, entity: Entity) -> Option<&str> {
+        let (_, name) = self.query.get(entity).ok()?;
+        Some(name.map_or("", |n| n.0.as_str()))
+    }
+
+    /// Return the original PBR base, tagged emission colour and reflectance.
+    pub fn surface(
         &self,
         images: &Assets<Image>,
         entity: Entity,
         cache: &mut TextureCache,
-    ) -> Option<Vec3> {
-        let Some((base, texture)) = self.material(entity) else {
-            return Some(Vec3::splat(FALLBACK));
+        tagged: bool,
+    ) -> Option<(&StandardMaterial, Vec3, Vec3)> {
+        let (&surface, _) = self.query.get(entity).ok()?;
+        let (base, layers) = match surface {
+            MapSurface::Standard(id) => (self.standard.get(id)?, None),
+            MapSurface::BlendStandard(id) => (&self.blend_standard.get(id)?.base, None),
+            MapSurface::Layered(id) => {
+                let m = self.layered.get(id)?;
+                (&m.base, Some(&m.extension))
+            }
+            MapSurface::BlendLayered(id) => {
+                let m = &self.blend_layered.get(id)?.base;
+                (&m.base, Some(&m.extension))
+            }
         };
-        let tint = Vec3::from_slice(&base.base_color.to_linear().to_f32_array_no_alpha());
-        if let Some(t) = texture
-            && !images.contains(t.id())
-            && matches!(
-                self.server.get_load_state(t),
-                Some(LoadState::NotLoaded | LoadState::Loading)
+        let texture = layers
+            .and_then(|l| l.albedo_texture())
+            .or(base.base_color_texture.as_ref());
+        let base_tint = Vec3::from_array(base.base_color.to_linear().to_f32_array_no_alpha());
+        let mut mean = |texture: Option<&Handle<Image>>| -> Option<Vec3> {
+            let Some(t) = texture else {
+                return Some(Vec3::ONE);
+            };
+            if !images.contains(t.id())
+                && matches!(
+                    self.server.get_load_state(t),
+                    Some(LoadState::NotLoaded | LoadState::Loading)
+                )
+            {
+                return None;
+            }
+            Some(
+                cache
+                    .entry(t.id())
+                    .or_insert_with(|| images.get(t).and_then(image_average))
+                    .unwrap_or(Vec3::splat(FALLBACK)),
             )
-        {
-            return None;
-        }
-        let texture = texture.and_then(|t| {
-            *cache
-                .entry(t.id())
-                .or_insert_with(|| images.get(t).and_then(image_average))
-        });
-        Some((tint * texture.unwrap_or(Vec3::splat(FALLBACK))).min(Vec3::splat(MAX)))
-    }
-
-    /// The mesh's base material and the texture carrying its colour.
-    fn material(&self, entity: Entity) -> Option<(&StandardMaterial, Option<&Handle<Image>>)> {
-        let (standard, layered, blend_layered, blend_standard) = self.query.get(entity).ok()?;
-        let layered = layered.and_then(|m| self.layered.get(&m.0)).or_else(|| {
-            blend_layered
-                .and_then(|m| self.blend_layered.get(&m.0))
-                .map(|m| &m.base)
-        });
-        if let Some(m) = layered {
-            let texture = m.extension.albedo_texture();
-            return Some((&m.base, texture.or(m.base.base_color_texture.as_ref())));
-        }
-        let m = standard.and_then(|m| self.standard.get(&m.0)).or_else(|| {
-            blend_standard
-                .and_then(|m| self.blend_standard.get(&m.0))
-                .map(|m| &m.base)
-        })?;
-        Some((m, m.base_color_texture.as_ref()))
+        };
+        let colour = base_tint * mean(texture)?;
+        let emission = if tagged {
+            colour * layers.map_or(Vec3::ONE, |l| l.albedo_tint())
+        } else {
+            // Native emissive materials can supply a separate colour map.
+            Vec3::from_array(base.emissive.to_f32_array_no_alpha())
+                * mean(base.emissive_texture.as_ref())?
+        };
+        let albedo = if texture.is_none() {
+            base_tint * FALLBACK
+        } else {
+            colour
+        };
+        Some((base, emission, albedo.min(Vec3::splat(MAX))))
     }
 }
 

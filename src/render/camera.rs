@@ -288,7 +288,7 @@ fn setup(
     manifest: Res<WorldManifest>,
     mut lighting: ResMut<GlobalClusterSettings>,
 ) {
-    // The sun is directional and a single irradiance volume covers the map.
+    // The only dynamic light is the directional sun.
     // One CPU cluster avoids rebuilding GPU light lists for thousands of tiles.
     lighting.gpu_clustering = None;
     let spawn = spawn_point(&manifest);

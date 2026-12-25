@@ -2,7 +2,7 @@
 //! settings loads it instead of baking again. A change to the bake's inputs deletes it; the next full bake writes
 //! it again. Uninstalling removes it with the map.
 //!
-//! The file starts with its key (format, map, bake inputs, probe layout), then the volume's probes, zstd-compressed.
+//! The file starts with its key (format, map, bake inputs, atlas layout), then the atlas texels, zstd-compressed.
 //! A file whose key doesn't match is ignored and replaced by the next full bake.
 //! F reports keep a separate copy per key under `reports/lighting/`.
 
@@ -15,7 +15,7 @@ use std::{
 use bevy::prelude::*;
 
 /// Bump when the bake's output changes, so older caches are ignored.
-const FORMAT: &[u8] = b"THPG lighting 2";
+const FORMAT: &[u8] = b"THPG lightmap 6";
 
 pub(super) fn path() -> PathBuf {
     crate::paths::cache().join("lighting.bin")
@@ -54,46 +54,36 @@ fn matching(path: &Path, key: &[u8]) -> Option<BufReader<File>> {
     (remaining == 0).then_some(file)
 }
 
-/// Version 1 has the same layout. Only explicit report replay may use its old lighting.
-#[cfg(feature = "dev")]
-fn old_report_key(key: &[u8]) -> Vec<u8> {
-    [b"THPG lighting 1", &key[FORMAT.len()..]].concat()
-}
-
-#[cfg(feature = "dev")]
-pub(super) fn load_report(path: &Path, key: &[u8]) -> Option<(Vec<u8>, Vec<bool>)> {
-    load(path, key).or_else(|| load(path, &old_report_key(key)))
-}
-
 /// Read the bake inputs after the map key. Loading still checks the full key including the layout.
 #[cfg(feature = "dev")]
-pub(super) fn inputs<const N: usize>(path: &Path) -> Option<[[u8; 4]; N]> {
-    let prefix = key(&[]);
-    let (mut file, remaining) =
-        open(path, &prefix).or_else(|| open(path, &old_report_key(&prefix)))?;
-    let mut words = [[0; 4]; N];
-    if remaining < words.as_flattened().len() {
+pub(super) fn inputs(path: &Path) -> Option<Vec<u32>> {
+    let (mut file, remaining) = open(path, &key(&[]))?;
+    if remaining != 32 {
         return None;
     }
-    file.read_exact(words.as_flattened_mut()).ok()?;
-    Some(words)
+    let mut bytes = vec![0; remaining];
+    file.read_exact(&mut bytes).ok()?;
+    Some(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
+            .collect(),
+    )
 }
 
-/// The probes saved under `key`: the volume's data and its probes' validity; `None` without a matching file.
-pub(super) fn load(path: &Path, key: &[u8]) -> Option<(Vec<u8>, Vec<bool>)> {
-    let mut file = matching(path, key)?;
-    let mut payload = Vec::new();
-    ruzstd::decoding::StreamingDecoder::new(&mut file)
+/// Reject truncated and oversized atlases before handing them to the renderer.
+pub(super) fn load(path: &Path, key: &[u8], bytes: usize) -> Option<Vec<u8>> {
+    let file = matching(path, key)?;
+    let mut data = Vec::with_capacity(bytes + 1);
+    ruzstd::decoding::StreamingDecoder::new(file)
         .ok()?
-        .read_to_end(&mut payload)
+        .take(bytes as u64 + 1)
+        .read_to_end(&mut data)
         .ok()?;
-    let (len, rest) = payload.split_first_chunk::<8>()?;
-    let len = u64::from_le_bytes(*len) as usize;
-    if rest.len() < len {
-        return None;
-    }
-    let (data, valid) = rest.split_at(len);
-    Some((data.to_vec(), valid.iter().map(|&v| v != 0).collect()))
+    (data.len() == bytes).then_some(data)
 }
 
 /// Copy the verified file handle so a concurrent cache replacement can't change the source.
@@ -120,16 +110,12 @@ pub(super) fn archive(source: &Path, reports: &Path, key: &[u8]) -> std::io::Res
     Ok(relative)
 }
 
-/// Writes the probes under `key`, on a background thread.
-pub(super) fn save(key: Vec<u8>, data: Vec<u8>, valid: Vec<bool>) -> std::thread::JoinHandle<()> {
+/// Compress and save off the frame thread.
+pub(super) fn save(key: Vec<u8>, data: Vec<u8>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let mut payload = Vec::with_capacity(8 + data.len() + valid.len());
-        payload.extend_from_slice(&(data.len() as u64).to_le_bytes());
-        payload.extend_from_slice(&data);
-        payload.extend(valid.iter().map(|&v| v as u8));
         let compressed = ruzstd::encoding::compress_to_vec(
-            &payload[..],
+            &data[..],
             ruzstd::encoding::CompressionLevel::Fastest,
         );
         let path = path();
@@ -174,7 +160,7 @@ mod tests {
             let mut file = File::create(&live).unwrap();
             file.write_all(&(key.len() as u32).to_le_bytes()).unwrap();
             file.write_all(key).unwrap();
-            file.write_all(b"probes").unwrap();
+            file.write_all(b"texels").unwrap();
         };
         bake(b"sun1");
         let first = archive(&live, &dir, b"sun1").unwrap();

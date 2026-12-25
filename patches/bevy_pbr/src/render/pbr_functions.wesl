@@ -451,7 +451,7 @@ fn apply_pbr_lighting(
         view_bindings::view.view_from_world[3].z
     ), in.world_position);
     // THPG patch: a directional sun, the camera's environment map and
-    // one directly sampled irradiance volume. The map has no local lights
+    // a shared lightmap. The map has no local lights
     // or reflection probes. Keep all their ranges empty in the shader.
     let cluster_index = 0u;
     var clusterable_object_index_ranges: clustering::ClusterableObjectIndexRanges;
@@ -695,9 +695,17 @@ fn apply_pbr_lighting(
 
     var indirect_light = vec3(0.0f);
     var found_diffuse_indirect = false;
-    // THPG patch: how much sky the reflection direction sees, and the bounced light seen instead
+    // THPG patch: atlas alpha occludes the sky in enclosed spaces.
     var sky_visibility = 1.0;
     var reflected_bounce = vec3(0.0f);
+@if(MAP_LIGHTMAP) {
+    if in.map_sky >= 0.0 {
+        indirect_light += in.lightmap_light * diffuse_color * diffuse_occlusion;
+        found_diffuse_indirect = true;
+        sky_visibility = saturate(in.map_sky);
+        reflected_bounce = in.lightmap_light * F0 * (1.0 - sky_visibility);
+    }
+}
 
 @if(LIGHTMAP) {
     indirect_light += in.lightmap_light * diffuse_color;
@@ -710,19 +718,10 @@ fn apply_pbr_lighting(
         let irradiance_volume_light = irradiance_volume::irradiance_volume_light(
             in.world_position.xyz,
             in.N,
+            &clusterable_object_index_ranges,
         );
-        indirect_light += irradiance_volume_light.rgb * diffuse_color * diffuse_occlusion;
+        indirect_light += irradiance_volume_light * diffuse_color * diffuse_occlusion;
         found_diffuse_indirect = true;
-        // THPG patch: foliage has zero F0. Both its reflected bounce and
-        // environment_map_light's specular occlusion factor are then zero.
-        if any(F0 != vec3(0.0)) {
-            let reflected = irradiance_volume::irradiance_volume_light(
-                in.world_position.xyz,
-                lighting_input.layers[LAYER_BASE].R,
-            );
-            sky_visibility = saturate(reflected.a);
-            reflected_bounce = reflected.rgb * F0 * (1.0 - sky_visibility);
-        }
     }
 
     // Environment map light (indirect)

@@ -21,6 +21,9 @@ struct UncompressedVertex {
 };
 
 struct Vertex {
+    // THPG patch: unique UVs per placement.
+    @if(MAP_LIGHTMAP)
+    @location(8) map_uv: vec2<f32>,
     @builtin(instance_index) instance_index: u32,
     @if(VERTEX_POSITIONS && VERTEX_POSITIONS_COMPRESSED)
     @location(0) compressed_position: vec4<f32>,
@@ -96,6 +99,8 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
 }
 
 struct VertexOutput {
+    @if(MAP_LIGHTMAP)
+    @location(8) map_uv: vec2<f32>,
     /// This is `clip position` when the struct is used as a vertex stage output
     /// and `frag coord` when used as a fragment stage input
     // THPG patch: match the depth prepass for alpha-tested geometry.
