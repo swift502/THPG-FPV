@@ -272,7 +272,7 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     slider(p, f, Setting::EmissiveStrength, "High emissive strength");
     slider(p, f, Setting::LowEmissiveStrength, "Low emissive strength");
     slider(p, f, Setting::PointLightStrength, "Point light intensity");
-    slider(p, f, Setting::PointLightRadius, "Point light size");
+    slider(p, f, Setting::PointLightRadius, "Light size");
     slider(p, f, Setting::SpotLightStrength, "Spot light intensity");
     slider(p, f, Setting::SpotAngle, "Spot light angle");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");

@@ -15,7 +15,7 @@ const EMITS_LOW = 4.0;
 const LIGHT_RANGE = 40.0;
 // The side of a lamp grid cell (`gi::lamps`).
 const CELL = 8.0;
-// Points on a point light's sphere that a texel looks for, one bit each in `masks`.
+// Points on a lamp's sphere that a texel looks for, one bit each in `masks`.
 const SPHERE_SAMPLES = 32u;
 // A ray's length where nothing else limits it.
 const FAR = 5000.0;
@@ -57,7 +57,7 @@ struct Settings {
     // what a surface a metre from a lamp gets
     point_light_strength: f32,
     spot_light_strength: f32,
-    // a point light's radius, metres
+    // a lamp's radius, metres
     light_radius: f32,
     // the triangles rays hit, first in `triangles`
     casters: u32,
@@ -75,7 +75,7 @@ struct Settings {
 @group(0) @binding(9) var<storage, read> emission: array<vec4f>;
 @group(0) @binding(10) var<storage, read> lights: array<Light>;
 @group(0) @binding(11) var<storage, read> grid: array<u32>;
-// Each point light's sphere points that aren't inside or behind something, seen from its centre.
+// Each lamp's sphere points that aren't inside or behind something, seen from its centre.
 @group(0) @binding(12) var<storage, read_write> masks: array<u32>;
 // The lamps' direct light per texel, added after denoising.
 @group(0) @binding(13) var<storage, read_write> direct: array<vec4f>;
@@ -199,7 +199,7 @@ fn reaches(start: vec3f, target_: vec3f) -> bool {
     return visible(start, to / distance, distance);
 }
 
-// Point `k` of a point light's sphere: a Fibonacci spiral, evenly spread.
+// Point `k` of a lamp's sphere: a Fibonacci spiral, evenly spread.
 fn sphere_point(i: u32, k: u32) -> vec3f {
     let y = 1.0 - 2.0*(f32(k) + 0.5)/f32(SPHERE_SAMPLES);
     let turn = 2.39996323*f32(k);
@@ -211,7 +211,7 @@ fn sphere_point(i: u32, k: u32) -> vec3f {
 @compute @workgroup_size(1)
 fn lamp_masks(@builtin(global_invocation_id) gid: vec3u) {
     let i = gid.x;
-    if i >= settings.lights || lights[i].axis != 0.0 { return; }
+    if i >= settings.lights { return; }
     var mask = 0u;
     for (var k = 0u; k < SPHERE_SAMPLES; k++) {
         if reaches(lights[i].position, sphere_point(i, k)) { mask |= 1u << k; }
@@ -219,8 +219,8 @@ fn lamp_masks(@builtin(global_invocation_id) gid: vec3u) {
     masks[i] = mask;
 }
 
-// One thread's share of the lamps on a texel itself, without noise: a point light is SPHERE_SAMPLES threads each
-// looking for one point of its sphere, a spot light is one thread.
+// One thread's share of the lamps on a texel itself, without noise: SPHERE_SAMPLES threads each look for one point of
+// each lamp's sphere. A spot's cone is measured from its centre.
 fn lamp_share(lane: u32, position: vec3f, n: vec3f) -> vec3f {
     var total = vec3f(0);
     if lane >= SPHERE_SAMPLES { return total; }
@@ -229,9 +229,7 @@ fn lamp_share(lane: u32, position: vec3f, n: vec3f) -> vec3f {
         let i = grid[at];
         let light = unshadowed(i, position, n);
         if all(light <= vec3f(0)) { continue; }
-        if lights[i].axis != 0.0 {
-            if lane == 0u && reaches(position, lights[i].position) { total += light; }
-        } else if (masks[i] & (1u << lane)) != 0u && reaches(position, sphere_point(i, lane)) {
+        if (masks[i] & (1u << lane)) != 0u && reaches(position, sphere_point(i, lane)) {
             total += light / f32(countOneBits(masks[i]));
         }
     }

@@ -55,7 +55,7 @@ pub struct GiSettings {
     /// What a surface a metre from a placed lamp gets.
     pub point_light_strength: f32,
     pub spot_light_strength: f32,
-    /// Point lights are spheres this big, for soft shadows, metres.
+    /// Lamps are spheres this big, for soft shadows, metres.
     pub point_light_radius: f32,
 }
 

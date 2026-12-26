@@ -1,6 +1,6 @@
-//! The lightmap's layout: flat pieces of the map's meshes (charts) at one density, packed into one atlas. Each chart has
-//! a texel of padding on every side, sampled from the closest point on its triangles. Meshes only split vertices at
-//! seams, and keep their triangle order for collision and reports.
+//! The lightmap's layout: pieces of the map's meshes unfolded flat (charts) at one density, packed into one atlas. Each
+//! chart has a texel of padding on every side, sampled from the closest point on its triangles. Meshes only split
+//! vertices at seams, and keep their triangle order for collision and reports.
 //!
 //! The atlas is baked in square tiles, rasterised here to a surface sample per texel.
 
@@ -44,7 +44,7 @@ pub(super) struct Atlas {
     bins: Vec<Vec<u32>>,
 }
 
-/// Connected triangles in one plane.
+/// Connected triangles, unfolded flat.
 struct Chart {
     faces: Vec<usize>,
     size: UVec2,
@@ -91,8 +91,68 @@ fn corner_normals(
     })
 }
 
-/// Cuts a mesh (its triangles start at `base`) into charts, growing each across shared edges with the same facing and
-/// plane, and gives them UVs in texels from the chart's corner.
+/// The cosine of the sharpest bend between neighbours in one chart, 40 degrees: curves join, box corners don't.
+const BEND: f32 = 0.766;
+
+/// The triangles already laid in an unfolded chart, by the 4 m cells they cover.
+#[derive(Default)]
+struct Laid {
+    cells: HashMap<IVec2, Vec<usize>>,
+    bounds: Option<(Vec2, Vec2)>,
+}
+
+impl Laid {
+    fn span(t: &[Vec2; 3]) -> (Vec2, Vec2) {
+        (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))
+    }
+
+    fn add(&mut self, i: usize, plan: &[[Vec2; 3]]) {
+        let (lo, hi) = Self::span(&plan[i]);
+        let (a, b) = self.bounds.unwrap_or((lo, hi));
+        self.bounds = Some((a.min(lo), b.max(hi)));
+        let (lo, hi) = ((lo / 4.0).floor().as_ivec2(), (hi / 4.0).floor().as_ivec2());
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                self.cells.entry(ivec2(x, y)).or_default().push(i);
+            }
+        }
+    }
+
+    /// Whether triangle `i` overlaps none of them and keeps the chart under 500 m.
+    fn fits(&self, i: usize, plan: &[[Vec2; 3]]) -> bool {
+        let (lo, hi) = Self::span(&plan[i]);
+        let (a, b) = self.bounds.unwrap_or((lo, hi));
+        if (b.max(hi) - a.min(lo)).max_element() > 500.0 {
+            return false;
+        }
+        let (lo, hi) = ((lo / 4.0).floor().as_ivec2(), (hi / 4.0).floor().as_ivec2());
+        (lo.y..=hi.y).all(|y| {
+            (lo.x..=hi.x).all(|x| {
+                let near = self.cells.get(&ivec2(x, y));
+                near.is_none_or(|near| near.iter().all(|&j| !overlap(&plan[i], &plan[j])))
+            })
+        })
+    }
+}
+
+/// Whether two triangles cover common area (more than touching).
+fn overlap(a: &[Vec2; 3], b: &[Vec2; 3]) -> bool {
+    [a, b].iter().all(|t| {
+        (0..3).all(|k| {
+            let axis = (t[(k + 1) % 3] - t[k]).perp().normalize_or_zero();
+            let range = |t: &[Vec2; 3]| {
+                let p = t.map(|v| v.dot(axis));
+                (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]))
+            };
+            let ((al, ah), (bl, bh)) = (range(a), range(b));
+            ah.min(bh) - al.max(bl) > 0.002
+        })
+    })
+}
+
+/// Cuts a mesh (its triangles start at `base`) into charts and gives them UVs in texels from the chart's corner. A
+/// chart grows across shared edges (by position) that bend less than [`BEND`], hinging each neighbour flat, unless it
+/// would overlap: the denoiser stops at chart edges, and their two sides end up visibly apart.
 ///
 /// A smooth-shaded chart puts texel centres on its corners, not padding around them: most are smaller than a texel,
 /// and neighbours must agree at the vertices they share, or each shows as a flat facet.
@@ -104,20 +164,18 @@ fn unwrap(
     uv: &mut [[Vec2; 3]],
     charts: &mut Vec<Chart>,
 ) {
-    let mut links = vec![[usize::MAX; 3]; indices.len()];
-    let mut edges: HashMap<_, _> = HashMap::default();
-    for (i, t) in indices.iter().enumerate() {
+    // By position, not index: meshes split vertices inside flat walls, and each chart there is denoised on its own.
+    let edge = |i: usize, k: usize| {
+        [k, (k + 1) % 3].map(|k| (point(&triangles[base + i], k) * 1000.0).round().as_ivec3())
+    };
+    let mut edges: HashMap<_, Vec<_>> = HashMap::default();
+    for i in 0..indices.len() {
         for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            if let Some((j, l)) = edges.remove(&(b, a)) {
-                links[i][k] = j;
-                links[j][l] = i;
-            } else {
-                edges.insert((a, b), (i, k));
-            }
+            edges.entry(edge(i, k)).or_default().push(i);
         }
     }
     let mut seen = vec![false; indices.len()];
+    let mut plan = vec![[Vec2::ZERO; 3]; indices.len()];
     for start in 0..indices.len() {
         if seen[start] {
             continue;
@@ -129,17 +187,49 @@ fn unwrap(
             continue;
         }
         let origin = point(t, 0);
+        // the chart's corners laid flat, in metres
+        let along = (point(t, 1) - origin).normalize_or_zero();
+        let up = n.cross(along);
+        plan[start] = std::array::from_fn(|k| {
+            let p = point(t, k) - origin;
+            vec2(p.dot(along), p.dot(up))
+        });
+        let mut laid = Laid::default();
+        laid.add(start, &plan);
         let mut faces = vec![base + start];
         let mut cursor = 0;
         while cursor < faces.len() {
-            for j in links[faces[cursor] - base] {
-                if j == usize::MAX || seen[j] {
-                    continue;
-                }
-                let other = &triangles[base + j];
-                if normal(other).dot(n) > 0.9999
-                    && (0..3).all(|k| (point(other, k) - origin).dot(n).abs() < 0.01)
-                {
+            let face = faces[cursor] - base;
+            for k in 0..3 {
+                let [a, b] = edge(face, k);
+                // a neighbour runs the shared edge the other way
+                for &j in edges.get(&[b, a]).into_iter().flatten() {
+                    if seen[j] {
+                        continue;
+                    }
+                    let other = &triangles[base + j];
+                    let m = normal(other);
+                    if m == Vec3::ZERO || m.dot(normal(&triangles[base + face])) < BEND {
+                        continue;
+                    }
+                    // hinge it flat around the shared edge
+                    let Some(l) = (0..3).find(|&l| edge(j, l) == [b, a]) else {
+                        continue;
+                    };
+                    let (from, to) = (plan[face][k], plan[face][(k + 1) % 3]);
+                    let d = (to - from).normalize_or_zero();
+                    let pa = point(other, (l + 1) % 3);
+                    let e = (point(other, l) - pa).normalize_or_zero();
+                    let third = point(other, (l + 2) % 3) - pa;
+                    let x = third.dot(e);
+                    let y = (third - e * x).length();
+                    plan[j][(l + 1) % 3] = from;
+                    plan[j][l] = to;
+                    plan[j][(l + 2) % 3] = from + d * x + vec2(d.y, -d.x) * y;
+                    if !laid.fits(j, &plan) {
+                        continue;
+                    }
+                    laid.add(j, &plan);
                     seen[j] = true;
                     faces.push(base + j);
                 }
@@ -179,16 +269,15 @@ fn unwrap(
         let mut best = f32::INFINITY;
         let mut size = UVec2::ZERO;
         for i in 0..3 {
-            let x = (point(t, (i + 1) % 3) - point(t, i)).normalize_or_zero();
-            if x == Vec3::ZERO {
+            let x = (plan[start][(i + 1) % 3] - plan[start][i]).normalize_or_zero();
+            if x == Vec2::ZERO {
                 continue;
             }
-            let y = n.cross(x);
-            let project = |v: Vec3| vec2((v - origin).dot(x), (v - origin).dot(y)) * DENSITY;
+            let project = |p: Vec2| vec2(p.dot(x), x.perp_dot(p)) * DENSITY;
             let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
             for &id in &faces {
                 for k in 0..3 {
-                    let p = project(point(&triangles[id], k));
+                    let p = project(plan[id - base][k]);
                     lo = lo.min(p);
                     hi = hi.max(p);
                 }
@@ -210,7 +299,7 @@ fn unwrap(
             size = if rotate { extent.yx() } else { extent }.as_uvec2();
             for &id in &faces {
                 uv[id] = std::array::from_fn(|k| {
-                    let p = (project(point(&triangles[id], k)) - lo) * scale + inset;
+                    let p = (project(plan[id - base][k]) - lo) * scale + inset;
                     if rotate { p.yx() } else { p }
                 });
             }
