@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use super::inputs::Key;
 
 /// Bump when the bake's output changes, so older caches are ignored.
-const FORMAT: &[u8] = b"THPG lightmap 16";
+const FORMAT: &[u8] = b"THPG lightmap 17";
 
 pub(super) fn path() -> PathBuf {
     crate::paths::cache().join("lighting.bin")

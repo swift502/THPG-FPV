@@ -82,10 +82,19 @@ struct Settings {
     _padding: u32,
 }
 
+/// The lowest a risen sun counts as, the sine of its elevation: about 1 degree.
+const HORIZON: f32 = 0.02;
+
 impl Settings {
     fn new(inputs: &Inputs) -> Self {
         let to_sun = inputs.sun.to_sun();
-        let height = to_sun.y.max(0.0);
+        // A sun on the horizon (0 or 180 degrees, either a rounding error below it too) still lights the sky: without
+        // that floor the bake is all but black.
+        let height = if to_sun.y > -0.001 {
+            to_sun.y.max(HORIZON)
+        } else {
+            0.0
+        };
         let raw = lux::RAW_SUNLIGHT / PI;
         // reddened by the air on the way
         let sun = if height > 0.0 {

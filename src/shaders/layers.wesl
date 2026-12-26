@@ -354,6 +354,10 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let mask_uv = address(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w, params.base.w);
         alpha *= channel(sample_set(slot, 7u, grads, params.alpha.z, params.alpha.w, mask_uv), params.channels.x);
     }
+    // only what is see-through can be a pane: some opaque walls use a glazing shader too
+    if alpha >= 0.999 {
+        pane = 0.0;
+    }
     alpha = min(alpha * (1.0 + glaze) + solid, 1.0);
     // the game blends glass in display space, we in linear light, where the same alpha looks far more opaque
     if params.normal.w > 0.5 {
