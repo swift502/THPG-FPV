@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::SceneExport;
 use crate::convert::{
@@ -296,6 +296,20 @@ impl SceneExport<'_> {
             return *c;
         }
         let r = self.new_material(key);
+        if let Some(index) = r.and_then(|r| r.index)
+            && let Some(m) = self.materials.get(&key)
+            && lists::get().shaders.unlit.contains(&m.shader)
+        {
+            let material = &mut self.g.list("materials")[index];
+            for tint in [
+                "/extras/thpg_layers/base/tint",
+                "/pbrMetallicRoughness/baseColorFactor",
+            ] {
+                if let Some(tint) = material.pointer_mut(tint) {
+                    keep_hue(tint);
+                }
+            }
+        }
         self.cache.insert(key, r);
         r
     }
@@ -519,5 +533,18 @@ impl SceneExport<'_> {
                 world_maps,
             },
         })
+    }
+}
+
+/// Undoes a tint's painted shading, keeping its hue: brightened until a channel reaches 1, at most twice in the
+/// game's gamma space, where 0.5 is neutral. Brighter tints and alpha stay.
+fn keep_hue(colour: &mut Value) {
+    let Some(channels) = colour.as_array_mut() else {
+        return;
+    };
+    let rgb = channels.iter().take(3).filter_map(Value::as_f64);
+    let max = rgb.fold(srgb_to_linear(0.5), f64::max).min(1.0);
+    for c in channels.iter_mut().take(3) {
+        *c = json!(c.as_f64().unwrap_or(0.0) / max);
     }
 }

@@ -78,7 +78,8 @@ struct Settings {
     point_light_strength: f32,
     spot_light_strength: f32,
     light_radius: f32,
-    _padding: [u32; 2],
+    casters: u32,
+    _padding: u32,
 }
 
 impl Settings {
@@ -107,7 +108,8 @@ impl Settings {
             point_light_strength: inputs.point_light_strength,
             spot_light_strength: inputs.spot_light_strength,
             light_radius: inputs.point_light_radius,
-            _padding: [0; 2],
+            casters: 0,
+            _padding: 0,
         }
     }
 }
@@ -180,7 +182,8 @@ impl Batch {
         } else {
             ("compute BVH", shaders::LIGHTMAP_BVH, 1, 1 << 18)
         };
-        let settings = Settings::new(inputs);
+        let mut settings = Settings::new(inputs);
+        settings.casters = atlas.casters as u32;
         let Settings { rays, passes, .. } = settings;
         info!("GI: {backend}, {rays} paths/texel, {BOUNCES} bounces, {passes} denoising passes");
         let groups = device.limits().max_compute_workgroups_per_dimension as usize;
@@ -214,6 +217,7 @@ impl Batch {
                 storage
             },
         );
+        let normals = init("GI normals", bytemuck::cast_slice(&atlas.normals), storage);
         let emission = init(
             "GI emission",
             bytemuck::cast_slice(&atlas.emission),
@@ -297,6 +301,7 @@ impl Batch {
                 entry(11, grid.as_entire_binding()),
                 entry(12, masks.as_entire_binding()),
                 entry(13, direct.as_entire_binding()),
+                entry(14, normals.as_entire_binding()),
             ],
         );
         if !inputs.lights.is_empty() {

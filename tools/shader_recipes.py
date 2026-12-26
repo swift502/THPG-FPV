@@ -33,6 +33,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import fpsym  # noqa: E402
 from material_library import Library  # noqa: E402
+from uv_routes import unit_inputs  # noqa: E402
 from thpg_files import find_data_dir, materials, pak_files, qbkey, world_zones  # noqa: E402
 
 TEXOPS = {0x17, 0x18, 0x19, 0x2E, 0x30}  # TEX, TXP, TXD, TXL, TXB
@@ -349,6 +350,18 @@ def recipe_entry(st, refs):
     return e
 
 
+def route_uvs(entry, lib, shader, samplers):
+    """Sets each fetch's `uv` to the vertex UV input the game's programs feed it from (see uv_routes)."""
+    slots = lib.slots(shader) if shader in samplers else {}
+    routed = {slots.get(unit, unit): k for unit, k in unit_inputs(lib, shader).items()}
+    fetches = [entry['base'], entry.get('normal'), entry['alpha']['mask']]
+    for layer in entry['layers']:
+        fetches += [layer, layer['alpha']['mask']]
+    for f in fetches:
+        if f and f['uv'] is not None:
+            f['uv'] = routed.get(f['slot'], f['uv'])
+
+
 def write_table(path, tables):
     """The recipe table as JSON, one shader per line, keyed by shader checksum in hex (see src/convert/recipes.rs)."""
     parts = []
@@ -449,6 +462,9 @@ def main():
         table[shader] = spec_to_diffuse(unit_slots(recipe_entry(st, resolve(st, [refs], ml)), slots),
                                         samplers.get(shader))
         stats['layered' if table[shader]['layers'] else 'single'] += 1
+    for shader, entry in table.items():
+        if shader in lib.shaders:
+            route_uvs(entry, lib, shader, samplers)
     uv_inputs = {}
     for shader in sorted(mats):
         uv = lib.uv_inputs(shader) if shader in lib.shaders else []

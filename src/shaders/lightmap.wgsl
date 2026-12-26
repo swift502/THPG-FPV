@@ -59,6 +59,8 @@ struct Settings {
     spot_light_strength: f32,
     // a point light's radius, metres
     light_radius: f32,
+    // the triangles rays hit, first in `triangles`
+    casters: u32,
 }
 
 @group(0) @binding(1) var<storage, read> triangles: array<Triangle>;
@@ -77,6 +79,8 @@ struct Settings {
 @group(0) @binding(12) var<storage, read_write> masks: array<u32>;
 // The lamps' direct light per texel, added after denoising.
 @group(0) @binding(13) var<storage, read_write> direct: array<vec4f>;
+// Each triangle's three corner normals.
+@group(0) @binding(14) var<storage, read> corner_normals: array<u32>;
 
 fn random(state: ptr<function, u32>) -> f32 {
     let v = *state * 747796405u + 2891336453u;
@@ -99,8 +103,12 @@ fn normal(t: Triangle) -> vec3f {
 
 struct Receiver {
     start: vec3f,
+    // the shading normal, and the plane paths leave above
     facing: vec3f,
+    plane: vec3f,
     seed: u32,
+    // the world passes through it, so parts of it may lie inside: a plant's cards reach below the soil
+    open: bool,
 }
 
 fn receiver(index: u32) -> Receiver {
@@ -108,12 +116,21 @@ fn receiver(index: u32) -> Receiver {
     let tri = triangles[s.x];
     let uv = bitcast<vec2f>(s.zw);
     let pos = tri.a.xyz + (tri.b.xyz-tri.a.xyz)*uv.x + (tri.c.xyz-tri.a.xyz)*uv.y;
-    let facing = normal(tri);
+    let face = normal(tri);
+    let corner = 3u*s.x;
+    var facing = normalize(unpack4x8snorm(corner_normals[corner]).xyz * (1.0-uv.x-uv.y)
+        + unpack4x8snorm(corner_normals[corner+1u]).xyz * uv.x
+        + unpack4x8snorm(corner_normals[corner+2u]).xyz * uv.y);
     // Keep boundary samples just inside the receiving face.
     let inward = (tri.a.xyz + tri.b.xyz + tri.c.xyz) / 3.0 - pos;
-    let start = pos + inward * min(1.0, 0.003 / max(0.0001, length(inward))) + facing*0.002;
-    let seed = s.x ^ (s.z * 1664525u) ^ (s.w * 2246822519u);
-    return Receiver(start, facing, seed);
+    let start = pos + inward * min(1.0, 0.003 / max(0.0001, length(inward))) + face*0.002;
+    // By position, so faces that meet draw the same rays there: small ones have a texel per corner and nothing to
+    // denoise with, and their own noise would show each face.
+    let at = bitcast<vec3u>(vec3i(round(pos * 32.0)));
+    let seed = at.x * 1664525u ^ at.y * 2246822519u ^ at.z * 3266489917u;
+    // a surface rays pass through may face either way
+    let plane = select(facing, face, s.x < settings.casters);
+    return Receiver(start, facing, plane, seed, s.x >= settings.casters);
 }
 
 fn emits(id: u32) -> f32 {
@@ -244,12 +261,18 @@ fn path(surface: Receiver, i: u32, offset: f32, state: ptr<function, u32>) -> ve
     var dir = hemisphere(surface.facing, (f32(i)+random(state))/f32(settings.rays),
                          fract(offset + f32(i)*0.618033989));
     var weight = vec3f(1);
+    // a smooth normal's hemisphere dips below its face: those rays leave mirrored, not into the surface itself
+    let below = dot(dir, surface.plane);
+    if below < 0.0 { dir -= 2.0*below*surface.plane; }
     for (var depth = 0u; depth <= settings.bounces; depth++) {
         var hit = intersect(origin, dir, FAR, false);
-        // Additive cards contribute without consuming a bounce or sealing a gap.
+        // Additive cards contribute without consuming a bounce or sealing a gap. A buried point sees out through
+        // the back of what covers it, or it bakes black and bleeds up the card.
         for (var layer = 0u; layer < MAX_LAYERS; layer++) {
-            if hit.distance < 0.0 || emits(hit.id) != EMITS_THROUGH { break; }
-            total += vec4f(weight * glow(hit.id), 0.0);
+            if hit.distance < 0.0 { break; }
+            let through = emits(hit.id) == EMITS_THROUGH;
+            if !through && !(depth == 0u && surface.open && dot(normal(triangles[hit.id]), dir) >= 0.0) { break; }
+            if through { total += vec4f(weight * glow(hit.id), 0.0); }
             origin += dir * (hit.distance + 0.0005);
             hit = intersect(origin, dir, FAR, false);
         }
@@ -315,6 +338,9 @@ fn trace(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l
     if lane == 0u { direct[index] = partial[0]; }
 }
 
+// the chart id's bit for a smooth-shaded chart
+const SMOOTH: u32 = 0x80000000u;
+
 fn filter_texel(center: u32, pitch: u32) -> vec4f {
     let chart = samples[center].y;
     var sum = vec4f(0);
@@ -323,6 +349,8 @@ fn filter_texel(center: u32, pitch: u32) -> vec4f {
         for (var x=-1; x<=1; x++) {
             let j = u32(i32(center)+x+y*i32(pitch));
             if samples[j].y != chart { continue; }
+            // A smooth-shaded chart is mostly gradient across a few texels: taking only opposite pairs keeps it.
+            if (chart & SMOOTH) != 0u && samples[2u*center-j].y != chart { continue; }
             // Reject abrupt changes in sky visibility, e.g. a floor passing
             // under a partition within the same chart.
             if abs(radiance[center].a-radiance[j].a)>0.375 { continue; }

@@ -17,7 +17,7 @@ use bevy::{
     ecs::system::{EntityCommands, SystemParam},
     gltf::{DefaultGltfImageSampler, GltfMaterialExtras, GltfMaterialName},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
-    light::NotShadowCaster,
+    light::{NotShadowCaster, TransmittedShadowReceiver},
     math::Affine3A,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -185,8 +185,8 @@ const LOD_DEPTH_BIAS: f32 = -40_000.0;
 /// Objects that turn about the vertical in the game, as (zone, node name, rad/s; positive is counter-clockwise
 /// from above). Only the visible primitives rotate. Shadows, collision and GI stay as converted.
 const SPINNING: &[(&str, &str, f32)] = &[
-    // Harbor fountain globe: one turn in two minutes
-    ("Z_HARBOR", "d2b0d66b", std::f32::consts::TAU / 120.0),
+    // Harbor fountain globe: one turn a minute
+    ("Z_HARBOR", "d2b0d66b", std::f32::consts::TAU / 60.0),
 ];
 
 /// Turns its entity about the vertical, rad/s.
@@ -501,6 +501,10 @@ impl MeshSetup<'_, '_> {
         self.commands.entity(node.entity).insert(node.zone);
         // before the layered material copies it
         if layers::flag(node.extras, "foliage") {
+            // or the sun shines through its leaves indoors
+            self.commands
+                .entity(node.entity)
+                .insert(TransmittedShadowReceiver);
             self.foliage(node.material);
         }
         if let Some(extras) = node.extras

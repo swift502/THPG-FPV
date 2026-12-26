@@ -162,7 +162,7 @@ pub struct LayerParams {
     tint: [Vec4; 3],
     /// per layer: as `alpha`
     layer_alpha: [Vec4; 3],
-    /// normal map: uv set, scale, enabled
+    /// normal map: uv set, scale, enabled; w: glass
     normal: Vec4,
     /// the base UV animation (running water sheets), U then V: velocity, amplitude, frequency, phase
     wibble: [Vec4; 2],
@@ -322,6 +322,8 @@ struct Recipe {
     normal: Option<NormalMap>,
     /// the base's UV animation: [velU, ampU, freqU, phaseU, velV, ampV, freqV, phaseV]
     wibble: Option<[f32; 8]>,
+    #[serde(default)]
+    glass: bool,
 }
 
 #[derive(Deserialize)]
@@ -493,6 +495,7 @@ fn build(mut base: StandardMaterial, r: Recipe, textures: &TextureLoader) -> Lay
     if let Some(n) = &r.normal {
         params.normal = Vec4::new(n.uv as f32, n.scale, 1.0, 0.0);
     }
+    params.normal.w = f32::from(u8::from(r.glass));
     if let Some(w) = r.wibble {
         params.wibble = [Vec4::from_slice(&w[..4]), Vec4::from_slice(&w[4..])];
     }

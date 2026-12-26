@@ -78,6 +78,9 @@ pub struct SpecialShaders {
     /// Alpha is base alpha × (fresnel + 1 - the environment reflection's mask), so frames, where the mask is 0, come
     /// out opaque. Other shaders' reflection masks are specular masks.
     pub glaze: Keys,
+    /// Panes of glass. Their alpha is a blend weight in the game's display space, which the app converts for its
+    /// linear blending.
+    pub glass: Keys,
     /// Glazing shaders whose colour layers also add their weight to alpha.
     pub solid_layers: Keys,
     /// Cut-outs whose mask samples its own, differently tiled UV set. A glTF material has one base colour texture,
@@ -88,6 +91,8 @@ pub struct SpecialShaders {
     /// The same for single materials, where the shader also draws light effects: the Monuments display cases'
     /// insides and shelves.
     pub opaque_materials: Keys,
+    /// Shaders the game draws unlit, so a tint is painted-in shading. We light them, so only its hue stays.
+    pub unlit: Keys,
     /// Car paint: the diffuse's alpha is the paint mask.
     pub paint: Keys,
     /// Diffuses drawn opaque although the game blends them by their alpha, which is a reflection amount over a

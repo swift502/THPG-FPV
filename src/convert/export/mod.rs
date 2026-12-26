@@ -166,7 +166,8 @@ impl<'a> SceneExport<'a> {
                 }
                 let shader = self.materials.get(&mk).map(|m| m.shader);
                 let density = std::array::from_fn(|k| {
-                    let u = self.input_uv(rec, shader, k);
+                    let input = shader.map_or(k, |s| self.r.mesh_input(s, k));
+                    let u = self.input_uv(rec, shader, input);
                     if u.iter().any(|x| x.to_bits() != 0) {
                         metres_per_uv(&p, &u, &idx)
                     } else {

@@ -1,10 +1,11 @@
 diff --git a/src/light_probe/environment_map.wesl b/src/light_probe/environment_map.wesl
+index d28b072..1b8f075 100644
 --- a/src/light_probe/environment_map.wesl
 +++ b/src/light_probe/environment_map.wesl
-@@ -349,6 +349,13 @@
-
+@@ -349,6 +349,13 @@ fn environment_map_light(
+ 
      var out: EnvironmentMapLight;
-
+ 
 +    // THPG patch: when GI supplies the diffuse term and specular
 +    // occlusion is zero (foliage), neither cubemap can contribute.
 +    @if(!STANDARD_MATERIAL_CLEARCOAT)
@@ -16,9 +17,10 @@ diff --git a/src/light_probe/environment_map.wesl b/src/light_probe/environment_
          (*input).layers[LAYER_BASE],
          clusterable_object_index_ranges,
 diff --git a/src/pbr_material.rs b/src/pbr_material.rs
+index 25a9e01..e973168 100644
 --- a/src/pbr_material.rs
 +++ b/src/pbr_material.rs
-@@ -1611,11 +1611,19 @@
+@@ -1611,11 +1611,19 @@ impl Material for StandardMaterial {
              (false, true, false) | (true, false, true) => Some(Face::Back),
              _ => None,
          };
@@ -27,7 +29,7 @@ diff --git a/src/pbr_material.rs b/src/pbr_material.rs
 +        if key.mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
 +            descriptor.primitive.cull_mode = None;
 +        }
-
+ 
          if let Some(label) = &mut descriptor.label {
              *label = format!("pbr_{}", *label).into();
          }
@@ -40,24 +42,26 @@ diff --git a/src/pbr_material.rs b/src/pbr_material.rs
                  (key.bind_group_data.bits() >> STANDARD_MATERIAL_KEY_DEPTH_BIAS_SHIFT) as i32;
          }
 diff --git a/src/prepass/io.wesl b/src/prepass/io.wesl
+index 0ba4770..c76bd76 100644
 --- a/src/prepass/io.wesl
 +++ b/src/prepass/io.wesl
-@@ -107,7 +107,8 @@
+@@ -107,7 +107,8 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
  struct VertexOutput {
      /// This is `clip position` when the struct is used as a vertex stage output
      /// and `frag coord` when used as a fragment stage input
 -    @builtin(position) position: vec4<f32>,
 +    // THPG patch: match the forward pass for alpha-tested geometry.
 +    @builtin(position) @invariant position: vec4<f32>,
-
+ 
      @if(VERTEX_UVS_A)
      @location(0) uv: vec2<f32>,
 diff --git a/src/render/forward_io.wesl b/src/render/forward_io.wesl
+index f0f87bf..308e3b5 100644
 --- a/src/render/forward_io.wesl
 +++ b/src/render/forward_io.wesl
-@@ -21,6 +21,9 @@
+@@ -21,6 +21,9 @@ struct UncompressedVertex {
  };
-
+ 
  struct Vertex {
 +    // THPG patch: unique UVs per placement.
 +    @if(MAP_LIGHTMAP)
@@ -65,9 +69,9 @@ diff --git a/src/render/forward_io.wesl b/src/render/forward_io.wesl
      @builtin(instance_index) instance_index: u32,
      @if(VERTEX_POSITIONS && VERTEX_POSITIONS_COMPRESSED)
      @location(0) compressed_position: vec4<f32>,
-@@ -96,9 +99,12 @@
+@@ -96,9 +99,12 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
  }
-
+ 
  struct VertexOutput {
 +    @if(MAP_LIGHTMAP)
 +    @location(8) map_uv: vec2<f32>,
@@ -80,9 +84,10 @@ diff --git a/src/render/forward_io.wesl b/src/render/forward_io.wesl
      @location(1) world_normal: vec3<f32>,
      @if(VERTEX_UVS_A)
 diff --git a/src/render/gpu_preprocess.rs b/src/render/gpu_preprocess.rs
+index 59fbf13..125c859 100644
 --- a/src/render/gpu_preprocess.rs
 +++ b/src/render/gpu_preprocess.rs
-@@ -572,6 +572,15 @@
+@@ -572,6 +572,15 @@ impl Plugin for GpuMeshPreprocessPlugin {
                              Without<SkipGpuPreprocess>,
                              Without<NoIndirectDrawing>,
                          )>)
@@ -98,7 +103,7 @@ diff --git a/src/render/gpu_preprocess.rs b/src/render/gpu_preprocess.rs
                          .after(late_prepass_build_indirect_parameters)
                          .after(late_deferred_prepass)
                          .before(Core3dSystems::MainPass),
-@@ -2187,7 +2196,8 @@
+@@ -2187,7 +2196,8 @@ impl UniformAllocationPipelines {
  )]
  pub fn prepare_preprocess_bind_groups(
      mut commands: Commands,
@@ -109,12 +114,13 @@ diff --git a/src/render/gpu_preprocess.rs b/src/render/gpu_preprocess.rs
      render_device: Res<RenderDevice>,
      pipeline_cache: Res<PipelineCache>,
 diff --git a/src/render/mesh.rs b/src/render/mesh.rs
+index 05c268f..cd0fb0c 100644
 --- a/src/render/mesh.rs
 +++ b/src/render/mesh.rs
-@@ -3384,6 +3384,13 @@
+@@ -3384,6 +3384,13 @@ pub fn setup_morph_and_skinning_defs(
      }
  }
-
+ 
 +// THPG patch: independent of the four UV sets used by layered materials.
 +pub const MAP_LIGHT_UV: bevy_mesh::MeshVertexAttribute = bevy_mesh::MeshVertexAttribute::new(
 +    "MapLightUv",
@@ -124,22 +130,23 @@ diff --git a/src/render/mesh.rs b/src/render/mesh.rs
 +
  impl SpecializedMeshPipeline for MeshPipeline {
      type Key = MeshPipelineKey;
-
-@@ -3521,6 +3528,10 @@
+ 
+@@ -3521,6 +3528,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
              shader_defs.push("OIT_ENABLED".into());
          }
-
+ 
 +        if layout.0.contains(MAP_LIGHT_UV) {
 +            vertex_attributes.push(MAP_LIGHT_UV.at_shader_location(8));
 +            shader_defs.push("MAP_LIGHTMAP".into());
 +        }
          let vertex_buffer_layout = layout.0.get_layout(&vertex_attributes)?;
-
+ 
          let (label, blend, depth_write_enabled);
 diff --git a/src/render/mesh.wesl b/src/render/mesh.wesl
+index 29a856f..2b43fe2 100644
 --- a/src/render/mesh.wesl
 +++ b/src/render/mesh.wesl
-@@ -34,6 +34,8 @@
+@@ -34,6 +34,8 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
  @vertex
  fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
      var out: VertexOutput;
@@ -149,12 +156,13 @@ diff --git a/src/render/mesh.wesl b/src/render/mesh.wesl
  @if(MORPH_TARGETS)
      var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
 diff --git a/src/render/mesh_view_bindings.rs b/src/render/mesh_view_bindings.rs
+index 2418f36..9390c4b 100644
 --- a/src/render/mesh_view_bindings.rs
 +++ b/src/render/mesh_view_bindings.rs
-@@ -493,6 +493,12 @@
+@@ -493,6 +493,12 @@ fn layout_entries(
          ));
      }
-
+ 
 +    // THPG patch: one atlas across all zones, without splitting mesh batches.
 +    entries = entries.extend_with_indices((
 +        (39, texture_2d(TextureSampleType::Float { filterable: true })),
@@ -164,18 +172,18 @@ diff --git a/src/render/mesh_view_bindings.rs b/src/render/mesh_view_bindings.rs
      let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
      if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
          binding_array_entries = binding_array_entries.extend_with_indices((
-@@ -523,6 +529,10 @@
-
+@@ -524,6 +530,10 @@ fn layout_entries(
      [entries.to_vec(), binding_array_entries.to_vec()]
  }
-+
+ 
 +// THPG patch: the 1x1 fallback denotes disabled or pending lighting.
 +#[derive(Resource, Default)]
 +pub struct MapLightmap(pub Option<bevy_asset::AssetId<bevy_image::Image>>);
-
++
  /// Parameters needed by [`layout_entries`].
  #[derive(Clone, Copy)]
-@@ -672,10 +682,11 @@
+ struct MeshPipelineViewLayoutParams {
+@@ -672,10 +682,11 @@ pub fn prepare_mesh_view_bind_groups(
              Has<ScreenSpaceTransmission>,
          ),
      )>,
@@ -188,10 +196,10 @@ diff --git a/src/render/mesh_view_bindings.rs b/src/render/mesh_view_bindings.rs
      ),
      globals_buffer: Res<GlobalsBuffer>,
      tonemapping_luts: Res<TonemappingLuts>,
-@@ -914,6 +925,14 @@
+@@ -914,6 +925,14 @@ pub fn prepare_mesh_view_bind_groups(
                  entries = entries.extend_with_indices(((37, dfg_view), (38, dfg_sampler)));
              }
-
+ 
 +            let lightmap = atlas.as_ref().and_then(|a| a.0)
 +                .and_then(|id| images.get(id))
 +                .unwrap_or(&fallback_image.d2);
@@ -204,9 +212,10 @@ diff --git a/src/render/mesh_view_bindings.rs b/src/render/mesh_view_bindings.rs
                  render_view_environment_maps.map(|render_view_environment_maps| {
                      layout_key |= MeshPipelineViewLayoutKey::ENVIRONMENT_MAP;
 diff --git a/src/render/mesh_view_bindings.wesl b/src/render/mesh_view_bindings.wesl
+index 744ba9c..3d061fd 100644
 --- a/src/render/mesh_view_bindings.wesl
 +++ b/src/render/mesh_view_bindings.wesl
-@@ -135,3 +135,7 @@
+@@ -135,3 +135,7 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
  @group(1) @binding(6) var clustered_decal_textures: binding_array<texture_2d<f32>, 8u>;
  @group(1) @binding(7) var clustered_decal_sampler: sampler;
  }
@@ -215,20 +224,21 @@ diff --git a/src/render/mesh_view_bindings.wesl b/src/render/mesh_view_bindings.
 +@group(0) @binding(39) var map_lightmap: texture_2d<f32>;
 +@group(0) @binding(40) var map_sampler: sampler;
 diff --git a/src/render/pbr_fragment.wesl b/src/render/pbr_fragment.wesl
+index c7c5460..a1a5431 100644
 --- a/src/render/pbr_fragment.wesl
 +++ b/src/render/pbr_fragment.wesl
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,7 @@ import package::{
      },
      prepass::utils as prepass_utils,
      lightmap::lightmap,
 +    render::mesh_view_bindings::{map_lightmap, map_sampler},
  };
-
+ 
  @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
-@@ -677,6 +678,15 @@
-
+@@ -677,6 +678,15 @@ pbr_input.material.uv_transform = uv_transform;
+ 
  }
-
+ 
 +// THPG patch: use the same lightmap for plain and layered materials.
 +@if(MAP_LIGHTMAP) {
 +    if textureDimensions(map_lightmap).x > 1u {
@@ -240,11 +250,12 @@ diff --git a/src/render/pbr_fragment.wesl b/src/render/pbr_fragment.wesl
 +}
  // TODO: Meshlet support
  @if(LIGHTMAP) {
-
+ 
 diff --git a/src/render/pbr_functions.wesl b/src/render/pbr_functions.wesl
+index 5065e10..625b0b8 100644
 --- a/src/render/pbr_functions.wesl
 +++ b/src/render/pbr_functions.wesl
-@@ -450,9 +450,11 @@
+@@ -450,9 +450,11 @@ fn apply_pbr_lighting(
          view_bindings::view.view_from_world[2].z,
          view_bindings::view.view_from_world[3].z
      ), in.world_position);
@@ -256,11 +267,58 @@ diff --git a/src/render/pbr_functions.wesl b/src/render/pbr_functions.wesl
 +    // or reflection probes. Keep all their ranges empty in the shader.
 +    let cluster_index = 0u;
 +    var clusterable_object_index_ranges: clustering::ClusterableObjectIndexRanges;
-
+ 
      @if(CONTACT_SHADOWS)
      let contact_shadow_steps = view_bindings::contact_shadows_settings.linear_steps;
-@@ -693,6 +695,17 @@
-
+@@ -597,10 +599,24 @@ fn apply_pbr_lighting(
+         @else   // LIGHTMAP
+         let enable_diffuse = true;
+ 
++        // THPG patch: foliage (the only transmitted shadow receiver) has its plant's normals, not a surface's.
++        // Lambert would cut each plant in two along N.L = 0, so the sun falls on it as if head on, on a gentle
++        // ramp from the sun's side to the far one. Its shadows are offset towards the sun for the same reason.
++        let foliage = (in.flags & MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT) != 0u;
++        var sun_input = lighting_input;
++        var shadow_normal = in.world_normal;
++        var ramp = 1.0;
++        if foliage {
++            let L = view_bindings::lights.directional_lights[i].direction_to_light;
++            sun_input.layers[LAYER_BASE].N = L;
++            shadow_normal = L;
++            ramp = 0.7 + 0.25 * dot(in.N, L);
++        }
++
+         var shadow: f32 = 1.0;
+         if ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
+                 && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
+-            shadow = shadows::fetch_directional_shadow(i, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
++            shadow = shadows::fetch_directional_shadow(i, in.world_position, shadow_normal, view_z, in.frag_coord.xy);
+             shadow *= in.directional_shadow_factor;
+         }
+ 
+@@ -612,7 +628,7 @@ fn apply_pbr_lighting(
+             shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+         }
+ 
+-        var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);
++        var light_contrib = lighting::directional_light(i, &sun_input, enable_diffuse) * ramp;
+ 
+         @if(DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES)
+         light_contrib = shadows::cascade_debug_visualization(light_contrib, i, view_z);
+@@ -636,7 +652,10 @@ fn apply_pbr_lighting(
+ 
+         let transmitted_light_contrib =
+             lighting::directional_light(i, &transmissive_lighting_input, enable_diffuse);
+-        transmitted_light += transmitted_light_contrib * transmitted_shadow;
++        // THPG patch: foliage's ramp already holds what comes through from the far side.
++        if !foliage {
++            transmitted_light += transmitted_light_contrib * transmitted_shadow;
++        }
+ }
+     }
+ 
+@@ -693,6 +712,17 @@ fn apply_pbr_lighting(
+ 
      var indirect_light = vec3(0.0f);
      var found_diffuse_indirect = false;
 +    // THPG patch: atlas alpha occludes the sky in enclosed spaces.
@@ -274,22 +332,41 @@ diff --git a/src/render/pbr_functions.wesl b/src/render/pbr_functions.wesl
 +        reflected_bounce = in.lightmap_light * F0 * (1.0 - sky_visibility);
 +    }
 +}
-
+ 
  @if(LIGHTMAP) {
      indirect_light += in.lightmap_light * diffuse_color;
-@@ -740,7 +753,7 @@
-
+@@ -740,7 +770,7 @@ fn apply_pbr_lighting(
+ 
      indirect_light += environment_light.diffuse * diffuse_occlusion;
      if (!use_ssr) {
 -        indirect_light += environment_light.specular * specular_occlusion;
 +        indirect_light += (environment_light.specular * sky_visibility + reflected_bounce) * specular_occlusion;
      }
  }
-
+ 
+@@ -809,8 +839,15 @@ fn apply_pbr_lighting(
+         false,
+     );
+ 
+-    @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+-    transmitted_light += transmitted_environment_light.diffuse * diffuse_transmissive_color;
++@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
++    // THPG patch: indirect light through a lightmapped surface is the lightmap's too, not the open sky's.
++    var through = transmitted_environment_light.diffuse;
++    @if(MAP_LIGHTMAP)
++    if in.map_sky >= 0.0 {
++        through = in.lightmap_light;
++    }
++    transmitted_light += through * diffuse_transmissive_color;
++}
+     @if(STANDARD_MATERIAL_SPECULAR_TRANSMISSION)
+     specular_transmitted_environment_light = transmitted_environment_light.specular * specular_transmissive_color;
+ 
 diff --git a/src/render/pbr_types.wesl b/src/render/pbr_types.wesl
+index 67e1bcc..69cdd7a 100644
 --- a/src/render/pbr_types.wesl
 +++ b/src/render/pbr_types.wesl
-@@ -110,6 +110,8 @@
+@@ -110,6 +110,8 @@ struct PbrInput {
      /// view world position
      V: vec3<f32>,
      lightmap_light: vec3<f32>,
@@ -298,21 +375,22 @@ diff --git a/src/render/pbr_types.wesl b/src/render/pbr_types.wesl
      clearcoat_N: vec3<f32>,
      anisotropy_strength: f32,
      /// These two aren't specific to anisotropy, but we only fill them in if
-@@ -146,6 +148,7 @@
+@@ -146,6 +148,7 @@ fn pbr_input_new() -> PbrInput {
      pbr_input.anisotropy_B = vec3<f32>(0.0);
-
+ 
      pbr_input.lightmap_light = vec3<f32>(0.0);
 +    pbr_input.map_sky = -1.0;
-
+ 
      pbr_input.flags = 0u;
      pbr_input.directional_shadow_factor = 1.0;
 diff --git a/src/transmission/node.rs b/src/transmission/node.rs
+index 7fa9bbe..90f7c94 100644
 --- a/src/transmission/node.rs
 +++ b/src/transmission/node.rs
-@@ -86,8 +86,12 @@
+@@ -86,8 +86,12 @@ pub fn main_transmissive_pass_3d(
                  let pass_span =
                      diagnostics.pass_span(&mut render_pass, "main_transmissive_pass_3d");
-
+ 
 -                if let Some(viewport) = camera.viewport.as_ref() {
 -                    render_pass.set_camera_viewport(viewport);
 +                // THPG patch: transmissive geometry shares the opaque pass's DLSS viewport.
@@ -322,5 +400,5 @@ diff --git a/src/transmission/node.rs b/src/transmission/node.rs
 +                ) {
 +                    render_pass.set_camera_viewport(&viewport);
                  }
-
+ 
                  if let Err(err) =

@@ -202,7 +202,8 @@ impl SceneExport<'_> {
             return None;
         }
         let shader = self.materials[&mk].shader;
-        let [t0, t1, t2, t3] = std::array::from_fn(|k| self.input_uv(rec, Some(shader), k));
+        let [t0, t1, t2, t3] =
+            std::array::from_fn(|k| self.input_uv(rec, Some(shader), self.r.mesh_input(shader, k)));
         let tan = (0..scene::vertex_count(rec))
             .flat_map(|v| [t2[2 * v], t2[2 * v + 1], t3[2 * v], t3[2 * v + 1]])
             .collect();

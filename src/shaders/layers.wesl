@@ -38,7 +38,7 @@ struct LayerParams {
     tint: array<vec4<f32>, 3>,
     // per layer: texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
     layer_alpha: array<vec4<f32>, 3>,
-    // normal map: uv set, scale, enabled
+    // normal map: uv set, scale, enabled; w: glass
     normal: vec4<f32>,
     // the base UV animation (running water sheets), U then V: velocity, amplitude, frequency, phase
     wibble: array<vec4<f32>, 2>,
@@ -320,6 +320,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     // whole draw takes the same path; explicit gradients keep sampling legal there.
     var glaze = 0.0;
     var solid = 0.0;
+    var pane = 0.0;
     for (var i = 0u; i < 3u; i++) {
         let layer = params.layer[i];
         if layer.z < 0.5 {
@@ -340,6 +341,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             solid += w;
         } else if layer.z > 1.5 {
             glaze += 1.0 - clamp(w, 0.0, 1.0);
+            pane += clamp(w, 0.0, 1.0);
             continue;
         }
         colour = mix(colour, srgb_to_linear(texel.rgb) * params.tint[i].rgb, clamp(w, 0.0, 1.0));
@@ -353,6 +355,10 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         alpha *= channel(sample_set(slot, 7u, grads, params.alpha.z, params.alpha.w, mask_uv), params.channels.x);
     }
     alpha = min(alpha * (1.0 + glaze) + solid, 1.0);
+    // the game blends glass in display space, we in linear light, where the same alpha looks far more opaque
+    if params.normal.w > 0.5 {
+        alpha = pow(alpha, 2.2);
+    }
 
 @if(VERTEX_COLORS)
     colour *= in.color.rgb;
@@ -368,6 +374,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         pbr_input.material.emissive.rgb * colour, pbr_input.material.emissive.a);
     // a glazing shader's wall is matte, its glass glossy
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, clamp(solid, 0.0, 1.0));
+    // glazed panes mirror like coated glass, well above clear glass's 4%, or a dark tint leaves them black
+    pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(1.0),
+        clamp(pane * (1.0 - solid), 0.0, 1.0));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

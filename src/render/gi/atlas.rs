@@ -29,6 +29,8 @@ pub(super) type MappedMeshes = Vec<(Entity, Mesh)>;
 
 pub(super) struct Atlas {
     pub triangles: Vec<Triangle>,
+    /// Each triangle's corner normals in world space, packed (`unpack4x8snorm`): the receivers' smooth shading.
+    pub normals: Vec<[u32; 3]>,
     /// The first `casters` triangles are the ray scene, each with its emission (see [`Surface`]).
     pub casters: usize,
     pub emission: Vec<[f32; 4]>,
@@ -46,6 +48,7 @@ pub(super) struct Atlas {
 struct Chart {
     faces: Vec<usize>,
     size: UVec2,
+    smooth: bool,
 }
 
 fn point(t: &Triangle, i: usize) -> Vec3 {
@@ -58,10 +61,44 @@ fn normal(t: &Triangle) -> Vec3 {
         .normalize_or_zero()
 }
 
+/// `unpack4x8snorm`'s inverse.
+fn pack_normal(n: Vec3) -> u32 {
+    let [x, y, z] = (n * 127.0).round().to_array().map(|c| c as i8 as u8);
+    u32::from_le_bytes([x, y, z, 0])
+}
+
+/// The corner normals of a mesh's triangles. A `caster`'s normals that lean away from their face (bad data) give way to
+/// the face's; what rays pass through keeps its own (foliage has its plant's normals).
+fn corner_normals(
+    s: &Surface,
+    faces: &[[u32; 3]],
+    triangles: &[Triangle],
+) -> impl Iterator<Item = [u32; 3]> {
+    let normals = s
+        .mesh
+        .attribute(Mesh::ATTRIBUTE_NORMAL)
+        .and_then(|a| a.as_float3());
+    let to_world = s.transform.matrix3.inverse().transpose();
+    faces.iter().zip(triangles).map(move |(face, t)| {
+        let flat = normal(t);
+        face.map(|i| {
+            let smooth = normals.map_or(flat, |n| {
+                (to_world * Vec3::from(n[i as usize])).normalize_or_zero()
+            });
+            let bad = smooth == Vec3::ZERO || (s.caster && smooth.dot(flat) < 0.2);
+            pack_normal(if bad { flat } else { smooth })
+        })
+    })
+}
+
 /// Cuts a mesh (its triangles start at `base`) into charts, growing each across shared edges with the same facing and
 /// plane, and gives them UVs in texels from the chart's corner.
+///
+/// A smooth-shaded chart puts texel centres on its corners, not padding around them: most are smaller than a texel,
+/// and neighbours must agree at the vertices they share, or each shows as a flat facet.
 fn unwrap(
     triangles: &[Triangle],
+    normals: &[[u32; 3]],
     indices: &[[u32; 3]],
     base: usize,
     uv: &mut [[Vec2; 3]],
@@ -109,6 +146,35 @@ fn unwrap(
             }
             cursor += 1;
         }
+        let smooth = faces.iter().any(|&id| {
+            let flat = pack_normal(normal(&triangles[id]));
+            normals[id].iter().any(|&c| c != flat)
+        });
+        // a lone triangle can be sheared so that all three corners get their own texel
+        if smooth && faces.len() == 1 {
+            let longest = (0..3)
+                .max_by(|&i, &j| {
+                    let edge = |k| point(t, (k + 1) % 3).distance_squared(point(t, (k + 2) % 3));
+                    edge(i).total_cmp(&edge(j))
+                })
+                .unwrap_or(0);
+            let [a, b, c] = [0, 1, 2].map(|k| (longest + k) % 3);
+            let texels = |k| {
+                (point(t, a).distance(point(t, k)) * DENSITY)
+                    .ceil()
+                    .max(1.0)
+            };
+            let size = vec2(texels(b), texels(c));
+            uv[base + start][a] = Vec2::splat(0.5);
+            uv[base + start][b] = vec2(0.5 + size.x, 0.5);
+            uv[base + start][c] = vec2(0.5, 0.5 + size.y);
+            charts.push(Chart {
+                faces,
+                smooth,
+                size: size.as_uvec2() + 1,
+            });
+            continue;
+        }
         // Try all three edge directions to avoid wasting space on diagonal strips.
         let mut best = f32::INFINITY;
         let mut size = UVec2::ZERO;
@@ -127,7 +193,14 @@ fn unwrap(
                     hi = hi.max(p);
                 }
             }
-            let extent = (hi - lo).ceil().max(Vec2::ONE) + 2.0;
+            let span = (hi - lo).ceil().max(Vec2::ONE);
+            let extent = span + if smooth { 1.0 } else { 2.0 };
+            // smooth: stretched from the first texel centre to the last; flat: a texel of padding
+            let (scale, inset) = if smooth {
+                (span / (hi - lo).max(Vec2::splat(1e-6)), 0.5)
+            } else {
+                (Vec2::ONE, 1.0)
+            };
             let area = extent.x * extent.y;
             if area >= best {
                 continue;
@@ -137,14 +210,21 @@ fn unwrap(
             size = if rotate { extent.yx() } else { extent }.as_uvec2();
             for &id in &faces {
                 uv[id] = std::array::from_fn(|k| {
-                    let p = project(point(&triangles[id], k)) - lo + 1.0;
+                    let p = (project(point(&triangles[id], k)) - lo) * scale + inset;
                     if rotate { p.yx() } else { p }
                 });
             }
         }
-        charts.push(Chart { faces, size });
+        charts.push(Chart {
+            faces,
+            size,
+            smooth,
+        });
     }
 }
+
+/// A chart id's bit for a smooth-shaded chart, mirrored in `lightmap.wgsl`.
+const SMOOTH: u32 = 1 << 31;
 
 /// Places the charts in rows, tallest first, moving their UVs. Returns each triangle's chart (from 1, 0: none) and
 /// the atlas's height.
@@ -162,7 +242,7 @@ fn pack(mut charts: Vec<Chart>, uv: &mut [[Vec2; 3]]) -> Result<(Vec<u32>, u32),
             row = 0;
         }
         for face in c.faces {
-            chart[face] = i as u32 + 1;
+            chart[face] = (i as u32 + 1) | if c.smooth { SMOOTH } else { 0 };
             for v in &mut uv[face] {
                 *v += at.as_vec2();
             }
@@ -199,6 +279,7 @@ impl Atlas {
     /// largest texture.
     pub fn build(surfaces: Vec<Surface>, limit: u32) -> Result<(Self, MappedMeshes), String> {
         let mut triangles = Vec::new();
+        let mut normals = Vec::new();
         let mut emission = Vec::new();
         let mut casters = 0;
         let mut uv = Vec::new();
@@ -228,13 +309,14 @@ impl Atlas {
                         .to_array()
                 })
             }));
+            normals.extend(corner_normals(&s, faces, &triangles[first..]));
             if s.caster {
                 casters = triangles.len();
                 emission.resize(casters, s.emission.to_array());
             }
             uv.resize(triangles.len(), [Vec2::ZERO; 3]);
             if s.receiver {
-                unwrap(&triangles, faces, first, &mut uv, &mut charts);
+                unwrap(&triangles, &normals, faces, first, &mut uv, &mut charts);
                 receivers.push((s.entity, s.mesh, first..triangles.len()));
             }
         }
@@ -268,12 +350,14 @@ impl Atlas {
             .collect();
         let mut hash = crc32fast::Hasher::new();
         hash.update(bytemuck::cast_slice(&triangles));
+        hash.update(bytemuck::cast_slice(&normals));
         hash.update(bytemuck::cast_slice(&uv));
         hash.update(bytemuck::cast_slice(&emission));
         hash.update(&(casters as u32).to_le_bytes());
         let atlas = Self {
             bins: bin(&uv, &chart, height),
             triangles,
+            normals,
             emission,
             casters,
             height,

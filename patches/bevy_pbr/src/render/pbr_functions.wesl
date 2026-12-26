@@ -599,10 +599,24 @@ fn apply_pbr_lighting(
         @else   // LIGHTMAP
         let enable_diffuse = true;
 
+        // THPG patch: foliage (the only transmitted shadow receiver) has its plant's normals, not a surface's.
+        // Lambert would cut each plant in two along N.L = 0, so the sun falls on it as if head on, on a gentle
+        // ramp from the sun's side to the far one. Its shadows are offset towards the sun for the same reason.
+        let foliage = (in.flags & MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT) != 0u;
+        var sun_input = lighting_input;
+        var shadow_normal = in.world_normal;
+        var ramp = 1.0;
+        if foliage {
+            let L = view_bindings::lights.directional_lights[i].direction_to_light;
+            sun_input.layers[LAYER_BASE].N = L;
+            shadow_normal = L;
+            ramp = 0.7 + 0.25 * dot(in.N, L);
+        }
+
         var shadow: f32 = 1.0;
         if ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                 && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-            shadow = shadows::fetch_directional_shadow(i, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
+            shadow = shadows::fetch_directional_shadow(i, in.world_position, shadow_normal, view_z, in.frag_coord.xy);
             shadow *= in.directional_shadow_factor;
         }
 
@@ -614,7 +628,7 @@ fn apply_pbr_lighting(
             shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
         }
 
-        var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);
+        var light_contrib = lighting::directional_light(i, &sun_input, enable_diffuse) * ramp;
 
         @if(DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES)
         light_contrib = shadows::cascade_debug_visualization(light_contrib, i, view_z);
@@ -638,7 +652,10 @@ fn apply_pbr_lighting(
 
         let transmitted_light_contrib =
             lighting::directional_light(i, &transmissive_lighting_input, enable_diffuse);
-        transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        // THPG patch: foliage's ramp already holds what comes through from the far side.
+        if !foliage {
+            transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        }
 }
     }
 
@@ -822,8 +839,15 @@ fn apply_pbr_lighting(
         false,
     );
 
-    @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
-    transmitted_light += transmitted_environment_light.diffuse * diffuse_transmissive_color;
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
+    // THPG patch: indirect light through a lightmapped surface is the lightmap's too, not the open sky's.
+    var through = transmitted_environment_light.diffuse;
+    @if(MAP_LIGHTMAP)
+    if in.map_sky >= 0.0 {
+        through = in.lightmap_light;
+    }
+    transmitted_light += through * diffuse_transmissive_color;
+}
     @if(STANDARD_MATERIAL_SPECULAR_TRANSMISSION)
     specular_transmitted_environment_light = transmitted_environment_light.specular * specular_transmissive_color;
 
