@@ -4,11 +4,12 @@
 //! The drone turns inspection off.
 //! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion), see [`tagging`];
-//! - rebuilt normals (N): meshes with normals rebuilt from geometry are purple;
+//! - rebuilt normals (M): meshes with normals rebuilt from geometry are purple;
 //! - portal editor (P): create and edit upright portal pairs, see [`portals`];
 //! - light editor (L): lamps for the baked lighting, see [`lights`];
 //! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`];
-//! - sound box editor (M): boxes with their own ambient loop, see [`sounds`].
+//! - sound box editor (B): boxes with their own ambient loop, see [`sounds`];
+//! - water sound editor (N): points where water is heard, see [`water`].
 
 mod lights;
 mod portals;
@@ -16,6 +17,7 @@ mod report;
 mod select;
 mod sounds;
 mod tagging;
+mod water;
 mod zones;
 
 use bevy::{
@@ -33,15 +35,17 @@ use crate::{
     render::gi::{GiSuppressed, LightsHeld},
     world::{
         self, ShadowProxy, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights,
-        portals::Portals,
+        portals::Portals, water_sounds::WaterSounds,
     },
 };
 
 pub use report::Note;
+pub use water::RadiusEntry;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Inspect>()
         .init_resource::<zones::Picked>()
+        .init_resource::<RadiusEntry>()
         .init_gizmo_group::<InspectGizmos>()
         .add_systems(Startup, (setup, zones::spawn_panel))
         .add_systems(OnEnter(CamMode::Drone), |mut i: ResMut<Inspect>| {
@@ -75,6 +79,12 @@ pub fn plugin(app: &mut App) {
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Sounds)),
                 sounds::draw.after(sounds::edit),
+                water::text_entry,
+                water::edit
+                    .after(water::text_entry)
+                    .run_if(crate::ui::menu::controls_active.or_else(water_typing))
+                    .run_if(in_mode(Mode::Water)),
+                water::draw.after(water::edit),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
@@ -102,6 +112,7 @@ pub fn plugin(app: &mut App) {
                 select::save_edits(Portals::save),
                 select::save_edits(Lights::save),
                 select::save_edits(SoundBoxes::save),
+                select::save_edits(WaterSounds::save),
             )
                 .before(crate::fpv::terminate),
         )
@@ -122,10 +133,11 @@ enum Mode {
     Lights,
     Zones,
     Sounds,
+    Water,
 }
 
 impl Mode {
-    const ALL: [Mode; 7] = [
+    const ALL: [Mode; 8] = [
         Mode::Report,
         Mode::Tagging,
         Mode::Normals,
@@ -133,17 +145,19 @@ impl Mode {
         Mode::Lights,
         Mode::Zones,
         Mode::Sounds,
+        Mode::Water,
     ];
 
     fn key(self) -> KeyCode {
         match self {
             Mode::Report => KeyCode::KeyR,
             Mode::Tagging => KeyCode::KeyT,
-            Mode::Normals => KeyCode::KeyN,
+            Mode::Normals => KeyCode::KeyM,
             Mode::Portals => KeyCode::KeyP,
             Mode::Lights => KeyCode::KeyL,
             Mode::Zones => KeyCode::KeyZ,
-            Mode::Sounds => KeyCode::KeyM,
+            Mode::Sounds => KeyCode::KeyB,
+            Mode::Water => KeyCode::KeyN,
         }
     }
 
@@ -156,7 +170,7 @@ impl Mode {
             Mode::Tagging => {
                 "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  T close"
             }
-            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  N close",
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  M close",
             Mode::Portals => {
                 "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   P Close"
             }
@@ -166,7 +180,10 @@ impl Mode {
             // its panel has its own
             Mode::Zones => "",
             Mode::Sounds => {
-                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   M Close"
+                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   B Close"
+            }
+            Mode::Water => {
+                "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Select   N Close"
             }
         }
     }
@@ -190,6 +207,11 @@ fn inspects_surface(inspect: Res<Inspect>) -> bool {
     )
 }
 
+/// Run condition: a radius is being typed, so the water editor keeps its readout up to date.
+fn water_typing(entry: Res<RadiusEntry>) -> bool {
+    entry.typing()
+}
+
 /// Run condition: the mode is on.
 fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
     move |i: Res<Inspect>| i.mode == Some(mode)
@@ -202,6 +224,7 @@ pub struct Inspect {
     editor: portals::Editor,
     lights: lights::Editor,
     sounds: sounds::Editor,
+    water: water::Editor,
     /// Report mode's 4: the lightmap is hidden until the mode closes.
     hide_gi: bool,
     target: Option<Target>,
@@ -218,6 +241,7 @@ impl Default for Inspect {
             editor: default(),
             lights: default(),
             sounds: default(),
+            water: default(),
             hide_gi: false,
             target: None,
             pick: 0,

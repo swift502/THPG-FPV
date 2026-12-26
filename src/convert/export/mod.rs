@@ -224,6 +224,7 @@ impl<'a> SceneExport<'a> {
             "alternates_dropped",
             "removed",
             "faces_removed",
+            "moved_vertices",
         ]
         .into_iter()
         .map(|k| (k, 0))
@@ -332,6 +333,17 @@ impl<'a> SceneExport<'a> {
                 }
             }
             let mut meshes = self.decode_object(obj, stats);
+            // before faces are removed, which renumbers the triangles
+            for mv in objects
+                .iter()
+                .flat_map(|o| o.moves)
+                .filter(|mv| mv.object.0 == owner)
+            {
+                for m in &mut meshes {
+                    stats["moved_vertices"] +=
+                        m.translate(mv.material.map(|k| k.0), mv.triangles.as_deref(), mv.offset);
+                }
+            }
             for faces in objects
                 .iter()
                 .flat_map(|o| o.faces)

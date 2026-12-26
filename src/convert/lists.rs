@@ -68,6 +68,19 @@ pub struct Faces {
     pub triangles: Vec<usize>,
 }
 
+/// An object, or some of its triangles, shifted by hand. Without `material` and `triangles` the whole object moves,
+/// else the triangles (numbered as in [`Faces`]) of its mesh with that material. A moved triangle takes its vertices
+/// along, and so any other triangle sharing them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Move {
+    pub object: Key,
+    pub material: Option<Key>,
+    pub triangles: Option<Vec<usize>>,
+    /// Metres, added to world positions.
+    pub offset: [f64; 3],
+}
+
 /// Placing node name -> degrees added to its yaw, counter-clockwise seen from above.
 pub type Doors = HashMap<Key, f64>;
 
@@ -116,6 +129,8 @@ pub struct RebuiltNormals {
 pub struct Lists {
     pub objects: IgnoredObjects,
     pub faces: PerZone<Vec<Faces>>,
+    /// `moved_objects.json`: geometry moved out of what it intersects.
+    pub moves: PerZone<Vec<Move>>,
     pub materials: IgnoredMaterials,
     /// `kept_breakables.json`: breakables kept anyway, large windows the drone should not fly through.
     pub breakables: PerZone<Keys>,
@@ -140,6 +155,7 @@ pub fn get() -> &'static Lists {
     LISTS.get_or_init(|| Lists {
         objects: list!("ignored_objects.json"),
         faces: list!("ignored_faces.json"),
+        moves: list!("moved_objects.json"),
         materials: list!("ignored_materials.json"),
         breakables: list!("kept_breakables.json"),
         doors: list!("opened_doors.json"),

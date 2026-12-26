@@ -65,6 +65,40 @@ impl MeshData {
         self.idx.is_empty()
     }
 
+    /// Shifts the vertices of `triangles` (None: all), if the mesh uses material `key` (None: any); returns how many
+    /// it moved.
+    pub fn translate(
+        &mut self,
+        key: Option<u32>,
+        triangles: Option<&[usize]>,
+        offset: [f64; 3],
+    ) -> usize {
+        if key.is_some_and(|k| k != self.key) {
+            return 0;
+        }
+        let mut moved = vec![false; self.p.len() / 3];
+        for (t, tri) in self.idx.as_chunks::<3>().0.iter().enumerate() {
+            if triangles.is_none_or(|list| list.contains(&t)) {
+                for &v in tri {
+                    moved[v as usize] = true;
+                }
+            }
+        }
+        for (p, _) in self
+            .p
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(&moved)
+            .filter(|(_, m)| **m)
+        {
+            for k in 0..3 {
+                p[k] += offset[k];
+            }
+        }
+        moved.iter().filter(|&&m| m).count()
+    }
+
     /// Removes triangles by index (as the exported primitive numbers them) if the mesh uses material `key`; returns
     /// how many it removed.
     pub fn remove_triangles(&mut self, key: u32, triangles: &[usize]) -> usize {

@@ -10,7 +10,7 @@ use memchr::memmem;
 
 use super::{
     io_error,
-    lists::{self, Faces},
+    lists::{self, Faces, Move},
     pak::{be32, le32, pak_files, qbkey},
     qb::{Qb, Struct, Value},
     round, scene,
@@ -46,6 +46,8 @@ pub struct ZoneObjects {
     pub level_objects: HashSet<u32>,
     /// Faces removed by hand (`ignored_faces.json`).
     pub faces: &'static [Faces],
+    /// Geometry moved by hand (`moved_objects.json`).
+    pub moves: &'static [Move],
 }
 
 impl ZoneObjects {
@@ -73,6 +75,7 @@ impl ZoneObjects {
             level_objects: level_objects(nodes),
             removed,
             faces: lists.faces.get(zone).map_or(&[], Vec::as_slice),
+            moves: lists.moves.get(zone).map_or(&[], Vec::as_slice),
         })
     }
 }

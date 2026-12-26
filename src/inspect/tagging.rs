@@ -1,7 +1,7 @@
 //! Tagging mode: material tags (see [`crate::world::tags`]). 1, 2 and 4 toggle no collision, wire and no GI occlusion
 //! on the targeted material, wherever it is used; 3 steps it through high emissive, low emissive and neither. Tagged materials are drawn solid and unlit in the tag's
 //! colour. Collision reloads on a change of the first two, the lightmap on the others.
-//! The same colouring shows meshes with rebuilt normals in purple in N mode.
+//! The same colouring shows meshes with rebuilt normals in purple in M mode.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -170,7 +170,7 @@ impl Tint {
 #[derive(Component)]
 struct Tinted;
 
-/// Colours tagged materials in tagging mode, and meshes with rebuilt normals in N mode.
+/// Colours tagged materials in tagging mode, and meshes with rebuilt normals in M mode.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn tint(
     mut commands: Commands,

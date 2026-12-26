@@ -71,7 +71,7 @@ pub enum MenuState {
     Open,
 }
 
-/// Run condition for the app's key bindings: off while the menu is open, a report note is typed
+/// Run condition for the app's key bindings: off while the menu is open, a report note or radius is typed
 /// or libfpv's overlay has the input.
 pub fn controls_active(
     menu: Res<State<MenuState>>,
@@ -81,11 +81,13 @@ pub fn controls_active(
     *menu.get() == MenuState::Closed && !typing.active() && crate::fpv::overlay_released(overlay)
 }
 
-/// Whether a report note is being typed. Report mode is only in dev builds; otherwise this is always false.
+/// Whether a report note or a water sound's radius is being typed. Both are dev tools; otherwise always false.
 #[derive(SystemParam)]
 pub struct Typing<'w> {
     #[cfg(feature = "dev")]
     note: Res<'w, crate::inspect::Note>,
+    #[cfg(feature = "dev")]
+    radius: Res<'w, crate::inspect::RadiusEntry>,
     #[cfg(not(feature = "dev"))]
     _none: std::marker::PhantomData<&'w ()>,
 }
@@ -94,7 +96,7 @@ impl Typing<'_> {
     pub fn active(&self) -> bool {
         #[cfg(feature = "dev")]
         {
-            self.note.typing()
+            self.note.typing() || self.radius.typing()
         }
         #[cfg(not(feature = "dev"))]
         {
@@ -290,11 +292,12 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
         heading(p, f, "Debug");
         shortcut(p, f, "Report surface or view (free camera)", "R");
         shortcut(p, f, "Tagging mode (free camera)", "T");
-        shortcut(p, f, "Rebuilt normals (free camera)", "N");
+        shortcut(p, f, "Rebuilt normals (free camera)", "M");
         shortcut(p, f, "Zone mode (free camera)", "Z");
         shortcut(p, f, "Portal editor (free camera)", "P");
         shortcut(p, f, "Light editor (free camera)", "L");
-        shortcut(p, f, "Sound boxes (free camera)", "M");
+        shortcut(p, f, "Sound boxes (free camera)", "B");
+        shortcut(p, f, "Water sounds (free camera)", "N");
     }
 }
 

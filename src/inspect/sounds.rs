@@ -1,4 +1,4 @@
-//! The sound box editor (M): boxes where another ambient loop plays (`world::ambience`). 1 sets one
+//! The sound box editor (B): boxes where another ambient loop plays (`world::ambience`). 1 sets one
 //! corner of a new box at the camera, 1 again the opposite one. 2 gives the selected box the next
 //! loop, 3 deletes it. The box around the camera (else the nearest) is selected and Tab cycles.
 

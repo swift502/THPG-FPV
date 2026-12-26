@@ -3,12 +3,13 @@
 //! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
 //! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
 //! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake.
-//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`) and objects that spin ([`SPINNING`]).
+//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`) and objects that spin ([`SPINNING`]).
 
 pub mod ambience;
 pub mod lights;
 pub mod portals;
 pub mod tags;
+pub mod water_sounds;
 pub mod zones;
 
 use std::collections::HashMap;
@@ -40,6 +41,7 @@ pub fn plugin(app: &mut App) {
             tags::plugin,
             zones::plugin,
             ambience::plugin,
+            water_sounds::plugin,
         ))
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
