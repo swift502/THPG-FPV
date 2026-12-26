@@ -31,6 +31,8 @@ const WIBBLE_SHADERS: [u32; 2] = [WATER_SHEET_SHADER, 0xD825B71C];
 const WATER_SHEET_SHADER: u32 = 0xE2D4E7A3;
 /// WATER_SHEET_SHADER's foam sheets draw at this share of the game's alpha, so the white foam stays faint.
 const WIBBLE_ALPHA: f64 = 0.2;
+/// `cutout_glazing`: below the faintest intact pane's alpha (0.23), above a broken one's (0).
+const CUTOUT_GLAZING_CUTOFF: f64 = 0.1;
 
 /// `thpg_layers`: the base, up to 3 layers lerped over it, the alpha factors and the normal map.
 #[derive(Serialize)]
@@ -162,7 +164,10 @@ impl SceneExport<'_> {
             || alpha.vc && self.vertex_alpha.contains(&key)
             || base_alpha && base.soft_alpha(3)
             || soft_mask;
-        if let Some(cutoff) = alpha_cutoff(m.blend, m.alpha_test) {
+        if lists::get().shaders.cutout_glazing.contains(&key) {
+            mat["alphaMode"] = json!("MASK");
+            mat["alphaCutoff"] = json!(CUTOUT_GLAZING_CUTOFF);
+        } else if let Some(cutoff) = alpha_cutoff(m.blend, m.alpha_test) {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(cutoff);
         } else if m.blend == BLEND_ALPHA && fades {
@@ -293,7 +298,9 @@ impl SceneExport<'_> {
             alpha,
             layers,
             normal,
-            glass: lists::get().shaders.glass.contains(&m.shader),
+            // a cut-out pane doesn't blend, so its alpha stays as the game's
+            glass: lists::get().shaders.glass.contains(&m.shader)
+                && !lists::get().shaders.cutout_glazing.contains(&key),
             wibble: WIBBLE_SHADERS.contains(&m.shader).then(|| {
                 std::array::from_fn(|i| {
                     let v = m

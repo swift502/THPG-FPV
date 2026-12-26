@@ -83,6 +83,9 @@ pub struct SpecialShaders {
     pub glass: Keys,
     /// Glazing shaders whose colour layers also add their weight to alpha.
     pub solid_layers: Keys,
+    /// Glazing shells drawn as cut-outs (the Slums blocks): as blends their walls draw out of order. Intact panes are
+    /// solid, broken ones holes.
+    pub cutout_glazing: Keys,
     /// Cut-outs whose mask samples its own, differently tiled UV set. A glTF material has one base colour texture,
     /// so the mask can't be baked in and the plain export skips them.
     pub two_uv_mask: Keys,

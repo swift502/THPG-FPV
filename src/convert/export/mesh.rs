@@ -137,9 +137,10 @@ impl SceneExport<'_> {
                 MeshUvs::Raw => self.raw_uv_mesh(rec, mk),
                 MeshUvs::Plain {
                     diffuse_slot,
+                    input,
                     scale,
                     world_maps,
-                } => self.plain_mesh(rec, mk, diffuse_slot, world_maps, scale),
+                } => self.plain_mesh(rec, mk, diffuse_slot, input, world_maps, scale),
                 MeshUvs::Water => self.water_mesh(rec, mk),
             };
             if let Some(mut mesh) = mesh {
@@ -249,13 +250,14 @@ impl SceneExport<'_> {
         })
     }
 
-    /// A plain material's mesh: UV 0 from the diffuse's set, scaled by `scale`, and UV 1 from the first of the
-    /// `world_maps` last sets.
+    /// A plain material's mesh: UV 0 from the diffuse's set (or recipe input `input`), scaled by `scale`, and UV 1
+    /// from the first of the `world_maps` last sets.
     fn plain_mesh(
         &self,
         rec: &[u8],
         mk: u32,
         diffuse_slot: usize,
+        input: Option<usize>,
         world_maps: Option<usize>,
         scale: f64,
     ) -> Option<MeshData> {
@@ -278,6 +280,10 @@ impl SceneExport<'_> {
         {
             // car paint doesn't multiply by the vertex colours (rainbow data)
             d.col.fill(1.0);
+        }
+        if let Some(k) = input {
+            let shader = self.materials[&mk].shader;
+            d.t0 = self.input_uv(rec, Some(shader), self.r.mesh_input(shader, k));
         }
         let t0 = if scale != 1.0 {
             d.t0.iter().map(|&x| (x as f64 * scale) as f32).collect()

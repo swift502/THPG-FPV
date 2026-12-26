@@ -11,6 +11,17 @@
   "solid_layers": [
     "6c12d228"
   ],
+  "cutout_glazing": [
+    "09acbbbf",
+    "12815538",
+    "972f9631",
+    "4e2e5f0a",
+    "8d9a56c4",
+    "603192f6",
+    "e51f8303",
+    "7b9cae8d",
+    "6531093f"
+  ],
   "two_uv_mask": [
     "e06b5bf4"
   ],

@@ -74,9 +74,11 @@ pub struct MatInfo {
 pub enum MeshUvs {
     /// The recipe's UV sets In.UV0-3 (layered materials).
     Raw,
-    /// UV 0 from the diffuse's slot, scaled; UV 1 from the first of the last `world_maps` sets.
+    /// UV 0 from the diffuse's slot (`input`: from that recipe input instead), scaled; UV 1 from the first of the
+    /// last `world_maps` sets.
     Plain {
         diffuse_slot: usize,
+        input: Option<usize>,
         scale: f64,
         world_maps: Option<usize>,
     },
@@ -90,6 +92,7 @@ impl MatInfo {
             index,
             uvs: MeshUvs::Plain {
                 diffuse_slot: 0,
+                input: None,
                 scale: 1.0,
                 world_maps: None,
             },
@@ -392,6 +395,22 @@ impl SceneExport<'_> {
         Some(info)
     }
 
+    /// A flat tint cut out by a mask on a UV set of its own (white railings): the mask's slot, recipe input and scale.
+    /// The layered material can't draw these: its prepass lacks UV sets 2 and 3, so they'd cast no shadow.
+    fn flat_cutout(&self, m: &Material, base: usize) -> Option<(Arc<Texture>, usize, usize, f64)> {
+        let recipe = self.r.recipes.get(&m.shader)?;
+        let mask = recipe.alpha.mask.as_ref()?;
+        let uv = mask.uv.filter(|&u| u <= 3)?;
+        if recipe.base.slot != base || alpha_cutoff(m.blend, m.alpha_test).is_none() {
+            return None;
+        }
+        let t = self.tex(*m.textures.get(mask.slot)?);
+        let t = t.filter(|t| !t.placeholder())?;
+        let channel = "xyzw".find(mask.ch.as_deref().unwrap_or("x")).unwrap_or(0);
+        let scale = mask.scale.iter().map(|r| r.value(m)).product();
+        Some((t, channel, uv, scale))
+    }
+
     /// A glTF material of the diffuse (tinted, its cut-out mask or car paint baked in), normal map and world map.
     fn plain_material(&mut self, key: u32, m: &Material) -> Option<MatInfo> {
         let roles = self.roles(m);
@@ -444,6 +463,21 @@ impl SceneExport<'_> {
                 && alpha == 1.0;
         let mut alpha_test = if opaque { 0 } else { m.alpha_test };
         let mut mask = None;
+        let cutout = b.filter(|_| flat).and_then(|b| self.flat_cutout(m, b));
+        if let Some((t, channel, ..)) = &cutout {
+            // white, so the factor keeps the tint; alpha from the mask
+            let white = || {
+                let mut px = t.rgba().to_vec();
+                for p in px.chunks_exact_mut(4) {
+                    p.copy_from_slice(&[255, 255, 255, p[*channel]]);
+                }
+                Cow::Owned(px)
+            };
+            let slot = self.r.recipes[&m.shader].alpha.mask.as_ref().unwrap().slot;
+            let suffix = format!("_a{channel}");
+            let index = self.colour_texture(t, &suffix, white, m.address[slot]);
+            mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": index});
+        }
         if let (Some(base), Some(b), false) = (&base, b, flat) {
             if (alpha_test != 0 || m.blend == BLEND_ALPHA) && !base.has_alpha() && !opaque {
                 mask = self.cutout_mask(m, &roles, b);
@@ -521,14 +555,16 @@ impl SceneExport<'_> {
             }
         }
         // UV 0 carries the diffuse, scaled; meshes with a UV set per slot read the diffuse's own
-        let (diffuse_slot, scale) = match b {
-            Some(b) if !flat => (b, self.uv_scale(m, b)),
-            _ => (0, 1.0),
+        let (diffuse_slot, input, scale) = match (b, cutout) {
+            (_, Some((_, _, uv, scale))) => (0, Some(uv), scale),
+            (Some(b), None) if !flat => (b, None, self.uv_scale(m, b)),
+            _ => (0, None, 1.0),
         };
         Some(MatInfo {
             index: Some(self.g.add("materials", mat)),
             uvs: MeshUvs::Plain {
                 diffuse_slot,
+                input,
                 scale,
                 world_maps,
             },
