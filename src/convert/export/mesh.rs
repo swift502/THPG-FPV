@@ -144,6 +144,13 @@ impl SceneExport<'_> {
             };
             if let Some(mut mesh) = mesh {
                 mesh.index = mat.index;
+                if let Some(index) = mat.index
+                    && let Some(m) = self.materials.get(&mk)
+                    && lists::get().shaders.unlit.contains(&m.shader)
+                {
+                    let tint = tint_of(&self.g.list("materials")[index]);
+                    lift_paint(&mut mesh.col, tint);
+                }
                 meshes.push(mesh);
             }
         }
@@ -374,4 +381,31 @@ fn attribute(g: &mut Gltf, v: &[f32], count: usize, ty: &str) -> usize {
         ARRAY_BUFFER,
         0,
     )
+}
+
+/// A plain or layered material's base tint.
+fn tint_of(material: &serde_json::Value) -> [f64; 3] {
+    let tint = material
+        .pointer("/extras/thpg_layers/base/tint")
+        .or_else(|| material.pointer("/pbrMetallicRoughness/baseColorFactor"));
+    std::array::from_fn(|k| tint.and_then(|t| t[k].as_f64()).unwrap_or(1.0))
+}
+
+/// Unlit shaders' vertex colours are painted shading too, which we'd apply on top of our lighting. Where tint times
+/// vertex colour is darker than `PAINT_FLOOR` (linear luminance), the vertex colour is brightened up to it, at most
+/// `PAINT_LIFT` times. Taken together, so hues stay: some tints and vertex colours cancel out.
+fn lift_paint(colours: &mut [f32], tint: [f64; 3]) {
+    const PAINT_FLOOR: f64 = 0.5;
+    const PAINT_LIFT: f64 = 4.6;
+    for c in colours.as_chunks_mut::<4>().0 {
+        let painted: f64 = [0.2126, 0.7152, 0.0722]
+            .iter()
+            .enumerate()
+            .map(|(k, w)| w * tint[k] * f64::from(c[k]))
+            .sum();
+        let lift = (PAINT_FLOOR / painted.max(1e-6)).clamp(1.0, PAINT_LIFT);
+        for v in &mut c[..3] {
+            *v *= lift as f32;
+        }
+    }
 }

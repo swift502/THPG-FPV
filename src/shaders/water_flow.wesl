@@ -60,6 +60,8 @@ const TINT: vec3<f32> = vec3(0.92, 0.97, 1.0);
 const SLOPE: f32 = 0.1;
 // screen-space offset of the scene behind per unit of normal tilt
 const REFRACTION: f32 = 0.04;
+// the share of its reflections a vertical sheet keeps
+const STEEP_MIRROR: f32 = 0.15;
 
 // Normal mapping without vertex tangents: the tangent frame from screen-space derivatives (layers.wesl).
 fn perturb_normal(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, tn: vec3<f32>) -> vec3<f32> {
@@ -213,6 +215,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
     }
 }
+
+    // falling water is a thin, broken sheet: the steeper, the less it mirrors and the more shows through
+    let mirror = mix(STEEP_MIRROR, 1.0, abs(pbr.world_normal.y));
+    lit = vec4(mix(behind * TINT, lit.rgb, mirror), lit.a);
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, lit);

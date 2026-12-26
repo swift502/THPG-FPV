@@ -128,6 +128,10 @@ fn receiver(index: u32) -> Receiver {
     // denoise with, and their own noise would show each face.
     let at = bitcast<vec3u>(vec3i(round(pos * 32.0)));
     let seed = at.x * 1664525u ^ at.y * 2246822519u ^ at.z * 3266489917u;
+    // nothing rays pass through faces down: a plant's lower normals would look into the void under the soil
+    if s.x >= settings.casters {
+        facing = normalize(vec3f(facing.x, max(facing.y, 0.0) + 0.001, facing.z));
+    }
     // a surface rays pass through may face either way
     let plane = select(facing, face, s.x < settings.casters);
     return Receiver(start, facing, plane, seed, s.x >= settings.casters);
