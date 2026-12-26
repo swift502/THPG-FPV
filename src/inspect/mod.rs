@@ -7,12 +7,14 @@
 //! - rebuilt normals (N): meshes with normals rebuilt from geometry are purple;
 //! - portal editor (P): create and edit upright portal pairs, see [`portals`];
 //! - light editor (L): lamps for the baked lighting, see [`lights`];
-//! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`].
+//! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`];
+//! - sound box editor (M): boxes with their own ambient loop, see [`sounds`].
 
 mod lights;
 mod portals;
 mod report;
 mod select;
+mod sounds;
 mod tagging;
 mod zones;
 
@@ -29,7 +31,10 @@ use bevy::{
 use crate::{
     fpv::drone::CamMode,
     render::gi::{GiSuppressed, LightsHeld},
-    world::{self, ShadowProxy, ZoneMesh, ZoneName, lights::Lights, portals::Portals},
+    world::{
+        self, ShadowProxy, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights,
+        portals::Portals,
+    },
 };
 
 pub use report::Note;
@@ -66,6 +71,10 @@ pub fn plugin(app: &mut App) {
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Lights)),
                 lights::draw.after(lights::edit),
+                sounds::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Sounds)),
+                sounds::draw.after(sounds::edit),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
@@ -92,6 +101,7 @@ pub fn plugin(app: &mut App) {
             (
                 select::save_edits(Portals::save),
                 select::save_edits(Lights::save),
+                select::save_edits(SoundBoxes::save),
             )
                 .before(crate::fpv::terminate),
         )
@@ -111,16 +121,18 @@ enum Mode {
     Portals,
     Lights,
     Zones,
+    Sounds,
 }
 
 impl Mode {
-    const ALL: [Mode; 6] = [
+    const ALL: [Mode; 7] = [
         Mode::Report,
         Mode::Tagging,
         Mode::Normals,
         Mode::Portals,
         Mode::Lights,
         Mode::Zones,
+        Mode::Sounds,
     ];
 
     fn key(self) -> KeyCode {
@@ -131,6 +143,7 @@ impl Mode {
             Mode::Portals => KeyCode::KeyP,
             Mode::Lights => KeyCode::KeyL,
             Mode::Zones => KeyCode::KeyZ,
+            Mode::Sounds => KeyCode::KeyM,
         }
     }
 
@@ -152,6 +165,9 @@ impl Mode {
             }
             // its panel has its own
             Mode::Zones => "",
+            Mode::Sounds => {
+                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   M Close"
+            }
         }
     }
 
@@ -185,6 +201,7 @@ pub struct Inspect {
     mode: Option<Mode>,
     editor: portals::Editor,
     lights: lights::Editor,
+    sounds: sounds::Editor,
     /// Report mode's 4: the lightmap is hidden until the mode closes.
     hide_gi: bool,
     target: Option<Target>,
@@ -200,6 +217,7 @@ impl Default for Inspect {
             mode: starts_in_report().then_some(Mode::Report),
             editor: default(),
             lights: default(),
+            sounds: default(),
             hide_gi: false,
             target: None,
             pick: 0,

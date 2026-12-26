@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["free_camera", "audio", "ktx2", "zstd_rust", "dlss"] }
+bevy = { version = "0.20.1", features = ["free_camera", "audio", "mp3", "ktx2", "zstd_rust", "dlss"] }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan"] }
 bytemuck = { version = "1", features = ["derive"] }
 crc32fast = "1"

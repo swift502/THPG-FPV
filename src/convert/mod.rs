@@ -4,7 +4,7 @@
 //! `config.ini`, see `config`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
 //! Converts every world segment (zone with a LOD shell) and the zones that are part of one (replacing `assets/` when
 //! done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
-//! and `textures/`. See AGENTS.md "Conversion".
+//! and `textures/`, and the environmental sounds in `assets/sounds/`. See AGENTS.md "Conversion".
 
 mod export;
 mod foliage;
@@ -17,6 +17,7 @@ mod qb;
 mod recipes;
 mod rules;
 mod scene;
+mod sounds;
 mod textures;
 
 use std::{
@@ -146,6 +147,9 @@ struct ZoneEntry {
     /// The segment a zone without a LOD shell is part of (see PART_OF).
     #[serde(skip_serializing_if = "Option::is_none")]
     lod_parent: Option<&'static str>,
+    /// A segment's ambient loop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ambience: Option<String>,
     /// The scene's origin: the centre of the segment's full-detail bounds.
     center: [f64; 3],
     /// Horizontal half-diagonal of the full-detail bounds: the app keeps full detail within this distance (+ margin).
@@ -191,6 +195,7 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<Zon
         occluders: rules::occluders(&nodes),
         collision,
         lod_parent: None,
+        ambience: sounds::ambience(zone),
         center,
         radius: 0.0,
         lod_glb: None,
@@ -236,6 +241,7 @@ pub fn convert(
         data_dir,
         out: opts.out.clone(),
     };
+    sounds::export(&shared.data_dir, &shared.out)?;
     let done = AtomicUsize::new(0);
     let run = |zone: &String, parent: Option<&ZoneEntry>| -> Result<ZoneEntry, String> {
         let t = Instant::now();

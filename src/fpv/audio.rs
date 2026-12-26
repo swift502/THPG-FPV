@@ -26,18 +26,30 @@ pub fn plugin(app: &mut App) {
 
 #[derive(Resource)]
 pub struct AudioSettings {
-    /// Master volume, 0..1.
+    /// Overall volume, 0..1, over the two below.
     pub volume: f32,
+    /// The drone's sound, 0..1.
+    pub drone: f32,
+    /// The areas' ambient loops (`world/ambience.rs`), 0..1 of their `MAX_GAIN`.
+    pub environment: f32,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { volume: 1.0 }
+        Self {
+            volume: 1.0,
+            drone: 1.0,
+            environment: 1.0,
+        }
     }
 }
 
 #[derive(Asset, TypePath)]
 struct FpvSound;
+
+/// On the player of libfpv's sound.
+#[derive(Component)]
+struct DronePlayer;
 
 impl Decodable for FpvSound {
     type Decoder = FpvVoice;
@@ -103,7 +115,7 @@ fn start(mut commands: Commands, mut sounds: ResMut<Assets<FpvSound>>, fpv: Res<
     fpv::check("audio", unsafe {
         (api.audio_configure)(RATE, CHANNELS as u32)
     });
-    commands.spawn(AudioPlayer(sounds.add(FpvSound)));
+    commands.spawn((DronePlayer, AudioPlayer(sounds.add(FpvSound))));
 }
 
 /// Our volume and muting go on the player, leaving libfpv's own mix (motors, beeps, wind; set in F8) alone.
@@ -111,10 +123,14 @@ fn volume(
     settings: Res<AudioSettings>,
     mode: Res<State<CamMode>>,
     menu: Res<State<MenuState>>,
-    mut sinks: Query<&mut AudioSink>,
+    mut sinks: Query<&mut AudioSink, With<DronePlayer>>,
 ) {
     let on = *mode.get() == CamMode::Drone && *menu.get() == MenuState::Closed;
-    let volume = Volume::Linear(if on { settings.volume } else { 0.0 });
+    let volume = Volume::Linear(if on {
+        settings.volume * settings.drone
+    } else {
+        0.0
+    });
     for mut sink in &mut sinks {
         if sink.volume() != volume {
             sink.set_volume(volume);

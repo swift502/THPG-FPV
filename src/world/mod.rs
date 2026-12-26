@@ -3,8 +3,9 @@
 //! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
 //! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
 //! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake.
-//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]) and objects that spin ([`SPINNING`]).
+//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`) and objects that spin ([`SPINNING`]).
 
+pub mod ambience;
 pub mod lights;
 pub mod portals;
 pub mod tags;
@@ -34,7 +35,12 @@ use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .insert_resource(lights::Lights::load())
-        .add_plugins((portals::plugin, tags::plugin, zones::plugin))
+        .add_plugins((
+            portals::plugin,
+            tags::plugin,
+            zones::plugin,
+            ambience::plugin,
+        ))
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
         .add_systems(Startup, spawn_zones.after(crate::ui::menu::load_settings))
@@ -62,6 +68,8 @@ pub struct ZoneEntry {
     /// The world segment this zone is part of: it draws as that segment does,
     /// and its LOD shell stands in for this zone too.
     pub lod_parent: Option<String>,
+    /// The segment's ambient loop.
+    pub ambience: Option<String>,
 }
 
 fn load_manifest() -> WorldManifest {

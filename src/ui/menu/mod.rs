@@ -234,7 +234,9 @@ fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     slider(p, f, Setting::SunElevation, "Sun elevation");
     button_row(p, f, Action::ResetSun, "Sun position", "Reset");
     heading(p, f, "Audio");
-    slider(p, f, Setting::Volume, "Volume");
+    slider(p, f, Setting::Volume, "Overall volume");
+    slider(p, f, Setting::DroneVolume, "Drone volume");
+    slider(p, f, Setting::EnvironmentVolume, "Environment volume");
     heading(p, f, "Other");
     toggle(p, f, Setting::ShowFps, "Show FPS");
     toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
@@ -292,6 +294,7 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
         shortcut(p, f, "Zone mode (free camera)", "Z");
         shortcut(p, f, "Portal editor (free camera)", "P");
         shortcut(p, f, "Light editor (free camera)", "L");
+        shortcut(p, f, "Sound boxes (free camera)", "M");
     }
 }
 

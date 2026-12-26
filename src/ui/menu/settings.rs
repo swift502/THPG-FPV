@@ -47,6 +47,8 @@ pub(crate) enum Setting {
     ShowFps,
     ShowBake,
     Volume,
+    DroneVolume,
+    EnvironmentVolume,
     VideoEffect,
     WireCollision,
 }
@@ -77,7 +79,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 20] = [
+    pub const ALL: [Setting; 22] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
@@ -96,6 +98,8 @@ impl Setting {
         Setting::ShowFps,
         Setting::ShowBake,
         Setting::Volume,
+        Setting::DroneVolume,
+        Setting::EnvironmentVolume,
         Setting::VideoEffect,
         Setting::WireCollision,
     ];
@@ -159,6 +163,8 @@ impl Setting {
             Setting::ShowFps => ("show_fps", None, Toggle),
             Setting::ShowBake => ("show_bake", None, Toggle),
             Setting::Volume => ("volume", None, PERCENT),
+            Setting::DroneVolume => ("drone_volume", None, PERCENT),
+            Setting::EnvironmentVolume => ("environment_volume", None, PERCENT),
             Setting::VideoEffect => (
                 "video_effect",
                 None,
@@ -331,6 +337,8 @@ impl Settings<'_> {
             Setting::ShowFps => Bool(self.hud.fps),
             Setting::ShowBake => Bool(self.hud.bake),
             Setting::Volume => Number(self.audio.volume),
+            Setting::DroneVolume => Number(self.audio.drone),
+            Setting::EnvironmentVolume => Number(self.audio.environment),
             Setting::VideoEffect => Choice(index(&VIDEO_EFFECTS, &*self.video)),
             Setting::WireCollision => Bool(self.drone.wire_collision),
         }
@@ -375,6 +383,8 @@ impl Settings<'_> {
             (Setting::ShowFps, Bool(on)) => put!(self.hud.fps, on),
             (Setting::ShowBake, Bool(on)) => put!(self.hud.bake, on),
             (Setting::Volume, Number(v)) => put!(self.audio.volume, v),
+            (Setting::DroneVolume, Number(v)) => put!(self.audio.drone, v),
+            (Setting::EnvironmentVolume, Number(v)) => put!(self.audio.environment, v),
             (Setting::VideoEffect, Choice(i)) => put!(*self.video, VIDEO_EFFECTS[i]),
             (Setting::WireCollision, Bool(on)) => put!(self.drone.wire_collision, on),
             _ => {}

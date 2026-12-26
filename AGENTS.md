@@ -8,7 +8,7 @@ The map is converted from the user's own copy of the game by the app's converter
 
 The release is one exe on GitHub Releases, built from main and published by the Publish release workflow (`.github/workflows/release.yml`, run by hand with a version like `v0.1.0`). Run without arguments it opens the launcher (`src/setup/launcher.rs`): pick the game folder, then one button: Build (downloads the pinned libfpv and converts the map, only whichever isn't ready, each from scratch) until setup is complete, then Play (checks setup again, then starts the exe again with `--play`; a missing piece shows an error and brings back Build). `--play` goes straight into the game, or to the launcher while setup is incomplete.
 - It is a Windows GUI program (no console window); from a terminal it writes to the terminal's console (`attach_console` in `src/main.rs`).
-- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun, GI settings and lamps, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
+- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map and sounds), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun, GI settings and lamps, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
 - **Don't introduce migration code unless explicitly asked** When a format changes, change the code and update the user's own files to match. No migration, compatibility or auto-wipe code.
@@ -80,6 +80,7 @@ src/                  Bevy app
   setup/              mod.rs: setup steps: map conversion and swap, libfpv download and install, readiness
     launcher.rs       the launcher window (pause menu style, own title bar, DWM rounded corners): game folder, requirement checks, Build / Play, a ... menu (desktop shortcut, Uninstall: deletes assets\ and libfpv\)
   world/              mod.rs: loads assets/world.json, spawns zones and gives their meshes the final materials (`MapSurface`, `MapMaterials`), lists placed meshes (`SceneMeshes`), unlit view (`THPG_UNLIT`)
+    ambience.rs       the ambient loop where the camera is, crossfaded: a sound box's (data/sound_boxes.json), else its segment's (world.json's `ambience`)
     tags.rs           material tags, `Tagged<T>`: no collision, wire, emissive, no GI occlusion (data/*.json)
     portals.rs        paired portals (data/portals.json) and free camera travel
     lights.rs         hand-placed lamps (data/lights.json), which exist only in the baked lightmap
@@ -105,13 +106,14 @@ src/                  Bevy app
     hud.rs            FPS readout, free camera label, GI bake progress bar
     window_icon.rs    window icon (title bar, taskbar) from the exe's icon resource
     menu/             Esc pause menu (tabs General, Display, Graphics, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
-  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); tagging.rs: tagging mode (T) and rebuilt normals (N); portals.rs: portal editor (P); lights.rs: light editor (L); zones.rs: zone mode (Z); select.rs: what the portal and light editors share
+  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); tagging.rs: tagging mode (T) and rebuilt normals (N); portals.rs: portal editor (P); lights.rs: light editor (L); zones.rs: zone mode (Z); sounds.rs: sound box editor (M); select.rs: what the editors share
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
     pak.rs            PAK archives, QB checksums
     qb.rs             QB reader (node arrays)
     textures.rs       .tex / .tvx, DXT decoding, KTX2 writing (mip chain, zstd)
     scene.rs          .scn materials and scene objects, .scv meshes
+    sounds.rs         environmental sounds from the game's banks -> sounds/<group>/*.mp3, and which loop each segment plays
     havok.rs          static Havok collision (.hkc) -> <zone>.col (written, not used by the app yet)
     gltf.rs           .glb writer
     lists.rs          the hand-picked lists (data/*.json, see Which objects exist)
@@ -120,7 +122,7 @@ src/                  Bevy app
     export/           zone -> glTF export: mod.rs (objects, nodes, props), material.rs (plain materials), layered.rs (recipe materials), mesh.rs (meshes)
     foliage.rs        foliage normals: each plant's cards get an ellipsoid's normals
     normals.rs        rebuilds normals with 60° smoothing for the objects in data/rebuilt_normals.json
-data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, emissive_low.json, no_gi_occlusion.json, portals.json, lights.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, opened_doors.json, special_shaders.json, rebuilt_normals.json. Generated: shader_recipes.json
+data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, emissive_low.json, no_gi_occlusion.json, portals.json, lights.json, sound_boxes.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, opened_doors.json, special_shaders.json, rebuilt_normals.json. Generated: shader_recipes.json
                       icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
 patches/              vendored crates, see Patched crates
@@ -138,7 +140,7 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | --- | --- |
 | Space | switch drone / free camera (the app starts in drone mode) |
 | R | respawn the drone at its launch point |
-| R, T, N, P, L, Z | free camera, dev builds: reports, tagging, rebuilt normals (purple), portal editor, light editor, zone mode. Each turns its mode on / off or switches from another; the drone turns it off |
+| R, T, N, P, L, Z, M | free camera, dev builds: reports, tagging, rebuilt normals (purple), portal editor, light editor, zone mode, sound boxes. Each turns its mode on / off or switches from another; the drone turns it off |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
@@ -172,6 +174,10 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 - `patches/bevy_post_process` (0.20.1): bloom applies its threshold per sample before the first downsample's firefly (Karis) average (`src/bloom/bloom.wesl`); otherwise the average caps the sun near the sky's brightness and no threshold separates them. The first downsample also clamps to 0, not Bevy's 0.0001 floor, which added a haze to the whole image whatever the threshold, visible in dark scenes.
 
 The DLSS viewport also applies to the transmission pass (`bevy_pbr/src/transmission/node.rs`). Motion blur scales its depth and velocity lookups to that viewport after upscaling (`bevy_post_process/src/motion_blur/`).
+
+## Sound
+
+The drone's sound is libfpv's (`fpv/audio.rs`). Each world segment also has an ambient loop (`world/ambience.rs`), picked by name in `convert/sounds.rs`; the game's own assignment isn't read. Sound boxes override it: M in free camera (dev builds; `inspect/sounds.rs`) draws them (1 at each of two opposite corners), 2 gives the box the next loop in `sounds\ambience`, 3 deletes it; saved to `data/sound_boxes.json`, the first box around the camera wins. The converter writes every environmental candidate to `assets\sounds\<group>\` (ambience, water, wind_rain, animals, machines, city_oneshots) from `STREAMS/STREAMALL.FSB.PS3` and `ZONES/GLOBAL_SFX_VRAM.PAK.PS3` (FSB3 holding MP3; names are cut at 30 characters). Only `ambience` is played so far; trim the export to the sounds in use once the list is settled. Nothing in either bank is named for leaves. The menu's Overall volume scales Drone volume and Environment volume.
 
 ## Reports
 
