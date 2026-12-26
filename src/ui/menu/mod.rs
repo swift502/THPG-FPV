@@ -268,13 +268,6 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
         slider(group, f, Setting::DlssSharpness, "DLSS sharpness");
     });
     dropdown(p, f, Setting::GiRays, "Global illumination");
-    slider(p, f, Setting::GiDenoisePasses, "Denoising passes");
-    slider(p, f, Setting::EmissiveStrength, "High emissive strength");
-    slider(p, f, Setting::LowEmissiveStrength, "Low emissive strength");
-    slider(p, f, Setting::PointLightStrength, "Point light intensity");
-    slider(p, f, Setting::PointLightRadius, "Light size");
-    slider(p, f, Setting::SpotLightStrength, "Spot light intensity");
-    slider(p, f, Setting::SpotAngle, "Spot light angle");
     dropdown(p, f, Setting::ShadowCascades, "Shadows");
     dropdown(p, f, Setting::Water, "Water");
     dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");

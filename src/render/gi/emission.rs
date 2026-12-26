@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{gltf::GltfMaterialName, prelude::*};
 
-use super::GiSettings;
+use super::LOW_EMISSIVE_STRENGTH;
 use crate::world::{
     MapMaterials, MapSurface,
     tags::{Emissive, LowEmissive, Tagged},
@@ -21,13 +21,12 @@ pub(super) struct Original {
 pub(super) fn apply(
     high: Res<Tagged<Emissive>>,
     low: Res<Tagged<LowEmissive>>,
-    settings: Res<GiSettings>,
     surfaces: Query<(&GltfMaterialName, &MapSurface)>,
     added: Query<(), Added<MapSurface>>,
     mut originals: Local<HashMap<MapSurface, Original>>,
     mut materials: MapMaterials,
 ) {
-    if !high.is_changed() && !low.is_changed() && !settings.is_changed() && added.is_empty() {
+    if !high.is_changed() && !low.is_changed() && added.is_empty() {
         return;
     }
     let mut seen = HashSet::new();
@@ -46,7 +45,7 @@ pub(super) fn apply(
                         exposure: mat.emissive_exposure_weight,
                     });
                 let tint = mat.base_color.to_linear();
-                let strength = settings.low_emissive_strength;
+                let strength = LOW_EMISSIVE_STRENGTH;
                 mat.emissive = LinearRgba::rgb(
                     tint.red * strength,
                     tint.green * strength,

@@ -328,13 +328,6 @@ impl Baker {
         *settings = GiSettings {
             enabled: true,
             rays: saved.rays,
-            denoise_passes: saved.denoise_passes,
-            emissive_strength: saved.emissive_strength,
-            low_emissive_strength: saved.low_emissive_strength,
-            spot_angle: saved.spot_angle,
-            point_light_strength: saved.point_light_strength,
-            spot_light_strength: saved.spot_light_strength,
-            point_light_radius: saved.point_light_radius,
         };
         self.replay = Some(path.to_owned());
         self.due = Some(0.0);

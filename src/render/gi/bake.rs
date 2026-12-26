@@ -544,7 +544,7 @@ mod tests {
     use super::*;
     use crate::render::{
         gi::{
-            GI_RAYS, MAX_DENOISE_PASSES,
+            DENOISE_PASSES, GI_RAYS,
             atlas::{pitch, tests::panel},
             geometry::{Surface, emitter},
             inputs::GpuLight,
@@ -667,7 +667,7 @@ mod tests {
             let Some(gpu) = gpu(features) else { continue };
             check_emission(&gpu);
             check_lights(&gpu);
-            for passes in 1..=MAX_DENOISE_PASSES {
+            for passes in 1..=DENOISE_PASSES {
                 let pixels = gpu
                     .bake(&atlas, &inputs(UP, 256, passes, 0.0), &Control::default())
                     .unwrap();

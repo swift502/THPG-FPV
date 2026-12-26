@@ -174,9 +174,9 @@ impl Default for DisplaySettings {
             vsync: false,
             fps_cap: env::parse("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
-            dlss_mode: DlssPerfQualityMode::Balanced,
-            dlss_sharpness: 0.5,
-            shadow_cascades: env::parse("THPG_CASCADES").unwrap_or(3),
+            dlss_mode: DlssPerfQualityMode::Quality,
+            dlss_sharpness: 0.8,
+            shadow_cascades: env::parse("THPG_CASCADES").unwrap_or(4),
             motion_blur: 0.0,
             min_exposure: DEFAULT_MIN_EXPOSURE,
         }

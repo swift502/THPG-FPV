@@ -7,7 +7,7 @@
 use bevy::{pbr::MAP_LIGHT_UV, platform::collections::HashMap, prelude::*};
 use rayon::prelude::*;
 
-use super::{MAX_DENOISE_PASSES, geometry::Surface};
+use super::{DENOISE_PASSES, geometry::Surface};
 
 /// Lightmap texels per metre, shared by every zone.
 const DENSITY: f32 = 2.0;
@@ -345,7 +345,7 @@ fn pack(mut charts: Vec<Chart>, uv: &mut [[Vec2; 3]]) -> Result<(Vec<u32>, u32),
 /// The triangles each tile needs: with the charts' padding and the widest filter's overlap, so every pass count can
 /// use them.
 fn bin(uv: &[[Vec2; 3]], chart: &[u32], height: u32) -> Vec<Vec<u32>> {
-    let margin = (MAX_DENOISE_PASSES + 1) as f32;
+    let margin = (DENOISE_PASSES + 1) as f32;
     let last = vec2(WIDTH as f32, height as f32) - 1.0;
     let mut bins = vec![Vec::new(); (COLUMNS * (height / TILE)) as usize];
     for (i, &[a, b, c]) in uv.iter().enumerate() {
@@ -607,7 +607,7 @@ pub(super) mod tests {
     #[test]
     fn neighbouring_tiles_share_filter_samples() {
         let (atlas, _) = Atlas::build(vec![panel(0., 40., true)], WIDTH).unwrap();
-        for passes in 1..=MAX_DENOISE_PASSES {
+        for passes in 1..=DENOISE_PASSES {
             let left = atlas.raster(0, passes);
             let right = atlas.raster(1, passes);
             let stride = pitch(passes) as usize;

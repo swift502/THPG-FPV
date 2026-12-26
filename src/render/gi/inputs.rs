@@ -5,8 +5,11 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 use bytemuck::{Pod, Zeroable};
 
+#[cfg(feature = "dev")]
+use super::GI_RAYS;
 use super::{
-    GiSettings,
+    DENOISE_PASSES, EMISSIVE_STRENGTH, GiSettings, LIGHT_RADIUS, LOW_EMISSIVE_STRENGTH,
+    POINT_LIGHT_STRENGTH, SPOT_ANGLE, SPOT_LIGHT_STRENGTH,
     atlas::{Atlas, WIDTH},
 };
 use crate::{render::sky::SunAngles, world::lights::Light};
@@ -46,13 +49,13 @@ impl Inputs {
         Self {
             sun,
             rays: settings.rays,
-            denoise_passes: settings.denoise_passes,
-            emissive_strength: settings.emissive_strength,
-            low_emissive_strength: settings.low_emissive_strength,
-            spot_angle: settings.spot_angle,
-            point_light_strength: settings.point_light_strength,
-            spot_light_strength: settings.spot_light_strength,
-            point_light_radius: settings.point_light_radius,
+            denoise_passes: DENOISE_PASSES,
+            emissive_strength: EMISSIVE_STRENGTH,
+            low_emissive_strength: LOW_EMISSIVE_STRENGTH,
+            spot_angle: SPOT_ANGLE,
+            point_light_strength: POINT_LIGHT_STRENGTH,
+            spot_light_strength: SPOT_LIGHT_STRENGTH,
+            point_light_radius: LIGHT_RADIUS,
             lights,
         }
     }
@@ -103,46 +106,28 @@ pub(super) struct Key {
 
 #[cfg(feature = "dev")]
 impl Key {
-    /// The inputs it was made from, if the settings allow them. The key only has a hash of the lights: none here.
+    /// The inputs it was made from, as far as they can be chosen: a bake made with other constants won't match them.
+    /// The key only has a hash of the lights: none here.
     pub fn inputs(&self) -> Option<Inputs> {
-        use super::{
-            GI_RAYS, MAX_DENOISE_PASSES, MAX_EMISSIVE_STRENGTH, MAX_LIGHT_RADIUS,
-            MAX_LIGHT_STRENGTH, SPOT_ANGLES,
-        };
-
-        (self.azimuth.is_finite()
+        let known = self.azimuth.is_finite()
             && self.elevation.is_finite()
             && self.width == WIDTH
-            && GI_RAYS.contains(&self.rays)
-            && (1..=MAX_DENOISE_PASSES).contains(&self.denoise_passes)
-            && (0.0..=MAX_EMISSIVE_STRENGTH).contains(&self.emissive_strength)
-            && (0.0..=MAX_EMISSIVE_STRENGTH).contains(&self.low_emissive_strength)
-            && SPOT_ANGLES.contains(&self.spot_angle)
-            && (0.0..=MAX_LIGHT_STRENGTH).contains(&self.point_light_strength)
-            && (0.0..=MAX_LIGHT_STRENGTH).contains(&self.spot_light_strength)
-            && (0.0..=MAX_LIGHT_RADIUS).contains(&self.point_light_radius))
-        .then_some(Inputs {
-            sun: SunAngles {
-                azimuth: self.azimuth,
-                elevation: self.elevation,
-            },
+            && GI_RAYS.contains(&self.rays);
+        let sun = SunAngles {
+            azimuth: self.azimuth,
+            elevation: self.elevation,
+        };
+        let settings = GiSettings {
+            enabled: true,
             rays: self.rays,
-            denoise_passes: self.denoise_passes,
-            emissive_strength: self.emissive_strength,
-            low_emissive_strength: self.low_emissive_strength,
-            spot_angle: self.spot_angle,
-            point_light_strength: self.point_light_strength,
-            spot_light_strength: self.spot_light_strength,
-            point_light_radius: self.point_light_radius,
-            lights: Default::default(),
-        })
+        };
+        known.then(|| Inputs::new(sun, &settings, Default::default()))
     }
 }
 
 #[cfg(all(test, feature = "dev"))]
 mod tests {
     use super::*;
-    use crate::render::gi::{GI_RAYS, MAX_DENOISE_PASSES};
 
     #[test]
     fn keys_give_back_the_inputs_of_every_preset() {
@@ -153,14 +138,9 @@ mod tests {
         );
         let saved = |inputs: &Inputs| inputs.key_for(7296, 123).inputs();
         for rays in GI_RAYS {
-            for denoise_passes in 1..=MAX_DENOISE_PASSES {
-                inputs.rays = rays;
-                inputs.denoise_passes = denoise_passes;
-                assert!(saved(&inputs) == Some(inputs.clone()));
-            }
+            inputs.rays = rays;
+            assert!(saved(&inputs) == Some(inputs.clone()));
         }
-        inputs.emissive_strength = 7500.0;
-        assert!(saved(&inputs) == Some(inputs.clone()));
         inputs.rays = 0;
         assert!(saved(&inputs).is_none());
     }

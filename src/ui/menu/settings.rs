@@ -18,10 +18,7 @@ use crate::{
         AntiAliasing, DEFAULT_EV, DEFAULT_MIN_EXPOSURE, DisplaySettings, ExposureCompensation,
         WindowChoice,
     },
-    render::gi::{
-        GI_RAYS, GiSettings, MAX_DENOISE_PASSES, MAX_EMISSIVE_STRENGTH, MAX_LIGHT_RADIUS,
-        MAX_LIGHT_STRENGTH, SPOT_ANGLES,
-    },
+    render::gi::{GI_RAYS, GiSettings},
     render::sky::SunAngles,
     render::water::WaterQuality,
     screenshot::ScreenshotRequest,
@@ -42,13 +39,6 @@ pub(crate) enum Setting {
     ShadowCascades,
     Water,
     GiRays,
-    GiDenoisePasses,
-    EmissiveStrength,
-    LowEmissiveStrength,
-    SpotAngle,
-    PointLightStrength,
-    SpotLightStrength,
-    PointLightRadius,
     Exposure,
     MinExposure,
     MotionBlur,
@@ -87,7 +77,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 27] = [
+    pub const ALL: [Setting; 20] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
@@ -98,13 +88,6 @@ impl Setting {
         Setting::ShadowCascades,
         Setting::Water,
         Setting::GiRays,
-        Setting::GiDenoisePasses,
-        Setting::EmissiveStrength,
-        Setting::LowEmissiveStrength,
-        Setting::SpotAngle,
-        Setting::PointLightStrength,
-        Setting::SpotLightStrength,
-        Setting::PointLightRadius,
         Setting::Exposure,
         Setting::MinExposure,
         Setting::MotionBlur,
@@ -160,33 +143,6 @@ impl Setting {
                 Some("THPG_NO_GI"),
                 Choice(&["Off", "Low", "Medium", "High", "Ultra"]),
             ),
-            Setting::GiDenoisePasses => (
-                "gi_denoise_passes",
-                None,
-                slider(1.0, MAX_DENOISE_PASSES as f32, 1.0, |v| format!("{v:.0}")),
-            ),
-            Setting::EmissiveStrength => (
-                "emissive_strength",
-                None,
-                slider(0.0, MAX_EMISSIVE_STRENGTH, 100.0, |v| format!("{v:.0}")),
-            ),
-            Setting::LowEmissiveStrength => (
-                "low_emissive_strength",
-                None,
-                slider(0.0, MAX_EMISSIVE_STRENGTH, 100.0, |v| format!("{v:.0}")),
-            ),
-            Setting::SpotAngle => (
-                "spot_light_angle",
-                None,
-                slider(*SPOT_ANGLES.start(), *SPOT_ANGLES.end(), 1.0, degrees),
-            ),
-            Setting::PointLightStrength => ("point_light_strength", None, LIGHT),
-            Setting::SpotLightStrength => ("spot_light_strength", None, LIGHT),
-            Setting::PointLightRadius => (
-                "point_light_radius",
-                None,
-                slider(0.0, MAX_LIGHT_RADIUS, 0.05, |v| format!("{v:.2} m")),
-            ),
             Setting::Exposure => ("exposure_offset", Some("THPG_EV"), EV),
             Setting::MinExposure => ("darkness_exposure_offset", None, EV),
             Setting::MotionBlur => ("motion_blur", None, PERCENT),
@@ -238,7 +194,6 @@ fn degrees(v: f32) -> String {
     format!("{v:.0}°")
 }
 
-const LIGHT: Kind = slider(0.0, MAX_LIGHT_STRENGTH, 1000.0, |v| format!("{v:.0}"));
 /// Both sliders show offsets from the camera defaults. Positive brightens.
 const EV: Kind = slider(-3.0, 3.0, 0.1, |v| {
     if v == 0.0 {
@@ -360,13 +315,6 @@ impl Settings<'_> {
                 Some(i) if self.gi.enabled => i + 1,
                 _ => 0,
             }),
-            Setting::GiDenoisePasses => Number(self.gi.denoise_passes as f32),
-            Setting::EmissiveStrength => Number(self.gi.emissive_strength),
-            Setting::LowEmissiveStrength => Number(self.gi.low_emissive_strength),
-            Setting::SpotAngle => Number(self.gi.spot_angle),
-            Setting::PointLightStrength => Number(self.gi.point_light_strength),
-            Setting::SpotLightStrength => Number(self.gi.spot_light_strength),
-            Setting::PointLightRadius => Number(self.gi.point_light_radius),
             Setting::Exposure => Number(self.ev.0 - DEFAULT_EV),
             Setting::MinExposure => Number(DEFAULT_MIN_EXPOSURE - display.min_exposure),
             Setting::MotionBlur => Number(display.motion_blur),
@@ -417,13 +365,6 @@ impl Settings<'_> {
                     put!(self.gi.rays, GI_RAYS[i - 1]);
                 }
             }
-            (Setting::GiDenoisePasses, Number(v)) => put!(self.gi.denoise_passes, v as u32),
-            (Setting::EmissiveStrength, Number(v)) => put!(self.gi.emissive_strength, v),
-            (Setting::LowEmissiveStrength, Number(v)) => put!(self.gi.low_emissive_strength, v),
-            (Setting::SpotAngle, Number(v)) => put!(self.gi.spot_angle, v),
-            (Setting::PointLightStrength, Number(v)) => put!(self.gi.point_light_strength, v),
-            (Setting::SpotLightStrength, Number(v)) => put!(self.gi.spot_light_strength, v),
-            (Setting::PointLightRadius, Number(v)) => put!(self.gi.point_light_radius, v),
             (Setting::Exposure, Number(v)) => put!(self.ev.0, DEFAULT_EV + v),
             (Setting::MinExposure, Number(v)) => {
                 put!(display.min_exposure, DEFAULT_MIN_EXPOSURE - v)

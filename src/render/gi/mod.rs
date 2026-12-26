@@ -47,23 +47,19 @@ pub struct GiSettings {
     pub enabled: bool,
     /// Fixed paths per texel, from Low through Ultra.
     pub rays: u32,
-    pub denoise_passes: u32,
-    pub emissive_strength: f32,
-    pub low_emissive_strength: f32,
-    /// The spot lights' cone, degrees across.
-    pub spot_angle: f32,
-    /// What a surface a metre from a placed lamp gets.
-    pub point_light_strength: f32,
-    pub spot_light_strength: f32,
-    /// Lamps are spheres this big, for soft shadows, metres.
-    pub point_light_radius: f32,
 }
 
-pub const MAX_EMISSIVE_STRENGTH: f32 = 100_000.0;
-pub const MAX_LIGHT_STRENGTH: f32 = 200_000.0;
-pub const MAX_LIGHT_RADIUS: f32 = 2.0;
-pub const SPOT_ANGLES: std::ops::RangeInclusive<f32> = 20.0..=170.0;
-pub const MAX_DENOISE_PASSES: u32 = 5;
+// The rest of the bake's inputs. The cache is keyed by their values, so changing one rebakes.
+pub const DENOISE_PASSES: u32 = 5;
+pub const EMISSIVE_STRENGTH: f32 = 100_000.0;
+pub const LOW_EMISSIVE_STRENGTH: f32 = 1_000.0;
+/// What a surface a metre from a placed lamp gets.
+pub const POINT_LIGHT_STRENGTH: f32 = 20_000.0;
+pub const SPOT_LIGHT_STRENGTH: f32 = 30_000.0;
+/// The spot lights' cone, degrees across.
+pub const SPOT_ANGLE: f32 = 140.0;
+/// Lamps are spheres this big, for soft shadows, metres.
+pub const LIGHT_RADIUS: f32 = 0.4;
 pub const GI_RAYS: [u32; 4] = [256, 512, 1024, 2048];
 
 impl Default for GiSettings {
@@ -71,13 +67,6 @@ impl Default for GiSettings {
         Self {
             enabled: !crate::env::flag("THPG_NO_GI"),
             rays: GI_RAYS[2],
-            denoise_passes: 1,
-            emissive_strength: 10_000.0,
-            low_emissive_strength: 1_000.0,
-            spot_angle: 110.0,
-            point_light_strength: 40_000.0,
-            spot_light_strength: 40_000.0,
-            point_light_radius: 0.4,
         }
     }
 }
