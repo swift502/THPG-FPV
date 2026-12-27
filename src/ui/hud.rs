@@ -93,7 +93,7 @@ fn log_frames(
 #[derive(Resource, Clone, Copy)]
 pub struct HudSettings {
     pub fps: bool,
-    /// The lighting bake progress bar.
+    /// The lighting's status: baking, loading or saving.
     pub bake: bool,
 }
 
@@ -132,10 +132,10 @@ struct BakeBox;
 struct BakeFill;
 
 #[derive(Component)]
-struct BakeText;
-
-#[derive(Component)]
 struct BakeTitle;
+
+/// The lighting progress's blocks.
+const BAKE_BLOCKS: usize = 20;
 
 fn setup(mut commands: Commands, f: Res<UiFonts>) {
     commands
@@ -184,15 +184,8 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
             }),
         ))
         .with_children(|b| {
-            b.spawn(Node {
-                justify_content: JustifyContent::SpaceBetween,
-                ..default()
-            })
-            .with_children(|head| {
-                head.spawn((BakeTitle, eyebrow(&f, "Baking lighting")));
-                head.spawn((BakeText, text("", &f.mono, 12.0, FOAM)));
-            });
-            gauge(b, 20, BakeFill);
+            b.spawn((BakeTitle, eyebrow(&f, "Baking lighting")));
+            gauge(b, BAKE_BLOCKS, BakeFill);
         });
 }
 
@@ -330,8 +323,7 @@ fn bake_progress(
     settings: Res<HudSettings>,
     mut bar: Single<(&mut Visibility, &mut Node), (With<BakeBox>, Without<BakeFill>)>,
     mut fill: Single<(&mut Gauge, &mut Node), (With<BakeFill>, Without<BakeBox>)>,
-    mut label: Single<&mut Text, (With<BakeText>, Without<BakeTitle>)>,
-    mut title: Single<&mut Text, (With<BakeTitle>, Without<BakeText>)>,
+    mut title: Single<&mut Text, With<BakeTitle>>,
 ) {
     if !progress.is_changed() && !settings.is_changed() {
         return;
@@ -347,13 +339,9 @@ fn bake_progress(
     let shift = if alone { 1.0 } else { 0.0 };
     bar.1.padding = UiRect::new(px(18.0), px(18.0), px(16.0 + shift), px(16.0 - shift));
     let (gauge, node) = &mut *fill;
-    gauge.0 = p;
+    // the last block never lights: a full bar that is still waiting reads as stuck
+    gauge.0 = p * (BAKE_BLOCKS - 1) as f32 / BAKE_BLOCKS as f32;
     node.display = if alone { Display::None } else { Display::Flex };
-    label.0 = if alone {
-        String::new()
-    } else {
-        format!("{:.0}%", p * 100.0)
-    };
     title.0 = if progress.saving {
         "SAVING LIGHTING CACHE"
     } else if progress.loading {

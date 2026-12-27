@@ -23,7 +23,7 @@ use crate::{
     render::water::WaterQuality,
     screenshot::ScreenshotRequest,
     ui::hud::HudSettings,
-    world::Anisotropy,
+    world::{Anisotropy, portals::PortalSettings},
 };
 
 /// Every value the menu edits.
@@ -51,6 +51,7 @@ pub(crate) enum Setting {
     EnvironmentVolume,
     VideoEffect,
     WireCollision,
+    FreeCameraTeleports,
 }
 
 /// What a setting is.
@@ -79,7 +80,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 22] = [
+    pub const ALL: [Setting; 23] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
@@ -102,6 +103,7 @@ impl Setting {
         Setting::EnvironmentVolume,
         Setting::VideoEffect,
         Setting::WireCollision,
+        Setting::FreeCameraTeleports,
     ];
 
     pub fn spec(self) -> Spec {
@@ -171,6 +173,7 @@ impl Setting {
                 Choice(&["Off", "TRYP Digital", "libfpv"]),
             ),
             Setting::WireCollision => ("wire_collision", None, Toggle),
+            Setting::FreeCameraTeleports => ("free_camera_teleports", None, Toggle),
         };
         Spec { key, env, kind }
     }
@@ -272,6 +275,7 @@ pub(crate) struct Settings<'w> {
     anisotropy: ResMut<'w, Anisotropy>,
     water: ResMut<'w, WaterQuality>,
     drone: ResMut<'w, DroneSettings>,
+    portals: ResMut<'w, PortalSettings>,
 }
 
 /// Writes through only on a change: a write flags the resource as changed, even an equal value.
@@ -336,6 +340,7 @@ impl Settings<'_> {
             Setting::EnvironmentVolume => Number(self.audio.environment),
             Setting::VideoEffect => Choice(index(&VIDEO_EFFECTS, &*self.video)),
             Setting::WireCollision => Bool(self.drone.wire_collision),
+            Setting::FreeCameraTeleports => Bool(self.portals.free_camera),
         }
     }
 
@@ -382,6 +387,7 @@ impl Settings<'_> {
             (Setting::EnvironmentVolume, Number(v)) => put!(self.audio.environment, v),
             (Setting::VideoEffect, Choice(i)) => put!(*self.video, VIDEO_EFFECTS[i]),
             (Setting::WireCollision, Bool(on)) => put!(self.drone.wire_collision, on),
+            (Setting::FreeCameraTeleports, Bool(on)) => put!(self.portals.free_camera, on),
             _ => {}
         }
     }
@@ -443,6 +449,7 @@ impl Settings<'_> {
             || self.anisotropy.is_changed()
             || self.water.is_changed()
             || self.drone.is_changed()
+            || self.portals.is_changed()
     }
 }
 

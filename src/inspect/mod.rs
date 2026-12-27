@@ -257,7 +257,7 @@ pub(crate) struct Inspect {
     lights: lights::Editor,
     sounds: sounds::Editor,
     water: water::Editor,
-    /// Report mode's 4: the lightmap is hidden until the mode closes.
+    /// The lightmap is hidden until the mode closes: report mode starts so, and its 4 toggles it.
     hide_gi: bool,
     target: Option<Target>,
     /// The last action's outcome, shown under the readout.
@@ -279,7 +279,7 @@ impl Default for Inspect {
             lights: default(),
             sounds: default(),
             water: default(),
-            hide_gi: false,
+            hide_gi: starts_in_report(),
             target: None,
             status: String::new(),
         }
@@ -296,6 +296,7 @@ impl Inspect {
         if self.mode != mode {
             *self = Self {
                 mode,
+                hide_gi: mode == Some(Mode::Report),
                 ..Self::default()
             };
         }

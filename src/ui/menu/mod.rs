@@ -337,11 +337,18 @@ fn footer_button(
 }
 
 fn world_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    section(p, f, "Geometry", None);
-    toggle(p, f, Setting::WireCollision, "Wire collision");
     section(p, f, "Sun", Some((Action::ResetSun, "Reset")));
     slider(p, f, Setting::SunAzimuth, "Azimuth");
     slider(p, f, Setting::SunElevation, "Elevation");
+    section(p, f, "Geometry", None);
+    toggle(p, f, Setting::WireCollision, "Wire collision");
+    section(p, f, "Portals", None);
+    toggle(
+        p,
+        f,
+        Setting::FreeCameraTeleports,
+        "Free camera can teleport",
+    );
 }
 
 fn audio_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
@@ -389,7 +396,7 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
 fn system_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     section(p, f, "HUD", None);
     toggle(p, f, Setting::ShowFps, "Show FPS");
-    toggle(p, f, Setting::ShowBake, "Lighting bake progress");
+    toggle(p, f, Setting::ShowBake, "Show GI status");
     section(p, f, "Game", None);
     row(p, f, "Quit to desktop", |c| {
         let skin = Skin::PLAIN;

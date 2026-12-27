@@ -133,5 +133,32 @@
     ],
     "radius": 50.0,
     "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -111.109795,
+      6.984891,
+      236.18521
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -111.40534,
+      6.8313527,
+      210.17955
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -120.9339,
+      6.2755527,
+      223.05191
+    ],
+    "radius": 70.0,
+    "sound": "sk9_water_loop_4"
   }
 ]

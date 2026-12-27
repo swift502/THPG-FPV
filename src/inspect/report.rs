@@ -1,5 +1,5 @@
-//! Report mode: 1 (texture / material) and 2 (object) report the surface under the crosshair, 3 the view; 4 hides or
-//! shows GI. Each report asks for
+//! Report mode: 1 (texture / material) and 2 (object) report the surface under the crosshair, 3 the view; 4 shows GI, which is
+//! hidden on entering, so that a report only archives the bake when asked to. Each report asks for
 //! a typed description (Enter saves, Esc cancels), appending a line to `reports/reports.jsonl` and saving
 //! `reports/<id>.png` (in `paths::reports`), taken with the UI and the outlines hidden. While typing, the other
 //! controls are paused (see [`crate::ui::menu::Typing`]).

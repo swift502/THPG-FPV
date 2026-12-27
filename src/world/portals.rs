@@ -1,5 +1,6 @@
 //! Upright, invisible squares. Each pair goes from A to B and optionally back.
-//! libfpv handles two-way links. Other crossings use the same square test as the free camera.
+//! libfpv handles two-way links. Other crossings use the same square test as the free camera, whose travel the menu's
+//! Free camera can teleport turns off.
 
 use std::f32::consts::PI;
 
@@ -12,10 +13,24 @@ use serde::{Deserialize, Serialize};
 use crate::paths;
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(Portals::load()).add_systems(
-        RunFixedMainLoop,
-        fly_through.after(run_freecamera_controller),
-    );
+    app.insert_resource(Portals::load())
+        .init_resource::<PortalSettings>()
+        .add_systems(
+            RunFixedMainLoop,
+            fly_through.after(run_freecamera_controller),
+        );
+}
+
+#[derive(Resource)]
+pub struct PortalSettings {
+    /// Whether the free camera goes through portals, as the drone does.
+    pub free_camera: bool,
+}
+
+impl Default for PortalSettings {
+    fn default() -> Self {
+        Self { free_camera: true }
+    }
 }
 
 /// `portals.json`.
@@ -140,10 +155,11 @@ fn crossing<'a>(
 /// The controller moved the eye. GlobalTransform still holds last frame's pose.
 fn fly_through(
     portals: Res<Portals>,
+    settings: Res<PortalSettings>,
     camera: Single<(&GlobalTransform, &mut Transform, &mut FreeCameraState), With<Camera3d>>,
 ) {
     let (previous, mut eye, mut state) = camera.into_inner();
-    if !state.enabled || state.velocity == Vec3::ZERO {
+    if !settings.free_camera || !state.enabled || state.velocity == Vec3::ZERO {
         return;
     }
     if let Some(next) = portals.cross(previous.translation(), *eye) {
