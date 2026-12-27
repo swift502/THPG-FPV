@@ -163,8 +163,8 @@ impl Setting {
             Setting::ShowFps => ("show_fps", None, Toggle),
             Setting::ShowBake => ("show_bake", None, Toggle),
             Setting::Volume => ("volume", None, PERCENT),
-            Setting::DroneVolume => ("drone_volume", None, PERCENT),
-            Setting::EnvironmentVolume => ("environment_volume", None, PERCENT),
+            Setting::DroneVolume => ("drone_volume", None, BOOST),
+            Setting::EnvironmentVolume => ("environment_volume", None, BOOST),
             Setting::VideoEffect => (
                 "video_effect",
                 None,
@@ -194,7 +194,13 @@ const fn slider(min: f32, max: f32, step: f32, show: fn(f32) -> String) -> Kind 
 }
 
 /// A fraction from 0 to 1, shown in percent.
-const PERCENT: Kind = slider(0.0, 1.0, 0.01, |v| format!("{:.0} %", v * 100.0));
+const PERCENT: Kind = slider(0.0, 1.0, 0.01, percentage);
+/// A volume that can also go over its normal level.
+const BOOST: Kind = slider(0.0, 2.0, 0.05, percentage);
+
+fn percentage(v: f32) -> String {
+    format!("{:.0} %", v * 100.0)
+}
 
 fn degrees(v: f32) -> String {
     format!("{v:.0}°")

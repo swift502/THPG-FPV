@@ -28,9 +28,9 @@ pub fn plugin(app: &mut App) {
 pub struct AudioSettings {
     /// Overall volume, 0..1, over the two below.
     pub volume: f32,
-    /// The drone's sound, 0..1.
+    /// The drone's sound, 0..2 (1 as libfpv mixes it).
     pub drone: f32,
-    /// The areas' ambient loops (`world/ambience.rs`), 0..1 of their `MAX_GAIN`.
+    /// The areas' ambient loops (`world/ambience.rs`), 0..2 of their `MAX_GAIN`.
     pub environment: f32,
 }
 
