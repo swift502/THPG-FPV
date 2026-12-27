@@ -203,9 +203,7 @@ impl Mode {
             Mode::Portals => {
                 "PORTALS   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   Tab Close"
             }
-            Mode::Lights => {
-                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Close"
-            }
+            Mode::Lights => "LIGHTS   1 Place   2 Change type   3 Move   4 Delete   Tab Close",
             // its panel has its own
             Mode::Zones => "",
             Mode::Sounds => {

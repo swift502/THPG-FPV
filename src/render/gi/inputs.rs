@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{render::sky::SunAngles, world::lights::Light};
 
-/// `Light` in `lightmap.wgsl`: position, the cone's vertical direction (0: all around), colour.
+/// `Light` in `lightmap.wgsl`: position, the cone's vertical direction (0: all around), colour times brightness.
 pub(super) type GpuLight = [f32; 8];
 
 pub(super) fn gpu_lights(lights: &[Light]) -> Arc<[GpuLight]> {
@@ -21,8 +21,8 @@ pub(super) fn gpu_lights(lights: &[Light]) -> Arc<[GpuLight]> {
         .iter()
         .map(|light| {
             let [x, y, z] = light.position;
-            let c = light.colour();
-            let axis = light.axis().unwrap_or(Vec3::ZERO).y;
+            let c = light.kind.colour() * light.kind.brightness();
+            let axis = light.kind.axis().unwrap_or(Vec3::ZERO).y;
             [x, y, z, axis, c.red, c.green, c.blue, 0.0]
         })
         .collect()

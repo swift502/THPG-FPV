@@ -1,588 +1,523 @@
 [
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       138.52824,
       -4.322611,
       141.63913
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       6.5584025,
       17.831106,
       482.89658
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       17.765587,
       17.807163,
       482.88132
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       25.065891,
       17.851183,
       479.2862
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       30.494036,
       17.841946,
       472.90894
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       30.51043,
       17.863062,
       465.098
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       15.516024,
       17.796677,
       453.338
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       8.616802,
       17.841856,
       453.31693
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -2.4611702,
       17.813204,
       465.1547
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -2.469343,
       17.75031,
       472.9169
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -0.722601,
       17.82315,
       479.28867
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       19.478775,
       9.940645,
       474.90887
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       19.502573,
       9.897087,
       470.32443
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       12.136033,
       9.886394,
       466.50107
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       4.925743,
       9.977453,
       470.32974
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       4.914096,
       9.91153,
       474.90866
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       12.151678,
       9.906015,
       476.92807
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -3.7177057,
       23.807674,
       471.7061
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       30.855452,
       24.803452,
       471.6362
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       13.047882,
       34.811123,
       458.45837
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       4.8418884,
       34.811123,
       458.492
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       21.969742,
       18.249556,
       492.20325
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       17.406311,
       18.246136,
       492.21295
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       9.748062,
       18.228193,
       492.26392
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       4.6475525,
       18.240448,
       492.2291
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -3.6831322,
       18.23607,
       484.4336
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -3.732174,
       18.23027,
       480.67252
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       30.946636,
       18.24083,
       484.20966
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       30.893627,
       18.25599,
       480.58066
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       27.26051,
       17.191814,
       462.15225
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       0.5617408,
       17.321129,
       460.00433
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -69.81735,
       17.945185,
       487.46286
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -84.14161,
       17.945196,
       487.47003
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -84.78235,
       17.945202,
       475.03174
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -82.486496,
       17.945194,
       468.40958
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -85.68309,
       17.945198,
       460.41974
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -68.42655,
       17.945204,
       460.45267
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -69.82394,
       17.945189,
       475.0745
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -71.49332,
       17.945198,
       468.44022
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       15.296661,
       17.869305,
       411.7485
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       15.3134,
       17.869308,
       403.87384
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       2.5089722,
       17.86931,
       403.8738
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       2.5163574,
       17.869307,
       411.75745
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -7.4675293,
       17.86931,
       411.6505
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -56.8207,
       17.869312,
       411.3975
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -66.47716,
       17.86932,
       411.4493
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -78.4627,
       17.869326,
       411.41028
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -78.36989,
       17.869308,
       402.40308
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -66.349884,
       17.869299,
       402.38284
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       100.57256,
       4.0003486,
       173.71701
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       112.215866,
       3.9539013,
       161.88837
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       115.83385,
       4.094021,
       157.08342
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       100.83786,
       4.0237694,
       136.62909
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       98.31574,
       4.007053,
       144.37862
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       86.48984,
       4.0298295,
       156.14127
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       100.7625,
       4.014595,
       122.4359
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       100.819115,
       4.0335393,
       110.324844
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       110.19416,
       3.9607663,
       104.49212
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       132.43915,
       -4.312787,
       141.68013
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       145.10368,
       -3.6277466,
       141.53365
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       151.21916,
       -2.7493362,
       141.62418
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       151.19327,
       -2.6353655,
       105.314
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       145.04518,
       -3.0474713,
       105.268745
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       138.48573,
       -3.356006,
       105.192024
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       132.42574,
       -3.350902,
       105.19274
-    ],
-    "up": true
+    ]
   },
   {
     "kind": "point",
@@ -590,8 +525,7 @@
       177.78209,
       1.0657307,
       122.262215
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -599,8 +533,7 @@
       214.1546,
       -0.006793593,
       124.90941
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -608,8 +541,7 @@
       250.01567,
       -0.6322464,
       122.02995
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -617,8 +549,7 @@
       281.2786,
       -0.6244879,
       92.53513
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -626,8 +557,7 @@
       277.1475,
       -2.2826183,
       65.96179
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -635,8 +565,7 @@
       289.6005,
       -2.1680264,
       60.892895
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -644,8 +573,7 @@
       225.5582,
       -2.2818456,
       141.8872
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -653,8 +581,7 @@
       235.91872,
       -2.2559564,
       141.83534
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -662,8 +589,7 @@
       225.69525,
       -2.303342,
       101.1495
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -671,8 +597,7 @@
       231.03125,
       2.2321136,
       98.75713
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -680,8 +605,7 @@
       235.9214,
       -2.251533,
       101.13862
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -689,8 +613,7 @@
       272.4091,
       -8.26785,
       113.28327
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -698,8 +621,7 @@
       -209.09575,
       9.96406,
       -195.69977
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -707,8 +629,7 @@
       -196.40411,
       3.5811298,
       -204.2328
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -716,8 +637,7 @@
       -118.42841,
       -14.297189,
       -103.43837
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -725,8 +645,7 @@
       -118.44394,
       -14.263716,
       -98.094925
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -734,8 +653,7 @@
       209.63963,
       -42.346508,
       -9.88156
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -743,8 +661,7 @@
       215.59897,
       -42.32602,
       0.3169792
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -752,8 +669,7 @@
       221.52623,
       -42.33926,
       10.580111
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -761,8 +677,7 @@
       227.45598,
       -42.256054,
       20.776901
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -770,8 +685,7 @@
       237.41736,
       -43.236984,
       31.933313
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -779,8 +693,7 @@
       241.44177,
       -42.33142,
       20.71244
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -788,8 +701,7 @@
       247.38875,
       -42.32965,
       10.562383
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -797,8 +709,7 @@
       253.22043,
       -42.3295,
       0.2614633
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -806,8 +717,7 @@
       259.16583,
       -42.331738,
       -9.914512
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -815,8 +725,7 @@
       252.636,
       -41.83873,
       -21.653349
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -824,8 +733,7 @@
       240.82213,
       -41.83246,
       -21.765865
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -833,8 +741,7 @@
       228.97783,
       -41.823193,
       -21.80251
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -842,8 +749,7 @@
       217.18205,
       -41.84704,
       -21.840885
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -851,8 +757,7 @@
       -32.90395,
       16.445992,
       289.83862
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -860,8 +765,7 @@
       -37.56947,
       14.139712,
       279.6859
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -869,17 +773,15 @@
       -26.734968,
       13.765588,
       279.6744
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       90.97332,
       11.232926,
       167.4884
-    ],
-    "up": true
+    ]
   },
   {
     "kind": "point",
@@ -887,8 +789,7 @@
       421.50305,
       4.978164,
       -202.13753
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -896,8 +797,7 @@
       421.41412,
       4.977388,
       -211.98119
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -905,8 +805,7 @@
       421.5007,
       4.977672,
       -223.35495
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -914,8 +813,7 @@
       433.49844,
       5.9423475,
       -229.5753
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -923,8 +821,7 @@
       446.02148,
       4.9787784,
       -223.35295
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -932,8 +829,7 @@
       446.01913,
       4.9792666,
       -211.98059
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -941,179 +837,159 @@
       446.0238,
       4.978296,
       -202.14255
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       -71.09759,
       18.739405,
       486.46277
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       -83.70082,
       18.803947,
       476.68698
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       -81.2504,
       18.791817,
       470.60846
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       -73.304146,
       18.824192,
       471.0375
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       -70.750336,
       18.804035,
       476.73398
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       -83.447876,
       18.804699,
       486.57578
-    ],
-    "up": true
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -54.83193,
       24.369646,
       473.98065
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -59.94207,
       24.373377,
       469.58017
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -66.89037,
       24.420982,
       464.5912
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -79.871185,
       24.417566,
       464.5717
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -95.60806,
       24.429255,
       464.57504
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -91.04108,
       25.227043,
       468.1321
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -88.98204,
       25.087168,
       471.72733
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -86.12718,
       25.08792,
       471.5359
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -84.416626,
       25.088198,
       468.0519
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -75.005196,
       25.140001,
       468.22626
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -68.26443,
       25.115995,
       468.1155
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -69.790215,
       25.073618,
       471.72195
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -73.31929,
       25.087975,
       471.76688
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1121,8 +997,7 @@
       -202.46698,
       3.3600616,
       -210.26468
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1130,8 +1005,7 @@
       -102.0301,
       -14.361786,
       -108.229195
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1139,8 +1013,7 @@
       -102.37979,
       -14.575096,
       -94.24578
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1148,8 +1021,7 @@
       -135.74603,
       -14.345623,
       -94.427574
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1157,80 +1029,71 @@
       -135.52591,
       -14.3631935,
       -107.998886
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -118.56238,
       -15.453186,
       -122.18831
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -118.58,
       -15.475276,
       -137.68396
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -106.845985,
       -15.559613,
       -152.78104
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -132.83221,
       -13.114896,
       -155.138
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -143.87633,
       -11.262497,
       -164.75276
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -153.09572,
       -11.548352,
       -155.67183
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       -140.32672,
       -8.313733,
       -141.57578
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_up",
     "position": [
       95.99532,
       9.749768,
       162.53258
-    ],
-    "up": true
+    ]
   },
   {
     "kind": "point",
@@ -1238,89 +1101,79 @@
       171.80457,
       -0.39155805,
       133.87067
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       294.74512,
       -6.7457943,
       -80.73958
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       296.70428,
       -6.9563513,
       -69.59313
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       298.77225,
       -7.2134795,
       -57.904694
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       300.7032,
       -7.2903337,
       -46.841812
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       302.7859,
       -7.307269,
       -35.18052
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -153.43156,
       11.399673,
       230.20906
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -153.929,
       11.432726,
       216.10492
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -35.635643,
       13.353116,
       175.5893
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -32.12452,
       13.092313,
       174.91809
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1328,26 +1181,15 @@
       171.76703,
       -0.16549909,
       113.25414
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "white_point",
     "position": [
-      302.96295,
-      5.2511797,
-      62.379524
-    ],
-    "up": false
-  },
-  {
-    "kind": "spot",
-    "position": [
-      300.974,
-      5.2511797,
-      62.749794
-    ],
-    "up": false
+      301.87512,
+      3.8136466,
+      62.06654
+    ]
   },
   {
     "kind": "point",
@@ -1355,8 +1197,7 @@
       -11.07946,
       7.7226076,
       381.1441
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1364,8 +1205,7 @@
       22.695496,
       7.8242016,
       381.0112
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1373,8 +1213,7 @@
       4.4079633,
       8.098379,
       371.7418
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1382,8 +1221,7 @@
       4.5198326,
       8.485832,
       355.70343
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1391,8 +1229,7 @@
       4.4382668,
       8.764365,
       337.7874
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1400,8 +1237,7 @@
       -123.84272,
       11.200947,
       -27.491959
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1409,98 +1245,87 @@
       -115.22949,
       10.875803,
       -27.310032
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       286.8698,
       -2.081574,
       -35.258347
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       284.75702,
       -2.0844758,
       -46.994728
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       282.8058,
       -2.0897353,
       -58.01144
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       317.73746,
       -2.0490646,
       -40.6918
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       315.67783,
       -2.1117609,
       -52.395695
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       313.7142,
       -2.1771927,
       -63.510468
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -142.16982,
       10.760563,
       -155.68433
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -147.47571,
       10.760475,
       -155.77228
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -147.53893,
       10.760311,
       -161.29922
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       -142.0851,
       10.760693,
       -160.97708
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1508,8 +1333,7 @@
       21.298086,
       28.094748,
       480.31592
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1517,8 +1341,7 @@
       5.51849,
       28.374805,
       480.15042
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1526,8 +1349,7 @@
       6.075388,
       27.584356,
       468.5963
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1535,8 +1357,7 @@
       18.377645,
       27.54204,
       469.11185
-    ],
-    "up": false
+    ]
   },
   {
     "kind": "point",
@@ -1544,34 +1365,46 @@
       -25.781214,
       27.179565,
       468.859
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "spot",
+    "kind": "spot_down",
     "position": [
       234.51112,
       -43.65488,
       6.2420077
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       93.93707,
       0.091634475,
       164.39557
-    ],
-    "up": false
+    ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       92.73556,
       7.2021728,
       165.72824
-    ],
-    "up": false
+    ]
+  },
+  {
+    "kind": "white_point",
+    "position": [
+      379.69644,
+      -4.2720237,
+      -84.14472
+    ]
+  },
+  {
+    "kind": "white_point",
+    "position": [
+      366.23224,
+      -4.3241506,
+      -83.828476
+    ]
   }
 ]

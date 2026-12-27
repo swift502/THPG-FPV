@@ -1,4 +1,4 @@
-//! The light editor: place point and spot lights, move, flip and delete them. The nearest one is selected. A new light goes where the crosshair hits. Lighting is rebaked when the mode closes.
+//! The light editor: place lights, change their type, move and delete them. The nearest one is selected. A new light goes where the crosshair hits. Lighting is rebaked when the mode closes.
 
 use bevy::{
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
@@ -41,22 +41,16 @@ pub(super) fn select(
     meshes: Query<(), (With<ZoneMesh>, Without<ShadowProxy>)>,
 ) {
     let editor = &mut inspect.lights;
-    for (key, kind) in [
-        (KeyCode::Digit1, Kind::Point),
-        (KeyCode::Digit2, Kind::Spot),
-    ] {
-        if keys.just_pressed(key) {
-            let ray = Ray3d::new(camera.translation, camera.forward());
-            let position = place(ray, &mut ray_cast, &meshes);
-            lights.0.push(Light {
-                kind,
-                position: position.to_array(),
-                up: false,
-            });
-            editor.moving = false;
-            editor.selection.clear();
-            return;
-        }
+    if keys.just_pressed(KeyCode::Digit1) {
+        let ray = Ray3d::new(camera.translation, camera.forward());
+        let position = place(ray, &mut ray_cast, &meshes);
+        lights.0.push(Light {
+            kind: Kind::Point,
+            position: position.to_array(),
+        });
+        editor.moving = false;
+        editor.selection.clear();
+        return;
     }
     if !editor.moving {
         let positions = lights.0.iter().map(|l| l.position.into());
@@ -65,13 +59,14 @@ pub(super) fn select(
     let Some(index) = editor.selection.target else {
         return;
     };
+    if keys.just_pressed(KeyCode::Digit2) {
+        let kind = &mut lights.0[index].kind;
+        *kind = kind.next();
+    }
     if keys.just_pressed(KeyCode::Digit3) {
         editor.moving = !editor.moving;
     }
-    if keys.just_pressed(KeyCode::Digit4) && lights.0[index].kind == Kind::Spot {
-        lights.0[index].up ^= true;
-    }
-    if keys.just_pressed(KeyCode::Digit5) {
+    if keys.just_pressed(KeyCode::Digit4) {
         lights.0.remove(index);
         editor.moving = false;
         editor.selection.clear();
@@ -128,11 +123,7 @@ pub(super) fn edit(
         }
     }
     let light = &lights.0[index];
-    let kind = match light.kind {
-        Kind::Point => "point",
-        Kind::Spot if light.up => "spot, shining up",
-        Kind::Spot => "spot, shining down",
-    };
+    let kind = light.kind.label();
     let [x, y, z] = light.position;
     let help = if editor.moving {
         "MOVE   W/S forward/back   A/D left/right   Q/E down/up   Shift fine   3 release"
@@ -161,13 +152,13 @@ pub(super) fn draw(inspect: Res<Inspect>, lights: Res<Lights>, mut gizmos: Gizmo
         let colour = if selected && editor.moving {
             Color::srgb(1.0, 0.45, 0.9)
         } else {
-            light.colour().into()
+            light.kind.colour().into()
         };
         gizmos.sphere(Isometry3d::from_translation(position), 0.15, colour);
         if selected {
             gizmos.sphere(Isometry3d::from_translation(position), 0.3, colour);
         }
-        if let Some(axis) = light.axis() {
+        if let Some(axis) = light.kind.axis() {
             gizmos.arrow(position, position + axis, colour);
         }
     }
