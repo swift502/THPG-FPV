@@ -1,5 +1,5 @@
-//! `config.ini` in the home folder: the launcher's game folder (`[launcher]`) and the menu's settings
-//! (`[settings]`, see `menu`). Plain `key = value` lines under `[section]` headers; values are taken as written,
+//! `config.ini` in the home folder: the launcher's game folder (`[launcher]`), the menu's settings (`[settings]`, see
+//! `menu`) and the last spawn point (`[spawn]`, see `ui::spawn`). Plain `key = value` lines under `[section]` headers; values are taken as written,
 //! without quoting or escapes. Writing a section keeps the others.
 
 use std::{collections::BTreeMap, fmt::Write};

@@ -1,7 +1,7 @@
 //! Surface inspection in free camera (published builds can't turn it on, see `crate::DEV`): a crosshair, and a readout of the surface
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab opens the debug menu (see [`menu`]), which
 //! lists the modes, and closes the active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
-//! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
+//! - reports of surfaces and views (F, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion, no sway), see [`tagging`];
 //! - rebuilt normals: meshes with normals rebuilt from geometry are purple;
 //! - portal editor: create and edit upright portal pairs, see [`portals`];
@@ -160,7 +160,7 @@ impl Mode {
 
     fn key(self) -> Option<KeyCode> {
         match self {
-            Mode::Report => Some(KeyCode::KeyR),
+            Mode::Report => Some(KeyCode::KeyF),
             Mode::Tagging => Some(KeyCode::KeyT),
             Mode::Zones => Some(KeyCode::KeyZ),
             _ => None,
@@ -169,7 +169,7 @@ impl Mode {
 
     fn key_name(self) -> Option<&'static str> {
         match self {
-            Mode::Report => Some("R"),
+            Mode::Report => Some("F"),
             Mode::Tagging => Some("T"),
             Mode::Zones => Some("Z"),
             _ => None,
@@ -194,7 +194,7 @@ impl Mode {
     fn header(self) -> &'static str {
         match self {
             Mode::Report => {
-                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R / Tab close"
+                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  F / Tab close"
             }
             Mode::Tagging => {
                 "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T / Tab close"

@@ -1,5 +1,5 @@
-//! Escape pause menu: a panel with General, Audio, Display, Graphics and Controls tabs, a close button, and along the
-//! bottom Drone settings, Respawn, Spawn points and Quit. While it is open, game time is paused and the other key bindings are
+//! Escape pause menu: a panel with Display, Graphics, Audio, World and System tabs, a close button, and along the
+//! bottom Drone settings, Free camera (Place drone while in it: what Space does) and Respawn (Quit is in System). While it is open, game time is paused and the other key bindings are
 //! off (see [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
 //!
 //! `settings` describes the settings and keeps them in `config.ini`; `controls` holds the widgets bound to them.
@@ -17,6 +17,7 @@ use bevy::{
     picking::hover::Hovered,
     prelude::*,
     text::FontWeight,
+    ui::InteractionDisabled,
     ui_widgets::{Activate, Button as WButton},
 };
 
@@ -50,7 +51,10 @@ pub fn plugin(app: &mut App) {
                 .before(InputFocusSystems::Dispatch)
                 .run_if(not_typing),
         )
-        .add_systems(OnEnter(MenuState::Open), (open, show_overlay_key))
+        .add_systems(
+            OnEnter(MenuState::Open),
+            (open, show_overlay_key, show_mode_buttons),
+        )
         .add_systems(OnExit(MenuState::Open), close)
         .add_systems(
             Update,
@@ -99,29 +103,29 @@ pub fn not_typing(typing: Typing) -> bool {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum MenuTab {
     #[default]
-    General,
-    Audio,
     Display,
     Graphics,
-    Controls,
+    Audio,
+    World,
+    System,
 }
 
 impl MenuTab {
     const ALL: [MenuTab; 5] = [
-        MenuTab::General,
-        MenuTab::Audio,
         MenuTab::Display,
         MenuTab::Graphics,
-        MenuTab::Controls,
+        MenuTab::Audio,
+        MenuTab::World,
+        MenuTab::System,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            MenuTab::General => "GENERAL",
+            MenuTab::World => "WORLD",
             MenuTab::Audio => "AUDIO",
             MenuTab::Display => "DISPLAY",
             MenuTab::Graphics => "GRAPHICS",
-            MenuTab::Controls => "CONTROLS",
+            MenuTab::System => "SYSTEM",
         }
     }
 }
@@ -146,10 +150,10 @@ enum Action {
     /// Closes the menu and opens libfpv's overlay.
     OpenOverlay,
     ResetSun,
+    /// Closes the menu and does what Space does: the free camera from the drone, the drone placed from the free camera.
+    ToggleCamera,
     /// Closes the menu and puts the drone back at its launch point.
     Respawn,
-    /// Closes the menu and goes to spawn selection.
-    ChooseSpawn,
 }
 
 /// The keycap showing libfpv's overlay key (players can rebind it in the overlay).
@@ -190,11 +194,11 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
             .with_children(|panel| {
                 header(panel, &f);
                 tabs(panel, &f);
-                page(panel, &f, MenuTab::General, general_page);
+                page(panel, &f, MenuTab::World, world_page);
                 page(panel, &f, MenuTab::Audio, audio_page);
                 page(panel, &f, MenuTab::Display, display_page);
                 page(panel, &f, MenuTab::Graphics, graphics_page);
-                page(panel, &f, MenuTab::Controls, controls_page);
+                page(panel, &f, MenuTab::System, system_page);
                 footer(panel, &f);
             });
         });
@@ -281,42 +285,63 @@ fn footer(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
         ))
         .with_children(|bar| {
             let skin = Skin::PRIMARY;
-            bar.spawn((Action::OpenOverlay, button(skin, 36.0, 16.0)))
-                .with_children(|b| {
-                    b.spawn(caption(f, "Drone settings", 13.0, skin, 0.12));
-                    keycap(b, f, "F8", Some(skin), 3.0, OverlayKey);
-                });
+            footer_button(
+                bar,
+                f,
+                Action::OpenOverlay,
+                "Drone settings",
+                "F8",
+                skin,
+                OverlayKey,
+            );
             let skin = Skin::PLAIN;
-            bar.spawn((Action::Respawn, button(skin, 36.0, 16.0)))
-                .with_children(|b| {
-                    b.spawn(caption(f, "Respawn", 13.0, skin, 0.12));
-                    keycap(b, f, "R", Some(skin), 3.0, ());
-                });
-            bar.spawn((Action::ChooseSpawn, button(skin, 36.0, 16.0)))
-                .with_children(|b| {
-                    b.spawn(caption(f, "Spawn points", 13.0, skin, 0.12));
-                    keycap(b, f, "M", Some(skin), 3.0, ());
-                });
-            bar.spawn(Node {
-                flex_grow: 1.0,
-                ..default()
-            });
-            bar.spawn((Action::Quit, button(skin, 36.0, 16.0)))
-                .with_children(|b| {
-                    b.spawn(caption(f, "Quit", 13.0, skin, 0.12));
-                });
+            footer_button(
+                bar,
+                f,
+                Action::ToggleCamera,
+                "Free camera",
+                "Space",
+                skin,
+                (),
+            );
+            footer_button(bar, f, Action::Respawn, "Respawn", "R", Skin::PLAIN, ());
         });
 }
 
-fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    section(p, f, "Drone", None);
+/// One of the footer's buttons, which share its width equally.
+fn footer_button(
+    bar: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    action: Action,
+    name: &str,
+    key: &str,
+    skin: Skin,
+    marker: impl Bundle,
+) {
+    bar.spawn((action, button(skin, 36.0, 16.0)))
+        .insert(Node {
+            height: px(36.0),
+            flex_grow: 1.0,
+            flex_basis: px(0.0),
+            column_gap: px(10.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(1.0)),
+            border_radius: BorderRadius::all(px(3.0)),
+            ..default()
+        })
+        .with_children(|b| {
+            b.spawn(caption(f, name, 13.0, skin, 0.12));
+            keycap(b, f, key, Some(skin), 3.0, marker);
+        });
+}
+
+fn world_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
+    section(p, f, "Geometry", None);
     toggle(p, f, Setting::WireCollision, "Wire collision");
     section(p, f, "Sun", Some((Action::ResetSun, "Reset")));
     slider(p, f, Setting::SunAzimuth, "Azimuth");
     slider(p, f, Setting::SunElevation, "Elevation");
-    section(p, f, "HUD", None);
-    toggle(p, f, Setting::ShowFps, "Show FPS");
-    toggle(p, f, Setting::ShowBake, "Lighting bake progress");
 }
 
 fn audio_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
@@ -361,44 +386,27 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     choice(p, f, Setting::Anisotropy, "Anisotropic filtering");
 }
 
-/// The key bindings, the drone's and the free camera's side by side.
-fn controls_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    let drone: &[(&str, &[&str])] = &[
-        ("Free camera", &["Space"]),
-        ("Respawn", &["R"]),
-        ("Spawn points", &["M"]),
-    ];
-    let free: &[(&str, &[&str])] = &[
-        ("Fly", &["W", "A", "S", "D"]),
-        ("Down / up", &["Q", "E"]),
-        ("Speed up", &["Shift"]),
-        ("Speed up / slow down", &["Mouse wheel"]),
-    ];
-    p.spawn(Node {
-        flex_shrink: 0.0,
-        column_gap: px(48.0),
-        ..default()
-    })
-    .with_children(|columns| {
-        for (title, bindings) in [("Drone", drone), ("Free camera", free)] {
-            columns
-                .spawn(Node {
-                    flex_grow: 1.0,
-                    flex_basis: px(0.0),
-                    flex_direction: FlexDirection::Column,
-                    ..default()
-                })
-                .with_children(|column| {
-                    section(column, f, title, None);
-                    for &(name, keys) in bindings {
-                        setting_row(column, f, name, Val::Auto, 4.0, |c| {
-                            for key in keys {
-                                keycap(c, f, key, None, 6.0, ());
-                            }
-                        });
-                    }
-                });
-        }
+fn system_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
+    section(p, f, "HUD", None);
+    toggle(p, f, Setting::ShowFps, "Show FPS");
+    toggle(p, f, Setting::ShowBake, "Lighting bake progress");
+    section(p, f, "Game", None);
+    row(p, f, "Quit to desktop", |c| {
+        let skin = Skin::PLAIN;
+        // as wide as the switches above
+        c.spawn((Action::Quit, button(skin, 30.0, 0.0)))
+            .insert(Node {
+                width: px(140.0),
+                height: px(30.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(3.0)),
+                ..default()
+            })
+            .with_children(|b| {
+                b.spawn(caption(f, "Quit", 12.0, skin, 0.12));
+            });
     });
 }
 
@@ -437,23 +445,11 @@ fn section(
     });
 }
 
-/// A setting: its name on the left, its control on the right.
+/// A setting, lit under the pointer: its name on the left, its control on the right.
 fn row(
     page: &mut ChildSpawnerCommands,
     f: &UiFonts,
     name: &str,
-    control: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    setting_row(page, f, name, px(420.0), 14.0, control);
-}
-
-/// A row lit under the pointer, `control` in a box `width` wide with `gap` between its parts.
-fn setting_row(
-    page: &mut ChildSpawnerCommands,
-    f: &UiFonts,
-    name: &str,
-    width: Val,
-    gap: f32,
     control: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     page.spawn((
@@ -475,11 +471,11 @@ fn setting_row(
     .with_children(|r| {
         r.spawn(label(f, name, 15.0, MILK, FontWeight::SEMIBOLD, 0.0));
         r.spawn(Node {
-            width,
+            width: px(420.0),
             flex_shrink: 0.0,
             justify_content: JustifyContent::FlexEnd,
             align_items: AlignItems::Center,
-            column_gap: px(gap),
+            column_gap: px(14.0),
             ..default()
         })
         .with_children(control);
@@ -516,6 +512,47 @@ fn show_overlay_key(mut labels: Query<&mut Text, With<OverlayKey>>) {
     let key = crate::fpv::overlay_key_name();
     for mut text in &mut labels {
         text.0 = key.to_string();
+    }
+}
+
+/// The Space button says what it will do. It and Respawn are disabled in spawn selection.
+fn show_mode_buttons(
+    mode: Res<State<CamMode>>,
+    mut commands: Commands,
+    buttons: Query<(Entity, &Action, &Children)>,
+    parts: Query<&Children>,
+    mut texts: Query<(&mut Text, &mut TextColor)>,
+) {
+    let disabled = *mode.get() == CamMode::Spawn;
+    let color = if disabled { FOAM } else { MILK };
+    for (entity, action, children) in &buttons {
+        if !matches!(action, Action::ToggleCamera | Action::Respawn) {
+            continue;
+        }
+        if disabled {
+            commands.entity(entity).insert(InteractionDisabled);
+        } else {
+            commands.entity(entity).remove::<InteractionDisabled>();
+        }
+        for &child in children {
+            // the caption, else the keycap with its text inside
+            if let Ok((mut text, mut text_color)) = texts.get_mut(child) {
+                if matches!(action, Action::ToggleCamera) {
+                    text.0 = if *mode.get() == CamMode::Free {
+                        "PLACE DRONE".into()
+                    } else {
+                        "FREE CAMERA".into()
+                    };
+                }
+                text_color.0 = color;
+            } else if let Ok(key) = parts.get(child) {
+                for &child in key {
+                    if let Ok((_, mut text_color)) = texts.get_mut(child) {
+                        text_color.0 = color;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -559,6 +596,7 @@ fn on_activate(
     tabs: Query<&TabButton>,
     mut tab: ResMut<MenuTab>,
     mut next: ResMut<NextState<MenuState>>,
+    mode: Res<State<CamMode>>,
     mut camera: ResMut<NextState<CamMode>>,
     mut settings: Settings,
     mut launch: ResMut<Launch>,
@@ -582,15 +620,20 @@ fn on_activate(
             }
         }
         Action::ResetSun => settings.reset_sun(),
+        Action::ToggleCamera => {
+            next.set(MenuState::Closed);
+            // disabled in spawn selection
+            camera.set_if_different(if *mode.get() == CamMode::Free {
+                CamMode::Drone
+            } else {
+                CamMode::Free
+            });
+        }
         Action::Respawn => {
             next.set(MenuState::Closed);
             if launch.again() {
                 camera.set_if_different(CamMode::Drone);
             }
-        }
-        Action::ChooseSpawn => {
-            next.set(MenuState::Closed);
-            camera.set(CamMode::Spawn);
         }
     }
 }

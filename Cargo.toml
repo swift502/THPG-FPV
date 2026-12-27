@@ -10,7 +10,7 @@ wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan"]
 bytemuck = { version = "1", features = ["derive"] }
 crc32fast = "1"
 half = "2"
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 libloading = "0.8"
 memchr = "2"
 ruzstd = "0.9"

@@ -1,6 +1,7 @@
 //! Spawn selection, where the app starts: the camera shows a segment from its view point, with arrows to the other
 //! segments that have spawn data (`data/spawns.json`) and a mark for each, which the Left and Right keys also step through, and a Spawn button (or Enter), which flies the drone from it. Without any
-//! spawn data it logs an error and leaves for the free camera at the origin.
+//! spawn data it logs an error and leaves for the free camera at the origin. The segment shown is saved to `config.ini`
+//! and shown again at the next launch.
 
 use bevy::{
     camera_controller::free_camera::FreeCameraState,
@@ -13,11 +14,12 @@ use bevy::{
 
 use crate::{
     fpv::drone::{CamMode, Launch},
+    screenshot::ScreenshotRequest,
     ui::{
         ACCENT, HUD, LINE, LINE_STRONG, MILK, Skin, UiFonts, button, caption, eyebrow, icon,
         keycap, label, shadow, text,
     },
-    world::{WorldManifest, spawns::Spawns},
+    world::spawns::Spawns,
 };
 
 pub fn plugin(app: &mut App) {
@@ -39,10 +41,18 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 .run_if(in_state(CamMode::Spawn)),
         )
+        .add_systems(
+            Update,
+            save.run_if(resource_changed::<Selected>)
+                .run_if(not(resource_exists::<ScreenshotRequest>)),
+        )
         .add_observer(on_activate);
 }
 
-/// The segment shown, kept between visits.
+/// Where `config.ini` keeps the segment last shown: section and key.
+const CONFIG: (&str, &str) = ("spawn", "selected");
+
+/// The segment shown, kept between visits and launches.
 #[derive(Resource, Default)]
 struct Selected(String);
 
@@ -65,7 +75,7 @@ fn enter(
     mut commands: Commands,
     f: Res<UiFonts>,
     spawns: Res<Spawns>,
-    manifest: Res<WorldManifest>,
+    screenshot: Option<Res<ScreenshotRequest>>,
     mut selected: ResMut<Selected>,
     camera: Single<(&mut Transform, &mut FreeCameraState, &mut Projection), With<Camera3d>>,
     mut mode: ResMut<NextState<CamMode>>,
@@ -84,8 +94,13 @@ fn enter(
         return;
     };
     if !spawns.zones().any(|z| z == selected.0) {
-        let start = spawns.zones().find(|z| *z == manifest.start_zone);
-        selected.0 = start.unwrap_or(first).to_owned();
+        // screenshot runs skip config.ini, as for the menu's settings
+        let saved = screenshot
+            .is_none()
+            .then(|| crate::config::get(CONFIG.0, CONFIG.1))
+            .flatten();
+        let last = spawns.zones().find(|z| Some(*z) == saved.as_deref());
+        selected.0 = last.unwrap_or(first).to_owned();
     }
     // places the camera and writes the name
     selected.set_changed();
@@ -181,6 +196,16 @@ fn arrow(f: &UiFonts, choice: Choice, glyph: &str) -> impl Bundle {
             children![text(glyph, &f.icons, 14.0, MILK)],
         )],
     )
+}
+
+fn save(selected: Res<Selected>) {
+    let (section, key) = CONFIG;
+    if selected.0.is_empty() || crate::config::get(section, key).as_ref() == Some(&selected.0) {
+        return;
+    }
+    if let Err(e) = crate::config::set(section, &[(key, selected.0.clone())]) {
+        warn!("saving the spawn point: {e}");
+    }
 }
 
 /// Moves the camera to the selected segment's view.

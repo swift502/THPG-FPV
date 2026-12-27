@@ -26,9 +26,13 @@ const THUMB_W: f32 = 8.0;
 #[derive(Component)]
 pub(super) struct Control(Setting);
 
-/// One option of a choice or toggle: the button setting `.0` to `.1`.
+/// One option of a choice (a button setting `.0` to `.1`) or half of a toggle.
 #[derive(Component)]
 pub(super) struct Segment(Setting, Value);
+
+/// An on / off switch: one button, flipping its setting wherever it's clicked.
+#[derive(Component)]
+pub(super) struct Toggle(Setting);
 
 /// Text showing a setting's value.
 #[derive(Component)]
@@ -61,7 +65,9 @@ pub(super) fn disable_options(
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(on_segment).add_observer(on_slider);
+    app.add_observer(on_segment)
+        .add_observer(on_toggle)
+        .add_observer(on_slider);
 }
 
 /// A row of options, one of them lit.
@@ -72,45 +78,50 @@ fn segments(
     width: Val,
     options: impl Iterator<Item = (Value, &'static str)>,
 ) {
-    parent
-        .spawn((
-            Node {
-                width,
-                column_gap: px(2.0),
-                padding: UiRect::all(px(2.0)),
-                border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(4.0)),
-                ..default()
-            },
-            BorderColor::all(LINE),
-        ))
-        .with_children(|group| {
-            for (value, caption) in options {
-                group.spawn((
-                    WButton,
-                    Segment(s, value),
-                    Hovered::default(),
-                    Node {
-                        flex_grow: 1.0,
-                        height: px(26.0),
-                        padding: UiRect::horizontal(px(4.0)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(px(2.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                    children![label(
-                        f,
-                        caption.to_uppercase(),
-                        12.0,
-                        FOAM,
-                        FontWeight::NORMAL,
-                        0.06
-                    )],
-                ));
+    let toggle = matches!(s.spec().kind, Kind::Toggle);
+    let mut group = parent.spawn((
+        Node {
+            width,
+            column_gap: px(2.0),
+            padding: UiRect::all(px(2.0)),
+            border: UiRect::all(px(1.0)),
+            border_radius: BorderRadius::all(px(4.0)),
+            ..default()
+        },
+        BorderColor::all(LINE),
+    ));
+    if toggle {
+        group.insert((WButton, Toggle(s), Hovered::default()));
+    }
+    group.with_children(|group| {
+        for (value, caption) in options {
+            let mut segment = group.spawn((
+                Segment(s, value),
+                Hovered::default(),
+                Node {
+                    flex_grow: 1.0,
+                    height: px(26.0),
+                    padding: UiRect::horizontal(px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::all(px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                children![label(
+                    f,
+                    caption.to_uppercase(),
+                    12.0,
+                    FOAM,
+                    FontWeight::NORMAL,
+                    0.06
+                )],
+            ));
+            if !toggle {
+                segment.insert(WButton);
             }
-        });
+        }
+    });
 }
 
 pub(super) fn toggle(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, name: &str) {
@@ -225,6 +236,13 @@ fn on_segment(activate: On<Activate>, segments: Query<&Segment>, mut settings: S
     }
 }
 
+fn on_toggle(activate: On<Activate>, toggles: Query<&Toggle>, mut settings: Settings) {
+    if let Ok(&Toggle(s)) = toggles.get(activate.entity) {
+        let on = settings.get(s) == Value::Bool(true);
+        settings.set(s, Value::Bool(!on));
+    }
+}
+
 fn on_slider(change: On<ValueChange<f32>>, controls: Query<&Control>, mut settings: Settings) {
     if let Ok(control) = controls.get(change.source) {
         settings.set(control.0, Value::Number(change.value));
@@ -242,16 +260,19 @@ pub(super) fn sync(
         Has<InteractionDisabled>,
         &Children,
         &mut BackgroundColor,
+        &ChildOf,
     )>,
+    toggles: Query<&Hovered, With<Toggle>>,
     mut captions: Query<(&mut TextColor, &mut TextFont)>,
     sliders: Query<(Entity, &Control, &SliderValue)>,
     mut parts: Query<(&Part, &mut Node), Without<DlssRows>>,
     mut dlss_rows: Query<&mut Node, With<DlssRows>>,
     mut labels: Query<(&ValueLabel, &mut Text)>,
 ) {
-    for (&Segment(s, value), hovered, disabled, children, mut bg) in &mut segments {
+    for (&Segment(s, value), hovered, disabled, children, mut bg, parent) in &mut segments {
         let selected = settings.get(s) == value;
-        let hovered = hovered.0 && !disabled;
+        // a switch's other half lights up with the pointer anywhere on it
+        let hovered = toggles.get(parent.parent()).map_or(hovered.0, |t| t.0) && !disabled;
         bg.set_if_neq(BackgroundColor(if selected {
             LATTE
         } else if hovered {

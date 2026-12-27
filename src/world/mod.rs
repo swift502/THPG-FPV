@@ -62,7 +62,6 @@ pub fn plugin(app: &mut App) {
 
 #[derive(Deserialize, Resource)]
 pub struct WorldManifest {
-    pub start_zone: String,
     pub zones: HashMap<String, ZoneEntry>,
 }
 

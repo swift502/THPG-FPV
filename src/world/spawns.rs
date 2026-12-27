@@ -1,9 +1,8 @@
 //! Where the drone can be spawned, per world segment (`data/spawns.json`, the spawn editor): the drone's pose and
-//! the view spawn selection (`ui::spawn`) shows the segment from.
-
-use std::collections::BTreeMap;
+//! the view spawn selection (`ui::spawn`) shows the segment from. Selection goes through them in the file's order.
 
 use bevy::prelude::*;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
@@ -47,7 +46,7 @@ pub struct Entry {
 
 /// `spawns.json`: segment -> its spawn.
 #[derive(Resource, Serialize, Deserialize)]
-pub struct Spawns(pub BTreeMap<String, Entry>);
+pub struct Spawns(pub IndexMap<String, Entry>);
 
 impl Spawns {
     const FILE: &str = "spawns.json";
@@ -60,7 +59,7 @@ impl Spawns {
         paths::write_json(Self::FILE, self)
     }
 
-    /// The segments that have a spawn point and a view, by name.
+    /// The segments that have a spawn point and a view, in the file's order.
     pub fn zones(&self) -> impl Iterator<Item = &str> {
         self.0
             .iter()

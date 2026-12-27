@@ -65,7 +65,7 @@ pub(super) fn edit(
         });
     }
     if keys.just_pressed(KeyCode::Digit3) && spawns.0.contains_key(zone) {
-        spawns.0.remove(zone);
+        spawns.0.shift_remove(zone);
     }
     let entry = spawns.0.get(zone).copied().unwrap_or_default();
     let set = |on: bool| if on { "set" } else { "none" };

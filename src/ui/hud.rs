@@ -263,6 +263,7 @@ fn free_camera(mut commands: Commands, f: Res<UiFonts>) {
                 (&["W", "A", "S", "D"][..], "Fly"),
                 (&["Q", "E"], "Down / up"),
                 (&["Shift"], "Speed up"),
+                (&["Mouse wheel"], "Speed up / slow down"),
                 (&["Space"], "Place drone"),
             ] {
                 guide
@@ -327,8 +328,8 @@ fn fps(
 fn bake_progress(
     progress: Res<GiProgress>,
     settings: Res<HudSettings>,
-    mut bar: Single<&mut Visibility, With<BakeBox>>,
-    mut fill: Single<(&mut Gauge, &mut Node), With<BakeFill>>,
+    mut bar: Single<(&mut Visibility, &mut Node), (With<BakeBox>, Without<BakeFill>)>,
+    mut fill: Single<(&mut Gauge, &mut Node), (With<BakeFill>, Without<BakeBox>)>,
     mut label: Single<&mut Text, (With<BakeText>, Without<BakeTitle>)>,
     mut title: Single<&mut Text, (With<BakeTitle>, Without<BakeText>)>,
 ) {
@@ -336,10 +337,13 @@ fn bake_progress(
         return;
     }
     let Some(p) = progress.fraction.filter(|_| settings.bake) else {
-        **bar = Visibility::Hidden;
+        *bar.0 = Visibility::Hidden;
         return;
     };
-    **bar = Visibility::Inherited;
+    *bar.0 = Visibility::Inherited;
+    // alone, the title is centred by its capitals, which sit a pixel above the line's middle
+    let shift = if progress.loading { 1.0 } else { 0.0 };
+    bar.1.padding = UiRect::new(px(18.0), px(18.0), px(16.0 + shift), px(16.0 - shift));
     // loading has no measure of its progress: just the title
     let (gauge, node) = &mut *fill;
     gauge.0 = p;

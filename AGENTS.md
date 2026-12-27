@@ -12,7 +12,7 @@ The release is one exe on GitHub Releases, built from main and published by the 
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
 - **Don't introduce migration code unless explicitly asked** When a format changes, change the code and update the user's own files to match. No migration, compatibility or auto-wipe code.
-- **The `dev` feature** (default) only sets the constant `DEV` (`src/main.rs`); the release workflow builds with `--no-default-features`. The published exe holds the same code, but nothing there turns on an inspection mode (Tab, R, T, Z and `THPG_REPORT` do nothing), it uses the built-in `data\` copies and accepts only the pinned libfpv. Gate a dev tool with `crate::DEV` where it is turned on, not with `#[cfg]`. Other code asks `menu::Typing` whether a report note has the keyboard.
+- **The `dev` feature** (default) only sets the constant `DEV` (`src/main.rs`); the release workflow builds with `--no-default-features`. The published exe holds the same code, but nothing there turns on an inspection mode (Tab, F, T, Z and `THPG_REPORT` do nothing), it uses the built-in `data\` copies and accepts only the pinned libfpv. Gate a dev tool with `crate::DEV` where it is turned on, not with `#[cfg]`. Other code asks `menu::Typing` whether a report note has the keyboard.
 - A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Play).
 
 ## Ground rules
@@ -76,7 +76,7 @@ src/                  Bevy app
   main.rs             command line (launcher, --play, --convert, --install-libfpv), app setup; each directory's `mod.rs` adds its own plugins
   paths.rs            the home folder and paths in it, editable data files with embedded defaults
   env.rs              the THPG_* variables: switches, numbers, lists of numbers
-  config.rs           config.ini: [launcher] game folder, [settings] menu settings
+  config.rs           config.ini: [launcher] game folder, [settings] menu settings, [spawn] last spawn point
   screenshot.rs       --screenshot
   setup/              mod.rs: setup steps: map conversion and swap, libfpv download and install, readiness
     launcher.rs       the launcher window (pause menu style, own title bar, DWM rounded corners): checklist (game folder, libfpv, map), Build / Fly, a ... menu (desktop shortcut, Uninstall: deletes assets\ and libfpv\)
@@ -110,8 +110,8 @@ src/                  Bevy app
     spawn.rs          spawn selection, the start screen
     hud.rs            FPS readout, free camera label and key guide, GI bake progress
     window_icon.rs    window icon (title bar, taskbar) from the exe's icon resource
-    menu/             Esc pause menu (tabs General, Audio, Display, Graphics, Controls); settings.rs: each setting's key, override and control; controls.rs: segmented choices and toggles, sliders
-  inspect/            surface inspection in free camera (dev builds): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); menu.rs: the debug menu (Tab); tagging.rs: tagging mode (T) and rebuilt normals; portals.rs: portal editor; lights.rs: light editor; zones.rs: zone mode (Z); sounds.rs: sound box editor; water.rs: water sound editor; spawns.rs: spawn editor; select.rs: what the editors share
+    menu/             Esc pause menu (tabs Display, Graphics, Audio, World, System); settings.rs: each setting's key, override and control; controls.rs: segmented choices and toggles, sliders
+  inspect/            surface inspection in free camera (dev builds): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (F, `THPG_REPORT=1`); menu.rs: the debug menu (Tab); tagging.rs: tagging mode (T) and rebuilt normals; portals.rs: portal editor; lights.rs: light editor; zones.rs: zone mode (Z); sounds.rs: sound box editor; water.rs: water sound editor; spawns.rs: spawn editor; select.rs: what the editors share
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
     pak.rs            PAK archives, QB checksums
@@ -150,17 +150,17 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 | Left, Right | spawn selection: previous / next segment |
 | Enter | spawn selection: spawn |
 | Tab | free camera, dev builds: the debug menu, which lists the modes (reports, tagging, rebuilt normals, portal editor, light editor, zone mode, sound boxes, water sounds, spawn points). A click turns a mode on; in a mode, Tab closes it; the drone and spawn selection turn it off |
-| R, T, Z | free camera, dev builds: toggle report mode, tagging mode, zone mode |
+| F, T, Z | free camera, dev builds: toggle report mode, tagging mode, zone mode |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Controls tab lists the main ones (not Esc, the spawn selection keys or the debug keys Tab, R, T, Z). Everything else (exposure, sun, window mode) is in the menu. Report mode (R in free camera, where it doesn't respawn; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (T), see Drone, the light editor, see Lights, zone mode, see Zone mode, and the spawn editor, see Spawns.
+These are all; the menu's footer buttons show F8, Space and R, and the free camera's key guide its own. Everything else (exposure, sun, window mode) is in the menu. Report mode (F in free camera; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (T), see Drone, the light editor, see Lights, zone mode, see Zone mode, and the spawn editor, see Spawns.
 
 ### Spawns
 
-The app starts in spawn selection (`ui/spawn.rs`, `CamMode::Spawn`): the camera shows a segment from its view point, with a card at the bottom (previous / next segment, its name, a mark per segment, Spawn). Spawn (or Enter) flies the drone from the segment's spawn point; R respawns there. M, or the pause menu's Spawn points button, returns to it. Only segments with both a spawn point and a view are offered; with none, an error is logged and the free camera opens at 0, 0, 0. There is no built-in fallback position. `THPG_CAM` / report mode start in the free camera.
+The app starts in spawn selection (`ui/spawn.rs`, `CamMode::Spawn`): the camera shows a segment from its view point, with a card at the bottom (previous / next segment, its name, a mark per segment, Spawn). Spawn (or Enter) flies the drone from the segment's spawn point; R respawns there. M returns to it. Only segments with both a spawn point and a view are offered, in `spawns.json`'s order (the editor adds new ones at the end). The one last shown is saved in `config.ini` (`[spawn]`) and shown at the next launch, else the first; with none, an error is logged and the free camera opens at 0, 0, 0. There is no built-in fallback position. `THPG_CAM` / report mode start in the free camera.
 
 They're saved to `data/spawns.json` (per segment: `spawn` position and yaw, `view` position, yaw and pitch; degrees). The spawn editor (Tab menu; `inspect/spawns.rs`), for the segment the camera is in: 1 places the spawn point just above the surface under the crosshair, facing the camera's way, 2 saves the camera as the view, 3 removes both.
 
@@ -199,7 +199,7 @@ Water sounds (`world/water_sounds.rs`) are points with a loop from `sounds\water
 
 ## Reports
 
-The user flags problems in the app: in report mode (dev builds only; R in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) report the surface under the crosshair and 3 the view, each with a typed description; 4 hides or shows GI until the mode closes. Each report appends a line to `thpg_fpv\reports\reports.jsonl` (camera, EV, sun, unlit, whether GI was shown; surface reports add zone, object node checksum, material key, point, UV, LOD) and saves `reports\<id>.png` (UI and outlines hidden). With `gi` false, `--screenshot` (also without GI) reproduces it; with `gi` true, `lighting_cache` is a copy of the bake in `reports\lighting\`, for `--screenshot out.png --gi <lighting_cache>` (it needs the same `lights.json`).  Tagging (T) and rebuilt normals share the crosshair and readout (`src/inspect/mod.rs`).
+The user flags problems in the app: in report mode (dev builds only; F in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) report the surface under the crosshair and 3 the view, each with a typed description; 4 hides or shows GI until the mode closes. Each report appends a line to `thpg_fpv\reports\reports.jsonl` (camera, EV, sun, unlit, whether GI was shown; surface reports add zone, object node checksum, material key, point, UV, LOD) and saves `reports\<id>.png` (UI and outlines hidden). With `gi` false, `--screenshot` (also without GI) reproduces it; with `gi` true, `lighting_cache` is a copy of the bake in `reports\lighting\`, for `--screenshot out.png --gi <lighting_cache>` (it needs the same `lights.json`).  Tagging (T) and rebuilt normals share the crosshair and readout (`src/inspect/mod.rs`).
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 
@@ -215,7 +215,7 @@ Zone mode (Z, or the Tab menu; `src/inspect/zones.rs`) is an inspection mode lik
 
 ## Conversion
 
-Per zone the converter writes `assets\<zone>\<zone>.glb` (objects that exist at level start), `<zone>_LOD.glb` (the distant LOD shell), `<zone>.col` (Havok collision) and `textures\*.ktx2`, and lists them in `assets\world.json` with the zone's spawn point, centre and radius. Every world segment (zone with a `_LOD` pack, 13) is converted, plus `Z_MUSEUM_INT`; the app starts in Lansdowne.
+Per zone the converter writes `assets\<zone>\<zone>.glb` (objects that exist at level start), `<zone>_LOD.glb` (the distant LOD shell), `<zone>.col` (Havok collision) and `textures\*.ktx2`, and lists them in `assets\world.json` with the zone's spawn point, centre and radius. Every world segment (zone with a `_LOD` pack, 13) is converted, plus `Z_MUSEUM_INT`.
 
 ### Which objects exist
 
