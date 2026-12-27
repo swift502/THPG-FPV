@@ -1,4 +1,4 @@
-//! The release DLSS runtime travels in the exe. Refresh it on Play, including for existing installs.
+//! The release DLSS runtime travels in the exe. Refresh it on Fly, including for existing installs.
 
 use std::{fs, io, path::Path};
 

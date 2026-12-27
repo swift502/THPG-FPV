@@ -1,6 +1,6 @@
 //! The launcher, what the exe shows unless started with `--play`: a checklist of the game folder, libfpv and the
 //! map, and one button: Build (whichever of the two isn't ready, from scratch, `setup`) until both are, then Fly. It is a
-//! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Play,
+//! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Fly,
 //! so files removed meanwhile bring back Build with a message; otherwise Fly starts the exe again with `--play`
 //! and closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and
 //! DWM rounds its corners (Windows 11). The ... button opens a list above it: Create desktop shortcut puts a
@@ -194,7 +194,7 @@ impl Launcher {
         }
     }
 
-    /// What Play found missing.
+    /// What Fly found missing.
     fn missing(&self) -> String {
         let mut parts = Vec::new();
         match self.map {
@@ -229,15 +229,15 @@ struct ItemStatus(Item);
 enum Action {
     Browse,
     Build,
-    Play,
+    Fly,
     /// Opens the [`MoreList`].
     More,
 }
 
 impl Action {
-    /// Build and Play: filled with the accent colour.
+    /// Build and Fly: filled with the accent colour.
     fn primary(self) -> bool {
-        matches!(self, Action::Build | Action::Play)
+        matches!(self, Action::Build | Action::Fly)
     }
 }
 
@@ -517,7 +517,7 @@ fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
             })
             .with_children(|b| {
                 more_menu(b, &f);
-                for (action, name) in [(Action::Build, "Build"), (Action::Play, "Fly")] {
+                for (action, name) in [(Action::Build, "Build"), (Action::Fly, "Fly")] {
                     let skin = Skin::PRIMARY;
                     b.spawn((action, button(skin, 48.0, 16.0)))
                         .insert(Node {
@@ -631,7 +631,7 @@ fn on_activate(
                 start_setup(launcher.shared.clone(), libfpv, game);
             }
         }
-        Action::Play => {
+        Action::Fly => {
             launcher.recheck();
             if !launcher.ready() {
                 launcher.message = Some((launcher.missing(), WARN));
@@ -970,7 +970,7 @@ fn show_message(
     }
 }
 
-/// Build until everything is ready, then Play; captions dim on disabled buttons.
+/// Build until everything is ready, then Fly; captions dim on disabled buttons.
 fn show_buttons(
     mut commands: Commands,
     launcher: Res<Launcher>,
@@ -987,7 +987,7 @@ fn show_buttons(
     for (entity, &action, children, mut node, disabled) in &mut buttons {
         let shown = match action {
             Action::Build => !ready,
-            Action::Play => ready,
+            Action::Fly => ready,
             Action::Browse | Action::More => true,
         };
         let display = if shown { Display::Flex } else { Display::None };
@@ -997,7 +997,7 @@ fn show_buttons(
         let enabled = !launcher.busy
             && match action {
                 Action::Build => launcher.can_build(),
-                Action::Play => ready,
+                Action::Fly => ready,
                 Action::Browse | Action::More => true,
             };
         if enabled && disabled {

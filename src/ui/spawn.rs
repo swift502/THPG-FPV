@@ -25,7 +25,7 @@ use crate::{
 pub fn plugin(app: &mut App) {
     app.init_resource::<Selected>()
         .add_systems(OnEnter(CamMode::Spawn), enter)
-        // no button keeps the focus, or Enter would press it too
+        // no button keeps the focus, or Space would press it too
         .add_systems(
             PreUpdate,
             unfocus

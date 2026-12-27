@@ -1,12 +1,12 @@
 # THPG FPV
 
-AI-developed [libfpv](https://github.com/hammerill/libfpv) drone simulator set in the map of Tony Hawk's Proving Ground.
+AI-developed FPV drone simulator set in the map of Tony Hawk's Proving Ground.
 
 ![](media/main.webp)
 
 ## Features
 
-- Entire map of THPG converted, using streaming and LODs for optimization
+- Entire map of THPG converted, using zone culling and LODs for optimization
 - Amazing flight model thanks to [libfpv](https://github.com/hammerill/libfpv)
 - Baked raytraced global illumination which looks great but runs at high FPS
 - Teleport links from the original game are also preserved and working

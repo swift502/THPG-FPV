@@ -263,7 +263,7 @@ fn free_camera(mut commands: Commands, f: Res<UiFonts>) {
                 (&["W", "A", "S", "D"][..], "Fly"),
                 (&["Q", "E"], "Down / up"),
                 (&["Shift"], "Speed up"),
-                (&["Mouse wheel"], "Speed up / slow down"),
+                (&["Mouse wheel"], "Change speed"),
                 (&["Space"], "Place drone"),
             ] {
                 guide

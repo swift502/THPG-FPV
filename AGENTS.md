@@ -13,7 +13,7 @@ The release is one exe on GitHub Releases, built from main and published by the 
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
 - **Don't introduce migration code unless explicitly asked** When a format changes, change the code and update the user's own files to match. No migration, compatibility or auto-wipe code.
 - **The `dev` feature** (default) only sets the constant `DEV` (`src/main.rs`); the release workflow builds with `--no-default-features`. The published exe holds the same code, but nothing there turns on an inspection mode (Tab, F, T, Z and `THPG_REPORT` do nothing), it uses the built-in `data\` copies and accepts only the pinned libfpv. Gate a dev tool with `crate::DEV` where it is turned on, not with `#[cfg]`. Other code asks `menu::Typing` whether a report note has the keyboard.
-- A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Play).
+- A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Fly).
 
 ## Ground rules
 
@@ -28,7 +28,7 @@ The release is one exe on GitHub Releases, built from main and published by the 
 
 ## Commands
 
-Windows x64 builds use Bevy's DLSS feature. Set `DLSS_SDK` to NVIDIA/DLSS v310.9.1, `VULKAN_SDK` to the Vulkan SDK and `LIBCLANG_PATH` to LLVM's bin directory. The release workflow supplies these. Play extracts the embedded Super Resolution DLL and notices into `cache\dlss`, also for existing installs. No SDK is needed at runtime.
+Windows x64 builds use Bevy's DLSS feature. Set `DLSS_SDK` to NVIDIA/DLSS v310.9.1, `VULKAN_SDK` to the Vulkan SDK and `LIBCLANG_PATH` to LLVM's bin directory. The release workflow supplies these. Fly extracts the embedded Super Resolution DLL and notices into `cache\dlss`, also for existing installs. No SDK is needed at runtime.
 
 All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-Cargo` (cargo on PATH, else rustup's default location); dot-source it first.
 
@@ -93,7 +93,7 @@ src/                  Bevy app
     layers.rs         the game's layered materials (extension of StandardMaterial, bindless)
     water.rs          still water (waves, Fresnel, refracted bed fading with depth, screen-space reflections) and sloped water
     sky.rs            atmosphere, sun; shadows.rs: the sun's cascades, cached while they still cover the view
-    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (exclusive fullscreen, kept from being always on top so a focused app draws over it; frame cap, anti-aliasing: FXAA / SMAA at High or DLSS Super Resolution, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
+    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (exclusive fullscreen, always on top only while focused, so another focused app draws over it; frame cap, anti-aliasing: FXAA / SMAA at High or DLSS Super Resolution, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
     latency.rs        frame pacing: when input, libfpv's pose and presentation happen
     warmup.rs         prepares the pipelines of hidden zones; samplers.rs: shares identical samplers (bindless limit); batches.rs: draw counts with `THPG_PROFILE`
     gi/               baked GI, a GPU path-traced lightmap; mod.rs says what each file does

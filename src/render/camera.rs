@@ -1,8 +1,8 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
 //! settings (window mode, VSync, frame cap, anti-aliasing, DLSS sharpness, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
-//! [`cursor_free`]); the free camera then looks around with the mouse. Exclusive fullscreen is kept from being always
-//! on top, so another app's focused window draws over it.
+//! [`cursor_free`]); the free camera then looks around with the mouse. Exclusive fullscreen is always on top only
+//! while the game has focus, so another app's focused window draws over it.
 
 use bevy::{
     anti_alias::{
@@ -66,7 +66,7 @@ pub fn plugin(app: &mut App) {
                 apply_display.run_if(resource_changed::<DisplaySettings>),
                 grab_cursor.run_if(not(resource_exists::<ScreenshotRequest>)),
                 free_look,
-                not_always_on_top,
+                on_top_while_focused,
             ),
         );
     app.sub_app_mut(RenderApp).add_systems(
@@ -407,17 +407,18 @@ fn grab_cursor(
     }
 }
 
-/// winit makes an exclusive fullscreen window "always on top", which hides whatever app is focused instead. Without
-/// the flag it stacks like any window and still tears. Only while focused: dropping the flag also raises the window.
-fn not_always_on_top(window: Single<(&Window, &RawHandleWrapper), With<PrimaryWindow>>) {
+/// Exclusive fullscreen is "always on top" (winit sets it) only while the game has focus, so whatever app is focused
+/// instead draws over it.
+fn on_top_while_focused(window: Single<(&Window, &RawHandleWrapper), With<PrimaryWindow>>) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongW, HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+            GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, HWND_NOTOPMOST, HWND_TOPMOST,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            WS_EX_TOPMOST,
         };
         let (window, handle) = *window;
-        if !window.focused || !foreground() {
+        if !matches!(window.mode, WindowMode::Fullscreen(..)) {
             return;
         }
         let raw_window_handle::RawWindowHandle::Win32(handle) = handle.get_window_handle() else {
@@ -426,9 +427,23 @@ fn not_always_on_top(window: Single<(&Window, &RawHandleWrapper), With<PrimaryWi
         let hwnd = handle.hwnd.get();
         // async: the window belongs to the main thread
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        let focused = foreground();
         unsafe {
-            if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
+            let on_top = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            if focused && !on_top {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            } else if !focused && on_top {
+                // none while focus is changing hands: try again next frame
+                let other = GetForegroundWindow();
+                if other == 0 {
+                    return;
+                }
+                // this alone would put us above the focused app, so then go behind it, unless it is always on top
+                // itself (and so above us already)
                 SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                if GetWindowLongW(other, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+                    SetWindowPos(hwnd, other, 0, 0, 0, 0, flags);
+                }
             }
         }
     }
