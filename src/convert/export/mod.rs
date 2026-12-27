@@ -345,8 +345,7 @@ impl<'a> SceneExport<'a> {
                 .filter(|mv| mv.object.0 == owner)
             {
                 for m in &mut meshes {
-                    stats["moved_vertices"] +=
-                        m.translate(mv.material.map(|k| k.0), mv.triangles.as_deref(), mv.offset);
+                    stats["moved_vertices"] += m.translate(mv);
                 }
             }
             for faces in objects

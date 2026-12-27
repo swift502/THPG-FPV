@@ -1,4 +1,12 @@
 {
+  "Z_MONUMENTS": [
+    {
+      "object": "cc7401be",
+      "material": "3300a07b",
+      "vertices": [7, 8],
+      "offset": [0, 0.0318, 0]
+    }
+  ],
   "Z_MUSEUMS": [
     {
       "object": "1cc09545",

@@ -6,11 +6,13 @@
 //! the water (`view_transmission_texture`) and the bed's depth (the camera's `DepthPrepass`).
 //!
 //! Sloped water (fountains, falls): [`FlowMaterial`], drawn by `water_flow.wesl`: the game's two normal maps scrolled
-//! by its flow constants (bent by its flow map), its colours, the scene behind refracted through a thin body.
+//! by its flow constants (bent by its flow map), its colours, the scene behind refracted through a thin body. It is in the
+//! lightmap, whose sky visibility dims the reflected sky under a roof.
 //!
 //! [`WaterQuality`] (menu: Display > Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
 use bevy::{
+    mesh::VertexAttributeValues,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
@@ -146,7 +148,7 @@ pub struct FlowParams {
     facing: Vec4,
     /// grazing colour (rgb), unused
     grazing: Vec4,
-    /// screen-space reflections on (1) / off (0)
+    /// screen-space reflections on (1) / off (0), sign of the velocities on level parts ([`level_reversed`])
     ssr: Vec4,
 }
 
@@ -174,11 +176,14 @@ pub fn flow_material(
     gltf: &StandardMaterial,
     extras: &FlowExtras,
     flow_map: Option<Handle<Image>>,
+    reversed: bool,
     quality: WaterQuality,
 ) -> FlowMaterial {
     ExtendedMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
+            // water's; `F0` in the shader must match
+            reflectance: 0.35,
             // vertex alpha: the sheets' soft edges
             alpha_mode: AlphaMode::Blend,
             // puts it in the transmissive phase, which can read the scene behind it
@@ -198,7 +203,12 @@ pub fn flow_material(
                 ),
                 facing: Vec3::from(extras.colour1).extend(extras.alpha),
                 grazing: Vec3::from(extras.colour0).extend(0.0),
-                ssr: Vec4::new(quality.reflections(), 0.0, 0.0, 0.0),
+                ssr: Vec4::new(
+                    quality.reflections(),
+                    if reversed { -1.0 } else { 1.0 },
+                    0.0,
+                    0.0,
+                ),
             },
             normal: gltf.normal_map_texture.clone(),
             flow_map,
@@ -206,11 +216,47 @@ pub fn flow_material(
     }
 }
 
+/// Whether a flowing mesh's level parts scroll against the game's velocities: the way nearly all of its slopes need to run
+/// downhill (the shader's `downhill`), so a pool flows on from the fall that feeds it.
+pub fn level_reversed(mesh: &Mesh, extras: &FlowExtras) -> bool {
+    let (Some(positions), Some(VertexAttributeValues::Float32x2(uvs)), Some(indices)) = (
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3()),
+        mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+        mesh.indices(),
+    ) else {
+        return false;
+    };
+    let [ax, ay, bx, by] = extras.flow;
+    let velocity = Vec2::new(ax + bx, ay + by).normalize_or_zero();
+    let indices: Vec<_> = indices.iter().collect();
+    // the slopes' areas, by whether the velocity runs up or down them
+    let (mut up, mut down) = (0.0, 0.0);
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        let edge = |i: usize| Vec3::from(positions[i]) - Vec3::from(positions[a]);
+        let uv = |i: usize| Vec2::from(uvs[i]) - Vec2::from(uvs[a]);
+        let (e1, e2, d1, d2) = (edge(b), edge(c), uv(b), uv(c));
+        let det = d1.perp_dot(d2);
+        if det == 0.0 {
+            continue;
+        }
+        let du = ((e1 * d2.y - e2 * d1.y) / det).normalize_or_zero();
+        let dv = ((e2 * d1.x - e1 * d2.x) / det).normalize_or_zero();
+        let rise = velocity.x * du.y + velocity.y * dv.y;
+        let area = e1.cross(e2).length();
+        if rise > 0.1 {
+            up += area;
+        } else if rise < -0.1 {
+            down += area;
+        }
+    }
+    // sampling at uv + velocity * t moves the pattern along -velocity
+    down > 2.0 * up
+}
+
 /// A mesh's size along each axis.
 fn size(mesh: &Mesh) -> Option<Vec3> {
-    let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    else {
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
         return None;
     };
     let (lo, hi) = p
@@ -253,5 +299,48 @@ pub fn material(mesh: &Mesh, quality: WaterQuality) -> WaterMaterial {
                 flow: Vec4::new(dir.x, dir.y, speed, quality.reflections()),
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{
+        asset::RenderAssetUsages,
+        mesh::{Indices, PrimitiveTopology},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_pool_flows_on_from_its_fall() {
+        // a fall 2 m down, then a pool 2 m out, U growing along both
+        let path = [[0.0, 2.0], [0.0, 0.0], [2.0, 0.0]];
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        for (i, [x, y]) in path.into_iter().enumerate() {
+            for z in [0.0, 1.0] {
+                positions.push([x, y, z]);
+                uvs.push([i as f32, z]);
+            }
+        }
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(vec![0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]));
+        let reversed = |u| {
+            let flow = [u, 0.0, u, 0.0];
+            level_reversed(
+                &mesh,
+                &FlowExtras {
+                    flow,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(reversed(0.3));
+        assert!(!reversed(-0.3));
     }
 }

@@ -8,7 +8,7 @@ use super::{SceneExport, Stats, material::MeshUvs};
 use crate::convert::{
     cross, foliage,
     gltf::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, Gltf, USHORT, f32_bytes},
-    lists::{self, Key},
+    lists::{self, Key, Move},
     normals,
     scene::{self, SceneObject},
 };
@@ -94,23 +94,21 @@ impl MeshData {
         self.idx.is_empty()
     }
 
-    /// Shifts the vertices of `triangles` (None: all), if the mesh uses material `key` (None: any); returns how many
-    /// it moved.
-    pub fn translate(
-        &mut self,
-        key: Option<u32>,
-        triangles: Option<&[usize]>,
-        offset: [f64; 3],
-    ) -> usize {
-        if key.is_some_and(|k| k != self.key) {
+    /// Shifts what `mv` lists, if the mesh uses its material; returns how many vertices it moved.
+    pub fn translate(&mut self, mv: &Move) -> usize {
+        if mv.material.is_some_and(|k| k.0 != self.key) {
             return 0;
         }
-        let mut moved = vec![false; self.p.len() / 3];
-        for (t, tri) in self.idx.as_chunks::<3>().0.iter().enumerate() {
-            if triangles.is_none_or(|list| list.contains(&t)) {
-                for &v in tri {
-                    moved[v as usize] = true;
-                }
+        let whole = mv.triangles.is_none() && mv.vertices.is_none();
+        let mut moved = vec![whole; self.p.len() / 3];
+        for &t in mv.triangles.iter().flatten() {
+            for &v in self.idx.as_chunks::<3>().0.get(t).into_iter().flatten() {
+                moved[v as usize] = true;
+            }
+        }
+        for &v in mv.vertices.iter().flatten() {
+            if let Some(m) = moved.get_mut(v) {
+                *m = true;
             }
         }
         for (p, _) in self
@@ -122,7 +120,7 @@ impl MeshData {
             .filter(|(_, m)| **m)
         {
             for k in 0..3 {
-                p[k] += offset[k];
+                p[k] += mv.offset[k];
             }
         }
         moved.iter().filter(|&&m| m).count()

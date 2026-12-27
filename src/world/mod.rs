@@ -489,8 +489,8 @@ struct MeshSetup<'w, 's> {
     materials: MapMaterials<'w>,
     layered_cache: ResMut<'w, LayeredCache>,
     blend_cache: ResMut<'w, BlendCache>,
-    /// Flowing water materials built, by zone folder, glTF material name and LOD.
-    flow_cache: Local<'s, HashMap<(String, String, bool), Handle<FlowMaterial>>>,
+    /// Flowing water materials built, by zone folder, glTF material name and LOD, and whether level parts run reversed.
+    flow_cache: Local<'s, HashMap<(String, String, bool, bool), Handle<FlowMaterial>>>,
 }
 
 impl MeshSetup<'_, '_> {
@@ -605,14 +605,23 @@ impl MeshSetup<'_, '_> {
 
     /// Swaps in the flowing water material (sloped water: fountains, falls; small water: puddles).
     fn flowing_water(&mut self, node: &ZoneNode, dir: &str) {
-        let key = (dir.to_string(), node.name.to_string(), node.zone.lod);
+        let extras = water::flow_extras(node.extras).unwrap_or_default();
+        let reversed = self
+            .meshes
+            .get(&node.mesh.0)
+            .is_some_and(|m| water::level_reversed(m, &extras));
+        let key = (
+            dir.to_string(),
+            node.name.to_string(),
+            node.zone.lod,
+            reversed,
+        );
         let handle = match self.flow_cache.get(&key) {
             Some(handle) => handle.clone(),
             None => {
                 let Some(gltf) = self.materials.standard.get(node.material) else {
                     return;
                 };
-                let extras = water::flow_extras(node.extras).unwrap_or_default();
                 let loader = TextureLoader {
                     asset_server: &self.asset_server,
                     dir,
@@ -620,7 +629,7 @@ impl MeshSetup<'_, '_> {
                 };
                 let flow_map = extras.flow_map.as_deref().map(|t| loader.load(t));
                 let mut material =
-                    water::flow_material(gltf, &extras, flow_map, *self.water_quality);
+                    water::flow_material(gltf, &extras, flow_map, reversed, *self.water_quality);
                 material.base.depth_bias = node.depth_bias();
                 material.base.unlit = self.unlit.0;
                 let handle = self.materials.flowing.add(material);
