@@ -4,7 +4,7 @@
 //! dev builds, `reports\`.
 //!
 //! The data files (the material tags, `portals.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe
-//! from `data\`. Dev builds (the `dev` feature) read and save them on disk, so the in-game editors can change them: in
+//! from `data\`. Dev builds (`crate::DEV`) read and save them on disk, so the in-game editors can change them: in
 //! `THPG_DATA`, else the repo's `data\` when the exe is in `<repo>\target\<profile>\`, else the home folder.
 //!
 //! A dev build in the repo also uses `<repo>\thpg_fpv\` as its home, however it's started. `THPG_HOME` overrides it.
@@ -62,7 +62,6 @@ pub fn cache() -> PathBuf {
 }
 
 /// Report mode's output.
-#[cfg(feature = "dev")]
 pub fn reports() -> PathBuf {
     home().join("reports")
 }
@@ -73,7 +72,6 @@ pub fn config_file() -> PathBuf {
 }
 
 /// A data file's path on disk (dev builds): `THPG_DATA\<name>`, else the repo's `data\`, else the home folder.
-#[cfg(feature = "dev")]
 fn data_file(name: &str) -> PathBuf {
     match std::env::var_os("THPG_DATA") {
         Some(dir) => Path::new(&dir).join(name),
@@ -86,12 +84,11 @@ fn data_file(name: &str) -> PathBuf {
 
 /// A data file: in dev builds the copy on disk if there is one, else the built-in `default`.
 pub fn read_data(name: &str, default: &[u8]) -> Vec<u8> {
-    #[cfg(feature = "dev")]
-    if let Ok(saved) = std::fs::read(data_file(name)) {
+    if crate::DEV
+        && let Ok(saved) = std::fs::read(data_file(name))
+    {
         return saved;
     }
-    #[cfg(not(feature = "dev"))]
-    let _ = name;
     default.to_owned()
 }
 
@@ -103,7 +100,6 @@ pub fn read_json<T: DeserializeOwned>(name: &str, default: &[u8]) -> T {
     })
 }
 
-#[cfg(feature = "dev")]
 pub fn write_data(name: &str, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     let path = data_file(name);
     if let Some(dir) = path.parent() {
@@ -112,7 +108,6 @@ pub fn write_data(name: &str, contents: impl AsRef<[u8]>) -> std::io::Result<()>
     std::fs::write(path, contents)
 }
 
-#[cfg(feature = "dev")]
 pub fn write_json(name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
     write_data(name, serde_json::to_string_pretty(value)? + "\n")
 }

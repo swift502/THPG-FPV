@@ -51,7 +51,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # without the default `dev` feature: no report mode or data file editing in the published exe
+      # without the default `dev` feature: the dev tools are off in the published exe
       - name: Build
         env:
           DLSS_SDK: ${{ github.workspace }}\sdk\dlss

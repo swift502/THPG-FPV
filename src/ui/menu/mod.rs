@@ -78,27 +78,16 @@ pub fn controls_active(
     *menu.get() == MenuState::Closed && !typing.active() && crate::fpv::overlay_released(overlay)
 }
 
-/// Whether a report note or a water sound's radius is being typed. Both are dev tools; otherwise always false.
+/// Whether a report note or a water sound's radius is being typed. Both are dev tools.
 #[derive(SystemParam)]
 pub struct Typing<'w> {
-    #[cfg(feature = "dev")]
     note: Res<'w, crate::inspect::Note>,
-    #[cfg(feature = "dev")]
     radius: Res<'w, crate::inspect::RadiusEntry>,
-    #[cfg(not(feature = "dev"))]
-    _none: std::marker::PhantomData<&'w ()>,
 }
 
 impl Typing<'_> {
     pub fn active(&self) -> bool {
-        #[cfg(feature = "dev")]
-        {
-            self.note.typing() || self.radius.typing()
-        }
-        #[cfg(not(feature = "dev"))]
-        {
-            false
-        }
+        self.note.typing() || self.radius.typing()
     }
 }
 

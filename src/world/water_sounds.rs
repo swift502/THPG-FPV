@@ -57,7 +57,6 @@ impl WaterSounds {
         paths::read_json(Self::FILE, include_bytes!("../../data/water_sounds.json"))
     }
 
-    #[cfg(feature = "dev")]
     pub fn save(&self) -> std::io::Result<()> {
         paths::write_json(Self::FILE, self)
     }

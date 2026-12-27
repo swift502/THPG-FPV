@@ -69,7 +69,6 @@ impl Portals {
         paths::read_json(Self::FILE, include_bytes!("../../data/portals.json"))
     }
 
-    #[cfg(feature = "dev")]
     pub fn save(&self) -> std::io::Result<()> {
         paths::write_json(Self::FILE, self)
     }

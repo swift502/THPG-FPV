@@ -24,7 +24,6 @@ use bevy::{
     render::{ExtractSchedule, RenderApp},
 };
 
-#[cfg(feature = "dev")]
 pub use schedule::Baker;
 
 pub fn plugin(app: &mut App) {

@@ -351,7 +351,6 @@ fn ground_below(collision: &Collision, zones: &ZoneCollision, origin: Vec3) -> O
 /// (`THPG_REPORT=1`, dev builds) and a given start view (`THPG_CAM`, e.g. reproducing a report) start in free camera
 /// instead.
 fn start_mode(mut next: ResMut<NextState<CamMode>>) {
-    #[cfg(feature = "dev")]
     if crate::inspect::starts_in_report() {
         return;
     }

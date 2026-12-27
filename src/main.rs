@@ -13,7 +13,6 @@ mod config;
 mod convert;
 mod env;
 mod fpv;
-#[cfg(feature = "dev")]
 mod inspect;
 mod paths;
 mod render;
@@ -35,6 +34,11 @@ use bevy::{
     },
     window::PresentMode,
 };
+
+/// Whether this is a dev build (the `dev` feature, on by default). Published builds hold the same code, but there the
+/// inspection modes can't be turned on (`inspect`), the data files are the built-in ones (`paths`) and only the pinned
+/// libfpv is accepted (`setup`).
+const DEV: bool = cfg!(feature = "dev");
 
 /// Writes output to the parent's console when started from a terminal. Redirected output (cargo run, pipes)
 /// already has its handles and is left alone.
@@ -121,7 +125,6 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         render::plugin,
         fpv::plugin,
         ui::plugin,
-        #[cfg(feature = "dev")]
         inspect::plugin,
     ));
     if let Some(request) = screenshot {

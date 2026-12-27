@@ -34,8 +34,8 @@ windows-sys = { version = "0.52", features = [
 ] }
 
 [features]
-# Dev tools: report mode and saving the editable data files (`data\`). On by default, so local builds have them;
-# the release workflow builds with --no-default-features, which leaves them out of the published exe.
+# Turns on the dev tools (`DEV` in src/main.rs). On by default, so local builds have them; the release workflow builds
+# with --no-default-features.
 default = ["dev"]
 dev = []
 

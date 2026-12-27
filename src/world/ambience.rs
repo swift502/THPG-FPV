@@ -35,7 +35,6 @@ pub struct SoundBox {
 
 impl SoundBox {
     /// The box between two opposite corners.
-    #[cfg(feature = "dev")]
     pub fn new(a: Vec3, b: Vec3, sound: &str) -> Self {
         Self {
             min: a.min(b).to_array(),
@@ -48,7 +47,6 @@ impl SoundBox {
         p.cmpge(self.min.into()).all() && p.cmple(self.max.into()).all()
     }
 
-    #[cfg(feature = "dev")]
     pub fn centre(&self) -> Vec3 {
         (Vec3::from(self.min) + Vec3::from(self.max)) / 2.0
     }
@@ -65,7 +63,6 @@ impl SoundBoxes {
         paths::read_json(Self::FILE, include_bytes!("../../data/sound_boxes.json"))
     }
 
-    #[cfg(feature = "dev")]
     pub fn save(&self) -> std::io::Result<()> {
         paths::write_json(Self::FILE, self)
     }

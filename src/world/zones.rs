@@ -123,7 +123,6 @@ impl ZoneDisplay {
     }
 
     /// Sets one entry, writing out `here`'s whole row, and saves the table.
-    #[cfg(feature = "dev")]
     pub fn set(&mut self, segments: &Segments, here: &str, zone: &str, mode: ZoneMode) {
         let row: BTreeMap<String, ZoneMode> = segments
             .names
@@ -171,7 +170,6 @@ impl Grid {
     }
 
     /// Gives `cell` to segment `s`, growing the grid to hold it; the new cells keep the segment they had.
-    #[cfg(feature = "dev")]
     fn set(&mut self, cell: IVec3, s: u8) {
         let (min, max) = (self.min.min(cell), self.max().max(cell));
         if (min, max) != (self.min, self.max()) {
@@ -243,7 +241,6 @@ impl Grid {
         (len > 0 && cells.len() == len).then_some(Grid { min, dims, cells })
     }
 
-    #[cfg(feature = "dev")]
     fn save(&self, segments: &Segments) {
         let mut out = GRID_MAGIC.to_vec();
         out.extend(CELL.to_le_bytes());
@@ -282,7 +279,6 @@ impl CellGrid {
     }
 
     /// Gives `cell` to a segment and saves the grid, starting one if there is none.
-    #[cfg(feature = "dev")]
     pub fn set(&mut self, cell: IVec3, segment: usize, segments: &Segments) {
         let grid = self.0.get_or_insert_with(|| Grid {
             min: cell,

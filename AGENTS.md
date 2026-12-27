@@ -12,7 +12,7 @@ The release is one exe on GitHub Releases, built from main and published by the 
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
 - **Don't introduce migration code unless explicitly asked** When a format changes, change the code and update the user's own files to match. No migration, compatibility or auto-wipe code.
-- **The `dev` feature** (default) holds the dev tools (`src/inspect/`) and reading / saving the data files on disk. The release workflow builds with `--no-default-features`, so the published exe has neither and uses the built-in `data\` copies. Gate dev-only code with `#[cfg(feature = "dev")]`; other code asks `menu::Typing` whether a report note has the keyboard. After such changes, check both: `cargo check --release` and `cargo check --release --no-default-features` (only our crate rebuilds).
+- **The `dev` feature** (default) only sets the constant `DEV` (`src/main.rs`); the release workflow builds with `--no-default-features`. The published exe holds the same code, but nothing there turns on an inspection mode (Tab, R, T, Z and `THPG_REPORT` do nothing), it uses the built-in `data\` copies and accepts only the pinned libfpv. Gate a dev tool with `crate::DEV` where it is turned on, not with `#[cfg]`. Other code asks `menu::Typing` whether a report note has the keyboard.
 - A dev build in the repo (exe in `target\<profile>\`) uses the repo's `thpg_fpv\` as its home and saves edited JSON into `data\`, however it's started (scripts, shortcuts, Play).
 
 ## Ground rules
@@ -44,7 +44,7 @@ All are PowerShell, from the repository root. `scripts\cargo.ps1` defines `Get-C
 
 - Use `--release` for check, build and run alike; dev builds don't share the release cache.
 - The game path is remembered in `thpg_fpv\config.ini` (set once with `--game`, or in the launcher).
-- A screenshot run (GI off and UI hidden, as in reports; dev builds show a saved bake with `--gi <file>` after the path) takes about 4 s and is killed after 20 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
+- A screenshot run (GI off and UI hidden, as in reports; `--gi <file>` after the path shows a saved bake) takes about 4 s and is killed after 20 s (`WATCHDOG_SECS` in `src/screenshot.rs`). A minimised window stops rendering, and the run then only ends by the watchdog.
 - **Performance:** compare `THPG_FPS_LOG` runs. For detail, build with `cargo build --release --features bevy/trace_chrome` and run from a scratch folder: it writes a `trace-*.json` (hundreds of MB) to the working directory.
 - **libfpv** goes in `thpg_fpv\libfpv\`: `libfpv.dll`, `libfpv.h` (the API reference), `libfpv-server.exe` and its data. The app is pinned to one release (`setup::LIBFPV_VERSION`, with both downloads' SHA-256); Build and `--install-libfpv` install exactly that, and a release build won't play with another version. **Upgrading is manual:** `.\scripts\install-libfpv.ps1 -Latest` (dev builds take any installed version) prints the new files' hashes; test it, then update the version and hashes. Its first start takes several seconds; its settings and Betaflight EEPROMs are in `%APPDATA%\libfpv`.
 
@@ -111,7 +111,7 @@ src/                  Bevy app
     hud.rs            FPS readout, free camera label and key guide, GI bake progress
     window_icon.rs    window icon (title bar, taskbar) from the exe's icon resource
     menu/             Esc pause menu (tabs General, Audio, Display, Graphics, Controls); settings.rs: each setting's key, override and control; controls.rs: segmented choices and toggles, sliders
-  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); menu.rs: the debug menu (Tab); tagging.rs: tagging mode (T) and rebuilt normals; portals.rs: portal editor; lights.rs: light editor; zones.rs: zone mode (Z); sounds.rs: sound box editor; water.rs: water sound editor; spawns.rs: spawn editor; select.rs: what the editors share
+  inspect/            surface inspection in free camera (dev builds): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); menu.rs: the debug menu (Tab); tagging.rs: tagging mode (T) and rebuilt normals; portals.rs: portal editor; lights.rs: light editor; zones.rs: zone mode (Z); sounds.rs: sound box editor; water.rs: water sound editor; spawns.rs: spawn editor; select.rs: what the editors share
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
     pak.rs            PAK archives, QB checksums

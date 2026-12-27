@@ -348,7 +348,7 @@ fn cursor_free(menu: &State<MenuState>, overlay: &OverlayInput, typing: &Typing)
 
 /// The free camera moves only in free camera mode, and while nothing else has the input.
 fn pause_camera(
-    #[cfg(feature = "dev")] inspect: Res<crate::inspect::Inspect>,
+    inspect: Res<crate::inspect::Inspect>,
     cam_mode: Res<State<CamMode>>,
     menu: Res<State<MenuState>>,
     overlay: Res<OverlayInput>,
@@ -358,9 +358,8 @@ fn pause_camera(
     let enabled = !typing.active()
         && *menu.get() == MenuState::Closed
         && !overlay.wants_input
-        && *cam_mode.get() == CamMode::Free;
-    #[cfg(feature = "dev")]
-    let enabled = enabled && !inspect.moving_something();
+        && *cam_mode.get() == CamMode::Free
+        && !inspect.moving_something();
     for mut camera in &mut cameras {
         if camera.enabled != enabled {
             camera.enabled = enabled;
@@ -378,7 +377,7 @@ fn grab_cursor(
     mode: Res<State<CamMode>>,
     overlay: Res<OverlayInput>,
     typing: Typing,
-    #[cfg(feature = "dev")] debug_menu: Res<crate::inspect::DebugMenu>,
+    debug_menu: Res<crate::inspect::DebugMenu>,
     mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
@@ -389,9 +388,10 @@ fn grab_cursor(
         release_cursor();
     }
     *was_focused = focused;
-    let hide = focused && *mode.get() != CamMode::Spawn && !cursor_free(&menu, &overlay, &typing);
-    #[cfg(feature = "dev")]
-    let hide = hide && !debug_menu.0;
+    let hide = focused
+        && *mode.get() != CamMode::Spawn
+        && !cursor_free(&menu, &overlay, &typing)
+        && !debug_menu.0;
     // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock holds
     // it wherever it is, even on another screen, where a click would take the focus away.
     let grab = if hide {

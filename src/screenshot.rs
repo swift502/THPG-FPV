@@ -1,5 +1,5 @@
 //! `--screenshot <path>`: once the map has loaded, wait for the image to settle (pipeline compilation, auto
-//! exposure), save it, then exit. GI is off, or in dev builds a saved bake's with `--gi <file>`.
+//! exposure), save it, then exit. GI is off, or a saved bake's with `--gi <file>`.
 //! The UI is hidden and the cursor is never grabbed. Auto exposure adapts faster to keep the wait short. The layered
 //! materials' textures, loaded once the scenes spawn, are waited for before the delay ends. Assets that fail to load
 //! count as loaded, and every phase has a time limit, so it always exits.
@@ -24,7 +24,6 @@ const WATCHDOG_SECS: f32 = 20.0;
 #[derive(Resource, Default)]
 pub struct ScreenshotRequest {
     path: PathBuf,
-    #[cfg(feature = "dev")]
     gi: Option<PathBuf>,
     /// Seconds spent waiting for the map.
     loading: f32,
@@ -43,7 +42,6 @@ pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
             path: path.into(),
             ..default()
         },
-        #[cfg(feature = "dev")]
         [flag, path, option, file] if flag == "--screenshot" && option == "--gi" => {
             ScreenshotRequest {
                 path: path.into(),
@@ -58,10 +56,7 @@ pub fn from_args(args: &[String]) -> Option<ScreenshotRequest> {
 }
 
 fn usage() -> ! {
-    #[cfg(feature = "dev")]
     eprintln!("usage: thpg_fpv [--play] --screenshot out.png [--gi lighting.bin]");
-    #[cfg(not(feature = "dev"))]
-    eprintln!("usage: thpg_fpv [--play] --screenshot out.png");
     std::process::exit(1)
 }
 
@@ -139,13 +134,12 @@ fn take_screenshot(
     layered: Res<Assets<crate::render::layers::LayeredMaterial>>,
     mut ui: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>,
     time: Res<Time>,
-    #[cfg(feature = "dev")] baker: Res<crate::render::gi::Baker>,
+    baker: Res<crate::render::gi::Baker>,
 ) {
     if !request.loaded {
         return;
     }
     // the delay starts once the bake shows, for the exposure to settle under it
-    #[cfg(feature = "dev")]
     if baker.waiting_for_replay() && !request.taken {
         return;
     }
@@ -190,12 +184,11 @@ fn take_screenshot(
 /// Turns GI off, or shows the given bake: a file, or a report's `lighting_cache` (relative to its folder).
 fn configure(
     mut gi: ResMut<crate::render::gi::GiSettings>,
-    #[cfg(feature = "dev")] request: Res<ScreenshotRequest>,
-    #[cfg(feature = "dev")] mut sun: ResMut<crate::render::sky::SunAngles>,
-    #[cfg(feature = "dev")] mut baker: ResMut<crate::render::gi::Baker>,
+    request: Res<ScreenshotRequest>,
+    mut sun: ResMut<crate::render::sky::SunAngles>,
+    mut baker: ResMut<crate::render::gi::Baker>,
 ) {
     gi.enabled = false;
-    #[cfg(feature = "dev")]
     if let Some(path) = &request.gi {
         let path = if path.starts_with("lighting") && !path.exists() {
             crate::paths::reports().join(path)

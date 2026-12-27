@@ -64,7 +64,6 @@ fn matching(path: &Path, key: &[u8]) -> Option<BufReader<File>> {
 }
 
 /// The inputs and layout a bake of this map was saved with.
-#[cfg(feature = "dev")]
 pub(super) fn inputs(path: &Path) -> Option<Key> {
     let (file, remaining) = open(path, &map_key())?;
     let mut bytes = Vec::new();
@@ -86,7 +85,6 @@ pub(super) fn load(path: &Path, key: &[u8], bytes: usize) -> Option<Vec<u8>> {
 
 /// Copies the bake at `source` into `reports`, unless it's already there. Returns its path in it. The copy is made from
 /// the handle whose key was checked: the live cache may be replaced meanwhile.
-#[cfg(feature = "dev")]
 pub(super) fn archive(source: &Path, reports: &Path, key: &[u8]) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Seek;
@@ -145,7 +143,7 @@ pub(super) fn delete() {
     let _ = std::fs::remove_file(path());
 }
 
-#[cfg(all(test, feature = "dev"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -276,7 +276,6 @@ impl MapSurface {
     }
 
     /// Draws the mesh with `colour` instead of it.
-    #[cfg(feature = "dev")]
     pub fn cover(&self, mesh: &mut EntityCommands, colour: Handle<StandardMaterial>) {
         match self {
             Self::Standard(_) => mesh,

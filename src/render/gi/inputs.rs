@@ -5,7 +5,6 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 use bytemuck::{Pod, Zeroable};
 
-#[cfg(feature = "dev")]
 use super::GI_RAYS;
 use super::{
     DENOISE_PASSES, EMISSIVE_STRENGTH, GiSettings, LIGHT_RADIUS, LOW_EMISSIVE_STRENGTH,
@@ -104,7 +103,6 @@ pub(super) struct Key {
     lights: u32,
 }
 
-#[cfg(feature = "dev")]
 impl Key {
     /// The inputs it was made from, as far as they can be chosen: a bake made with other constants won't match them.
     /// The key only has a hash of the lights: none here.
@@ -125,7 +123,7 @@ impl Key {
     }
 }
 
-#[cfg(all(test, feature = "dev"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

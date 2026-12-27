@@ -1,4 +1,4 @@
-//! Surface inspection in free camera (dev builds only, the `dev` feature): a crosshair, and a readout of the surface
+//! Surface inspection in free camera (published builds can't turn it on, see `crate::DEV`): a crosshair, and a readout of the surface
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab opens the debug menu (see [`menu`]), which
 //! lists the modes, and closes the active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
 //! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
@@ -56,7 +56,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
-                toggle,
+                toggle.run_if(|| crate::DEV),
                 portals::select.run_if(in_mode(Mode::Portals)),
                 lights::select.run_if(in_mode(Mode::Lights)),
             )
@@ -129,7 +129,7 @@ pub fn plugin(app: &mut App) {
 
 /// `THPG_REPORT=1`: start in report mode (and so in free camera).
 pub fn starts_in_report() -> bool {
-    crate::env::flag("THPG_REPORT")
+    crate::DEV && crate::env::flag("THPG_REPORT")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

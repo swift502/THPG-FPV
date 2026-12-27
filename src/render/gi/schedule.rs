@@ -2,7 +2,6 @@
 //! the placed lights change. The atlas is laid out again only when the ray scene changes; other rebakes keep the last image until the
 //! new one is done.
 
-#[cfg(feature = "dev")]
 use std::path::Path;
 use std::{
     path::PathBuf,
@@ -337,7 +336,6 @@ impl Baker {
 }
 
 /// Reports keep the bake they were made with (`archive`), and a screenshot run shows it again (`replay`).
-#[cfg(feature = "dev")]
 impl Baker {
     /// Shows the bake at `path`, with its sun (unless `THPG_SUN` is set) and settings.
     pub fn replay(&mut self, path: &Path, settings: &mut GiSettings, sun: &mut SunAngles) -> bool {

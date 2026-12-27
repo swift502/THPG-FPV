@@ -56,7 +56,6 @@ impl Spawns {
         paths::read_json(Self::FILE, include_bytes!("../../data/spawns.json"))
     }
 
-    #[cfg(feature = "dev")]
     pub fn save(&self) -> std::io::Result<()> {
         paths::write_json(Self::FILE, self)
     }

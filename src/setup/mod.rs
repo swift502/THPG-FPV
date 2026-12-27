@@ -48,7 +48,7 @@ pub fn libfpv_ready() -> bool {
 
 /// The pinned version. Dev builds take any, to test a new release.
 pub fn libfpv_accepted(version: &str) -> bool {
-    cfg!(feature = "dev") || version == LIBFPV_VERSION
+    crate::DEV || version == LIBFPV_VERSION
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -233,7 +233,6 @@ pub fn pinned_libfpv() -> Release {
 }
 
 /// The latest release, with the hashes GitHub lists for its files, to try before pinning it.
-#[cfg(feature = "dev")]
 fn latest_libfpv() -> Result<Release, String> {
     const DOING: &str = "checking the latest libfpv";
     let text = agent()
@@ -386,18 +385,16 @@ pub fn install_libfpv(release: &Release, progress: &dyn Fn(&str)) -> Result<(), 
 pub fn cli_install_libfpv(args: &[String]) -> i32 {
     let force = args.iter().any(|a| a == "--force");
     let release = if args.iter().any(|a| a == "--latest") {
-        #[cfg(feature = "dev")]
+        if !crate::DEV {
+            eprintln!("--latest is only in dev builds");
+            return 1;
+        }
         match latest_libfpv() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("{e}");
                 return 1;
             }
-        }
-        #[cfg(not(feature = "dev"))]
-        {
-            eprintln!("--latest is only in dev builds");
-            return 1;
         }
     } else {
         pinned_libfpv()

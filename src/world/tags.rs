@@ -19,7 +19,6 @@ pub fn plugin(app: &mut App) {
 /// What a list of materials means, and its data file.
 pub trait Tag: Send + Sync + 'static {
     /// As inspection shows it.
-    #[cfg(feature = "dev")]
     const NAME: &'static str;
     const FILE: &'static str;
     /// The built-in list.
@@ -30,7 +29,6 @@ pub trait Tag: Send + Sync + 'static {
 pub struct NoCollision;
 
 impl Tag for NoCollision {
-    #[cfg(feature = "dev")]
     const NAME: &'static str = "no collision";
     const FILE: &'static str = "no_collision.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/no_collision.json");
@@ -40,7 +38,6 @@ impl Tag for NoCollision {
 pub struct Wire;
 
 impl Tag for Wire {
-    #[cfg(feature = "dev")]
     const NAME: &'static str = "wire";
     const FILE: &'static str = "wires.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/wires.json");
@@ -50,7 +47,6 @@ impl Tag for Wire {
 pub struct Emissive;
 
 impl Tag for Emissive {
-    #[cfg(feature = "dev")]
     const NAME: &'static str = "high emissive";
     const FILE: &'static str = "emissive.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/emissive.json");
@@ -60,7 +56,6 @@ impl Tag for Emissive {
 pub struct LowEmissive;
 
 impl Tag for LowEmissive {
-    #[cfg(feature = "dev")]
     const NAME: &'static str = "low emissive";
     const FILE: &'static str = "emissive_low.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/emissive_low.json");
@@ -70,7 +65,6 @@ impl Tag for LowEmissive {
 pub struct NoGiOcclusion;
 
 impl Tag for NoGiOcclusion {
-    #[cfg(feature = "dev")]
     const NAME: &'static str = "no GI occlusion";
     const FILE: &'static str = "no_gi_occlusion.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/no_gi_occlusion.json");
@@ -80,7 +74,6 @@ impl Tag for NoGiOcclusion {
 pub struct NoSway;
 
 impl Tag for NoSway {
-    #[cfg(feature = "dev")]
     const NAME: &'static str = "no sway";
     const FILE: &'static str = "no_sway.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/no_sway.json");
@@ -100,7 +93,6 @@ impl<T: Tag> Tagged<T> {
     }
 
     /// Tags or untags `material` once the list is saved. Returns whether it is now tagged.
-    #[cfg(feature = "dev")]
     pub fn toggle(&mut self, material: &str) -> std::io::Result<bool> {
         let mut keys = self.0.clone();
         let tagged = keys.insert(material.to_owned());
