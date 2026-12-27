@@ -169,6 +169,8 @@ impl Plugin for MeshRenderPlugin {
         load_shader_library!(app, "mesh_functions.wesl");
         load_shader_library!(app, "skinning.wesl");
         load_shader_library!(app, "morph.wesl");
+        // THPG patch
+        load_shader_library!(app, "sway.wesl");
         load_shader_library!(app, "occlusion_culling.wesl");
 
         embedded_asset!(app, "mesh.wesl");
@@ -3384,6 +3386,17 @@ pub fn setup_morph_and_skinning_defs(
     }
 }
 
+// THPG patch: independent of the four UV sets used by layered materials.
+pub const MAP_LIGHT_UV: bevy_mesh::MeshVertexAttribute = bevy_mesh::MeshVertexAttribute::new(
+    "MapLightUv",
+    0x54485047,
+    VertexFormat::Float32x2,
+);
+
+// THPG patch: how each vertex of foliage and cloth moves in the breeze (`sway.wesl`).
+pub const SWAY: bevy_mesh::MeshVertexAttribute =
+    bevy_mesh::MeshVertexAttribute::new("Sway", 0x54485048, VertexFormat::Float32x4);
+
 impl SpecializedMeshPipeline for MeshPipeline {
     type Key = MeshPipelineKey;
 
@@ -3521,6 +3534,14 @@ impl SpecializedMeshPipeline for MeshPipeline {
             shader_defs.push("OIT_ENABLED".into());
         }
 
+        if layout.0.contains(MAP_LIGHT_UV) {
+            vertex_attributes.push(MAP_LIGHT_UV.at_shader_location(8));
+            shader_defs.push("MAP_LIGHTMAP".into());
+        }
+        if layout.0.contains(SWAY) {
+            vertex_attributes.push(SWAY.at_shader_location(9));
+            shader_defs.push("VERTEX_SWAY".into());
+        }
         let vertex_buffer_layout = layout.0.get_layout(&vertex_attributes)?;
 
         let (label, blend, depth_write_enabled);

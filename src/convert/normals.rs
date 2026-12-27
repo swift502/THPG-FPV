@@ -1,14 +1,10 @@
-//! Rebuilds the selected objects' normals in local space. Smooth across shared edges up to 60 degrees,
+//! Rebuilds the normals of `rebuilt_normals.json`'s objects in local space. Smooth across shared edges up to 60 degrees,
 //! including UV and material seams. Each triangle corner contributes its angle, so a diagonal across a
 //! flat quad doesn't give that side extra weight.
-
-mod objects;
 
 use std::collections::HashMap;
 
 use super::cross;
-
-pub use objects::{OBJECTS, PARTS};
 
 type Vec3 = [f64; 3];
 type Point = [u64; 3];

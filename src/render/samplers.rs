@@ -1,6 +1,8 @@
 //! Share identical GPU samplers. Bevy counts each distinct sampler towards the
 //! bindless material group's limit, even if it has exactly the same filtering.
 
+use std::collections::HashMap;
+
 use bevy::{
     image::{ImageSampler, ImageSamplerDescriptor},
     prelude::*,
@@ -12,7 +14,6 @@ use bevy::{
         texture::GpuImage,
     },
 };
-use std::collections::HashMap;
 
 use super::layers::LayeredMaterial;
 

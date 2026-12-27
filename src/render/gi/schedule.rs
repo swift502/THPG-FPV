@@ -1,180 +1,113 @@
-//! The bake scheduler: notices when the bake goes stale, lays out the volume (only bricks near surfaces), and runs one bake job at a time on a background thread, bricks in grid order.
-//! Report replay only loads the specified archive. It never bakes or changes the live cache.
+//! When to bake: once the map has loaded and settled, and again when the sun, the GI settings, the material tags or
+//! the placed lights change. The atlas is laid out again only when the ray scene changes; other rebakes keep the last image until the
+//! new one is done.
 
+#[cfg(feature = "dev")]
+use std::path::Path;
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    path::PathBuf,
+    sync::{Arc, OnceLock, atomic::Ordering},
+    thread::JoinHandle,
     time::Instant,
 };
 
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
-    light::{IrradianceVolume, LightProbe},
+    pbr::MapLightmap,
     prelude::*,
-    render::render_resource::{TextureDimension, TextureFormat},
-    tasks::{AsyncComputeTaskPool, futures::check_ready},
+    render::{
+        Extract,
+        renderer::{RenderDevice, RenderQueue},
+    },
 };
 
 use super::{
-    GiProgress, GiSettings, GiSuppressed,
-    albedo::{Materials, TextureCache},
-    bake::Task,
+    GiProgress, GiSettings, GiSuppressed, LightsHeld,
+    albedo::TextureMeans,
+    atlas::{Atlas, MappedMeshes, WIDTH},
+    bake::{Control, Gpu},
     cache,
-    geometry::{Geometry, occupancy},
-    trace::Scene,
-    volume::{BRICK, SCALE, Shared, SharedInner, Uploads, Volume},
+    geometry::RayScene,
+    inputs::{GpuLight, Inputs, gpu_lights},
 };
-use crate::render::sky::SunAngles;
+use crate::{render::sky::SunAngles, world::lights::Lights};
 
-/// Probes per brick job.
-const JOB_PROBES: u32 = 40_000;
-/// Margin around the geometry's bounds.
-const MARGIN: f32 = 2.0;
-/// Seconds of calm after the sun moves, or geometry arrives, before rebaking.
-const SUN_DELAY: f64 = 0.3;
-const GEOMETRY_DELAY: f64 = 2.0;
-
-/// What the bake depends on besides geometry: any change rebakes everything.
-#[derive(Clone, Copy, PartialEq)]
-struct Inputs {
-    sun: (f32, f32),
-    sky: f32,
-    spacing: f32,
-    backfaces: f32,
-    rays: u32,
-    bounces: u32,
-}
-
-impl Inputs {
-    fn new(sun: &SunAngles, settings: &GiSettings) -> Self {
-        Self {
-            sun: (sun.azimuth, sun.elevation),
-            sky: settings.sky,
-            spacing: settings.spacing,
-            backfaces: settings.backfaces,
-            rays: settings.rays,
-            bounces: settings.bounces,
-        }
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        let floats = [
-            self.sun.0,
-            self.sun.1,
-            self.sky,
-            self.spacing,
-            self.backfaces,
-        ];
-        let mut out: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-        out.extend_from_slice(&self.rays.to_le_bytes());
-        out.extend_from_slice(&self.bounces.to_le_bytes());
-        out
-    }
-}
-
-/// The probe grid: its corner, probe spacing, bricks per axis, and which bricks are kept (per brick, X fastest).
-#[derive(Clone, PartialEq)]
-struct Layout {
-    min: Vec3,
-    spacing: f32,
-    bricks: UVec3,
-    occupied: Arc<Vec<bool>>,
-}
-
-impl Layout {
-    /// Covers all geometry at `spacing`, keeping the bricks near surfaces.
-    fn fit(geometry: &Geometry, spacing: f32) -> Option<Self> {
-        let (lo, hi) = geometry.bounds()?;
-        let (min, extent) = (lo - MARGIN, hi - lo + 2.0 * MARGIN);
-        let bricks = (extent / (spacing * BRICK as f32))
-            .ceil()
-            .as_uvec3()
-            .max(UVec3::ONE);
-        let occupied = occupancy(geometry, min, spacing, bricks, BRICK);
-        Some(Self {
-            min,
-            spacing,
-            bricks,
-            occupied: Arc::new(occupied),
-        })
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        let mut out: Vec<u8> = self
-            .min
-            .to_array()
-            .iter()
-            .flat_map(|f| f.to_le_bytes())
-            .collect();
-        out.extend_from_slice(&self.spacing.to_le_bytes());
-        out.extend(self.bricks.to_array().iter().flat_map(|b| b.to_le_bytes()));
-        // the kept bricks, as bits
-        out.extend(self.occupied.chunks(8).map(|c| {
-            c.iter()
-                .enumerate()
-                .fold(0u8, |b, (i, &o)| b | (o as u8) << i)
-        }));
-        out
-    }
-}
-
-/// Fit and decompress away from the frame loop. A changed input drops the task.
-struct Prepared {
-    layout: Layout,
-    cached: Option<(Vec<u8>, Vec<bool>)>,
-}
-
-fn cache_key(inputs: Inputs, layout: &Layout) -> Vec<u8> {
-    let mut parts = inputs.bytes();
-    parts.extend(layout.bytes());
-    cache::key(&parts)
-}
-
-struct Job {
-    task: Task,
-    /// Success and the partially traced volume to carry into the next batch.
-    thread: std::thread::JoinHandle<(bool, Option<Volume>)>,
-    cancel: Arc<AtomicBool>,
-    started: Instant,
-}
+/// A changed ray scene, and changed inputs, wait this long for more changes, seconds.
+const SCENE_DELAY: f64 = 2.0;
+const INPUT_DELAY: f64 = 0.3;
+/// Meshes with new lightmap UVs uploaded per frame: the whole world's at once would stall it.
+const MESHES_PER_FRAME: usize = 512;
 
 #[derive(Resource, Default)]
-pub(crate) struct Baker {
-    saving: Option<std::thread::JoinHandle<()>>,
-    #[cfg(feature = "dev")]
-    replay: Option<std::path::PathBuf>,
-    job: Option<Job>,
-    preparing: Option<bevy::tasks::Task<Option<Prepared>>>,
-    /// Reveal the first complete cache or coarse bake together.
-    initial_upload: bool,
-    pool: Option<Arc<rayon::ThreadPool>>,
-    entity: Option<Entity>,
-    layout: Option<Layout>,
-    /// The last fitted layout, for the geometry version and spacing it was fitted to.
-    fitted: Option<(u32, f32, Layout)>,
-    /// The current volume's serial (see [`Volume::serial`]).
-    serial: u32,
-    quick_done: bool,
-    /// Which pass is baking: after a lighting change the first ignores the old volume (its
-    /// light is for the old lighting: day light would glow at night), each later one adds a
-    /// bounce from the pass before.
-    pass: u32,
-    /// Number of occupied bricks and the next slot in this pass.
-    count: u32,
-    next: u32,
-    pending: Option<Volume>,
-    /// When every brick is due to go stale (the lighting or geometry changed).
-    due: Option<f64>,
-    geometry_version: u32,
+pub struct Baker {
+    /// The render device, once extraction has seen it.
+    gpu: OnceLock<Gpu>,
+    textures: TextureMeans,
     inputs: Option<Inputs>,
-    textures: TextureCache,
-    /// Per zone, its meshes' albedo; gathered again after each lighting change.
-    albedo: Option<Vec<Arc<Vec<Vec3>>>>,
-    /// When the full bake started; `None` once it's done.
-    started: Option<Instant>,
+    /// The placed lights to bake, as of when they were last not being edited.
+    lights: Arc<[GpuLight]>,
+    /// When the next bake may start (real time), if one is needed.
+    due: Option<f64>,
+    layout: Layout,
+    job: Option<Job>,
+    /// The finished lightmap.
+    image: Option<Handle<Image>>,
+    /// What `image` was baked for.
+    baked: Option<Baked>,
+    saving: Option<JoinHandle<()>>,
+    /// The cache is of earlier inputs: the next bake deletes it.
+    outdated_cache: bool,
+    /// A report's archived bake, shown instead of baking. It never touches the live cache.
+    replay: Option<PathBuf>,
+}
+
+/// The atlas's way from the ray scene to the map's meshes.
+#[derive(Default)]
+enum Layout {
+    #[default]
+    None,
+    Building(JoinHandle<Result<(Atlas, MappedMeshes), String>>),
+    /// Meshes left to give their lightmap UVs.
+    Uploading(Arc<Atlas>, MappedMeshes),
+    Ready(Arc<Atlas>),
+}
+
+struct Baked {
+    atlas: Arc<Atlas>,
+    inputs: Inputs,
+}
+
+/// A bake, or the loading of a saved one.
+struct Job {
+    bake: Baked,
+    control: Arc<Control>,
+    thread: JoinHandle<Result<Finished, String>>,
+}
+
+struct Finished {
+    pixels: Vec<u8>,
+    /// A copy to write to the cache, unless it came from there.
+    save: Option<Vec<u8>>,
+}
+
+/// Gives the renderer the lightmap, and the baker the render device.
+pub(super) fn extract(
+    baker: Extract<Res<Baker>>,
+    settings: Extract<Res<GiSettings>>,
+    suppressed: Extract<Res<GiSuppressed>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut map: ResMut<MapLightmap>,
+) {
+    baker
+        .gpu
+        .get_or_init(|| Gpu(device.wgpu_device().clone(), queue.clone()));
+    map.0 = if settings.enabled && !suppressed.0 {
+        baker.image.as_ref().map(Handle::id)
+    } else {
+        None
+    };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -184,496 +117,236 @@ pub(super) fn schedule(
     settings: Res<GiSettings>,
     suppressed: Res<GiSuppressed>,
     sun: Res<SunAngles>,
-    geometry: Res<Geometry>,
-    materials: Materials,
-    shared: Res<Shared>,
+    lights: Res<Lights>,
+    held: Res<LightsHeld>,
+    scene: RayScene,
     mut images: ResMut<Assets<Image>>,
-    mut volumes: Query<(&mut IrradianceVolume, &mut Visibility)>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut baker: ResMut<Baker>,
-) {
-    let baker = &mut *baker;
-    let intensity = SCALE * settings.strength;
-    let active = settings.enabled && !suppressed.0;
-    if baker.initial_upload && baker.quick_done && shared.0.uploads.lock().unwrap().slots.is_empty()
-    {
-        baker.initial_upload = false;
-    }
-    // Hide the whole probe. Removing only IrradianceVolume leaves a LightProbe
-    // that Bevy still assigns to clusters but can't extract.
-    if let Some((mut volume, mut visibility)) = baker.entity.and_then(|e| volumes.get_mut(e).ok()) {
-        visibility.set_if_neq(if active && !baker.initial_upload {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-        if volume.intensity != intensity {
-            volume.intensity = intensity;
-        }
-    }
-    if !active {
-        baker.cancel();
-        return;
-    }
-
-    let now = time.elapsed_secs_f64();
-    baker.watch(now, Inputs::new(&sun, &settings), geometry.version);
-    baker.collect(&settings, &shared.0);
-    if baker.job.is_some() || geometry.zones.is_empty() {
-        return;
-    }
-    if let Some(due) = baker.due {
-        if now < due {
-            return;
-        }
-        let Some(prepared) = baker.prepare(&geometry) else {
-            return;
-        };
-        #[cfg(feature = "dev")]
-        if baker.replay.is_some() && prepared.cached.is_none() {
-            warn!("Report lighting cache unreadable or incompatible, capturing without GI");
-            return;
-        }
-        baker.restart(
-            prepared,
-            &settings,
-            intensity,
-            &mut commands,
-            &mut images,
-            &shared.0,
-        );
-        #[cfg(feature = "dev")]
-        if baker.replay.is_some() && baker.started.is_some() {
-            baker.started = None;
-            warn!("Report lighting volume could not be restored, capturing without GI");
-        }
-    }
-    #[cfg(feature = "dev")]
-    if baker.replay.is_some() {
-        return;
-    }
-    if baker.initial_upload && baker.quick_done {
-        return;
-    }
-    let Some(layout) = baker.layout.clone() else {
-        return;
-    };
-    let Some(task) = baker.next_task() else {
-        return;
-    };
-    let Some(albedo) = baker.albedo(&geometry, &materials, &images) else {
-        return;
-    };
-    let scene = Scene::new(
-        geometry.zones.clone(),
-        albedo,
-        *sun,
-        &settings,
-        Vec3::splat(layout.spacing),
-    );
-    baker.start(task, scene, shared.0.clone());
-}
-
-/// How far the full bake is, across all its passes.
-pub(super) fn progress(
-    baker: Res<Baker>,
-    settings: Res<GiSettings>,
-    suppressed: Res<GiSuppressed>,
     mut progress: ResMut<GiProgress>,
 ) {
-    let baking = settings.enabled && !suppressed.0 && baker.started.is_some();
-    let value = baking.then(|| baker.progress(settings.bounces + 1));
-    progress.set_if_neq(GiProgress(value));
+    let baker = &mut *baker;
+    let active = settings.enabled && !suppressed.0;
+    let now = time.elapsed_secs_f64();
+    progress.set_if_neq(GiProgress {
+        fraction: if active { baker.progress() } else { None },
+    });
+    if scene.is_changed() {
+        baker.layout = Layout::None;
+        baker.image = None;
+        baker.baked = None;
+        baker.due = Some(now + SCENE_DELAY);
+    }
+    if !held.0 && (lights.is_changed() || held.is_changed()) {
+        baker.lights = gpu_lights(&lights.0);
+    }
+    let inputs = Inputs::new(*sun, &settings, baker.lights.clone());
+    baker.set_inputs(inputs.clone(), now);
+    baker.poll_job(active, &mut images);
+    if baker.job.is_some() || !active || scene.is_empty() || baker.due.is_none_or(|due| now < due) {
+        return;
+    }
+    let Some(gpu) = baker.gpu.get().cloned() else {
+        return;
+    };
+    let limit = gpu.0.limits().max_texture_dimension_2d;
+    let Some(atlas) = baker.lay_out(limit, &scene, &images, &mut meshes, &mut commands) else {
+        return;
+    };
+    if baker.saving.as_ref().is_some_and(|s| !s.is_finished()) {
+        return;
+    }
+    if std::mem::take(&mut baker.outdated_cache) {
+        cache::delete();
+    }
+    baker.due = None;
+    baker.start(Baked { atlas, inputs }, gpu);
 }
 
 impl Baker {
-    /// Read the sun and quality from Inputs::bytes. An explicit THPG_SUN must still match.
-    #[cfg(feature = "dev")]
-    pub(crate) fn replay(
-        &mut self,
-        path: &std::path::Path,
-        settings: &mut GiSettings,
-        sun: &mut SunAngles,
-    ) -> bool {
-        let Some(words) = cache::inputs::<7>(path) else {
-            return false;
-        };
-        let [azimuth, elevation, _, _, _, rays, _] = words;
-        let saved = SunAngles {
-            azimuth: f32::from_le_bytes(azimuth),
-            elevation: f32::from_le_bytes(elevation),
-        };
-        if !saved.azimuth.is_finite() || !saved.elevation.is_finite() {
-            return false;
-        }
-        let angles = if std::env::var_os("THPG_SUN").is_some() {
-            *sun
-        } else {
-            saved
-        };
-        let quality = GiSettings {
-            enabled: true,
-            rays: u32::from_le_bytes(rays),
-            ..*settings
-        };
-        if Inputs::new(&angles, &quality).bytes() != words.as_flattened() {
-            return false;
-        }
-        *sun = angles;
-        *settings = quality;
-        self.replay = Some(path.to_owned());
-        true
-    }
-
-    /// Wait for geometry, decompression and the last batch of GPU uploads. A miss needs no upload.
-    #[cfg(feature = "dev")]
-    pub(crate) fn waiting_for_replay(&self) -> bool {
-        self.replay.is_some()
-            && (self.geometry_version == 0
-                || self.due.is_some()
-                || (self.quick_done && self.initial_upload))
-    }
-
-    /// Only reference a complete bake for the current inputs. The save thread may still be compressing it.
-    #[cfg(feature = "dev")]
-    pub(crate) fn archive(
-        &mut self,
-        sun: &SunAngles,
-        settings: &GiSettings,
-    ) -> std::io::Result<Option<String>> {
-        let inputs = Inputs::new(sun, settings);
-        let Some(layout) = &self.layout else {
-            return Ok(None);
-        };
-        if !settings.enabled
-            || self.inputs != Some(inputs)
-            || self.due.is_some()
-            || self.started.is_some()
-            || self.initial_upload
-            || !self.quick_done
-        {
-            return Ok(None);
-        }
-        if let Some(saving) = self.saving.take() {
-            let _ = saving.join();
-        }
-        cache::archive(
-            &cache::path(),
-            &crate::paths::reports(),
-            &cache_key(inputs, layout),
-        )
-        .map(Some)
-    }
-
-    fn progress(&self, passes: u32) -> f32 {
-        if !self.quick_done || self.count == 0 {
-            return 0.0;
-        }
-        let pass = (self.pass.max(1) - 1) as f32 + self.next as f32 / self.count as f32;
-        (pass / passes as f32).min(1.0)
-    }
-
-    fn cancel(&self) {
-        if let Some(job) = &self.job {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Schedules a rebake once the inputs settle after a change, or geometry arrives.
-    fn watch(&mut self, now: f64, inputs: Inputs, geometry_version: u32) {
-        if self.inputs != Some(inputs) {
-            if self.inputs.is_some() {
-                self.due = Some(now + SUN_DELAY);
-                self.cancel();
-                #[cfg(feature = "dev")]
-                if self.replay.is_none() {
-                    cache::delete();
-                }
-                #[cfg(not(feature = "dev"))]
-                cache::delete();
+    /// How far the bake is, 0..1.
+    fn progress(&self) -> Option<f32> {
+        match (&self.job, &self.layout) {
+            (Some(job), _) => {
+                let done = job.control.done.load(Ordering::Relaxed);
+                Some(done as f32 / job.bake.atlas.tiles() as f32)
             }
-            self.preparing = None;
-            self.inputs = Some(inputs);
-        }
-        if self.geometry_version != geometry_version {
-            self.preparing = None;
-            self.cancel();
-            self.geometry_version = geometry_version;
-            self.due = Some(now + GEOMETRY_DELAY);
+            (None, Layout::Building(_) | Layout::Uploading(..)) => Some(0.0),
+            _ => None,
         }
     }
 
-    /// Takes the finished job's result: marks its bricks baked, moving on to the next pass when all are, and saves
-    /// the bake once the last pass is done.
-    fn collect(&mut self, settings: &GiSettings, shared: &SharedInner) {
-        let Some(job) = &self.job else {
-            return;
-        };
+    /// Changed inputs need another bake.
+    fn set_inputs(&mut self, inputs: Inputs, now: f64) {
+        if self.inputs.as_ref() != Some(&inputs) && self.inputs.replace(inputs).is_some() {
+            self.due = Some(self.due.unwrap_or(now).max(now + INPUT_DELAY));
+            self.baked = None;
+            self.outdated_cache = self.replay.is_none();
+        }
+    }
+
+    /// Pauses the running job while GI is off, cancels it if another bake is due, and publishes it when done.
+    fn poll_job(&mut self, active: bool, images: &mut Assets<Image>) {
+        let Some(job) = &self.job else { return };
+        job.control.paused.store(!active, Ordering::Relaxed);
+        if self.due.is_some() {
+            job.control.cancel.store(true, Ordering::Relaxed);
+        }
         if !job.thread.is_finished() {
             return;
         }
-        // Keep the progress bar and reports in sync with the last pass on screen.
-        if self.due.is_none()
-            && self.pass == settings.bounces + 1
-            && matches!(&job.task, Task::Bricks(slots, _) if slots.end == self.count)
-            && !shared.uploads.lock().unwrap().slots.is_empty()
-        {
+        let Some(Job { bake, thread, .. }) = self.job.take() else {
+            return;
+        };
+        let result = thread.join();
+        if self.due.is_some() {
             return;
         }
-        let job = self.job.take().unwrap();
-        let (ok, pending) = job.thread.join().unwrap();
-        self.pending = pending;
-        if !ok || self.due.is_some() {
-            return;
-        }
-        match job.task {
-            Task::Quick => {
-                self.quick_done = true;
-                info!(
-                    "GI quick pass in {:.2} s",
-                    job.started.elapsed().as_secs_f32()
-                );
-            }
-            Task::Bricks(slots, _) => {
-                self.next = slots.end;
-                if self.next == self.count {
-                    let passes = settings.bounces + 1;
-                    if self.pass < passes {
-                        self.pass += 1;
-                        self.next = 0;
-                    } else if let Some(started) = self.started.take() {
-                        info!(
-                            "GI fully baked ({passes} passes, {} rays) in {:.1} s",
-                            settings.rays,
-                            started.elapsed().as_secs_f32()
-                        );
-                        if let (Some(inputs), Some(layout)) = (self.inputs, &self.layout)
-                            && let Some(volume) = &*shared.volume.read().unwrap()
-                        {
-                            let (data, valid) = volume.contents();
-                            self.saving = Some(cache::save(cache_key(inputs, layout), data, valid));
-                        }
-                    }
-                }
-            }
+        match result {
+            Ok(Ok(finished)) => self.publish(bake, finished, images),
+            Ok(Err(message)) => warn!("{message}"),
+            Err(_) => error!("Lightmap worker failed"),
         }
     }
 
-    /// Poll once per frame after the geometry and lighting have settled.
-    fn prepare(&mut self, geometry: &Geometry) -> Option<Prepared> {
-        let inputs = self.inputs?;
-        let task = self.preparing.get_or_insert_with(|| {
-            let fitted = self
-                .fitted
-                .as_ref()
-                .filter(|(version, spacing, _)| {
-                    *version == geometry.version && *spacing == inputs.spacing
-                })
-                .map(|(_, _, layout)| layout.clone());
-            let geometry = geometry.clone();
-            #[cfg(feature = "dev")]
-            let replay = self.replay.clone();
-            AsyncComputeTaskPool::get().spawn(async move {
-                let started = Instant::now();
-                let layout = fitted.or_else(|| Layout::fit(&geometry, inputs.spacing))?;
-                let key = cache_key(inputs, &layout);
-                #[cfg(feature = "dev")]
-                let cached = match replay {
-                    Some(path) => cache::load_report(&path, &key),
-                    None => cache::load(&cache::path(), &key),
-                };
-                #[cfg(not(feature = "dev"))]
-                let cached = cache::load(&cache::path(), &key);
-                debug!("GI prepared in {:.2} s", started.elapsed().as_secs_f32());
-                Some(Prepared { layout, cached })
-            })
-        });
-        let result = check_ready(task)?;
-        self.preparing = None;
-        self.due = None;
-        let prepared = result?;
-        self.fitted = Some((geometry.version, inputs.spacing, prepared.layout.clone()));
-        Some(prepared)
-    }
-
-    /// Starts a full bake: every brick goes stale, and the volume is replaced if the geometry or spacing moved it.
-    fn restart(
-        &mut self,
-        prepared: Prepared,
-        settings: &GiSettings,
-        intensity: f32,
-        commands: &mut Commands,
-        images: &mut Assets<Image>,
-        shared: &SharedInner,
-    ) {
-        self.pending = None;
-        self.quick_done = false;
-        self.next = 0;
-        self.pass = 1;
-        self.albedo = None;
-        self.started = Some(Instant::now());
-        let Prepared { layout, cached } = prepared;
-        if self.layout.as_ref() != Some(&layout) {
-            self.replace_volume(layout, intensity, commands, images, shared);
-        }
-        let Some((data, valid)) = cached else {
-            return;
-        };
-        let mut guard = shared.volume.write().unwrap();
-        let Some(volume) = guard.as_mut().filter(|v| v.serial == self.serial) else {
-            return;
-        };
-        if !volume.restore(data, valid) {
-            return;
-        }
-        let len = volume.len() as u32;
-        drop(guard);
-        shared.uploads.lock().unwrap().slots.extend(0..len);
-        self.initial_upload = true;
-        self.quick_done = true;
-        self.pass = settings.bounces + 1;
-        self.next = self.count;
-        self.started = None;
-        info!("GI loaded from the cache");
-    }
-
-    fn replace_volume(
-        &mut self,
-        layout: Layout,
-        intensity: f32,
-        commands: &mut Commands,
-        images: &mut Assets<Image>,
-        shared: &SharedInner,
-    ) {
-        self.serial += 1;
-        let Some(volume) = Volume::new(
-            layout.min,
-            Vec3::splat(layout.spacing),
-            layout.bricks,
-            &layout.occupied,
-            self.serial,
-        ) else {
-            warn!(
-                "GI volume at {:.2} m doesn't fit in a texture",
-                layout.spacing
-            );
-            return;
-        };
-        let (dims, spacing) = (volume.dims(), layout.spacing);
-        self.layout = Some(layout);
-        let mut image = Image::new_uninit(
-            volume.size(),
-            TextureDimension::D3,
-            TextureFormat::Rgba16Float,
+    fn publish(&mut self, bake: Baked, finished: Finished, images: &mut Assets<Image>) {
+        let mut image = Image::new(
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: bake.atlas.height,
+                depth_or_array_layers: 1,
+            },
+            wgpu::TextureDimension::D2,
+            finished.pixels,
+            wgpu::TextureFormat::Rgba16Float,
             RenderAssetUsages::RENDER_WORLD,
         );
         image.sampler = ImageSampler::linear();
-        let image = images.add(image);
-        let bundle = (
-            Visibility::Hidden,
-            LightProbe {
-                falloff: Vec3::splat(0.01),
-            },
-            IrradianceVolume {
-                voxels: image.clone(),
-                intensity,
-                affects_lightmapped_meshes: true,
-            },
-            volume.transform(),
-        );
-        info!(
-            "GI volume: {}x{}x{} probes at {spacing:.2} m, {} of {} bricks kept ({} probes), {} MB",
-            dims.x,
-            dims.y,
-            dims.z,
-            volume.len(),
-            volume.bricks.element_product(),
-            volume.len() * BRICK.pow(3) as usize,
-            volume.bytes() >> 20
-        );
-        self.count = volume.len() as u32;
-        *shared.volume.write().unwrap() = Some(volume);
-        *shared.uploads.lock().unwrap() = Uploads {
-            image: Some(image.id()),
-            serial: self.serial,
-            index: true,
-            slots: Vec::new(),
-        };
-        match self.entity {
-            Some(e) => {
-                commands.entity(e).insert(bundle);
-            }
-            None => self.entity = Some(commands.spawn(bundle).id()),
+        self.image = Some(images.add(image));
+        if let Some(pixels) = finished.save {
+            let key = cache::key(&bake.inputs.key(&bake.atlas));
+            self.saving = Some(cache::save(key, pixels));
         }
-        self.initial_upload = true;
+        self.baked = Some(bake);
     }
 
-    /// The quick pass, then contiguous runs of occupied bricks (X fastest).
-    fn next_task(&self) -> Option<Task> {
-        self.started?;
-        if !self.quick_done {
-            return Some(Task::Quick);
-        }
-        let take = (JOB_PROBES / BRICK.pow(3)).max(1);
-        let end = (self.next + take).min(self.count);
-        (self.next < end).then_some(Task::Bricks(self.next..end, self.pass > 1))
-    }
-
-    /// Every zone's mesh albedos, read once per full bake.
-    fn albedo(
+    /// Takes the layout a step further each frame. Returns the atlas once every mesh has its UVs.
+    fn lay_out(
         &mut self,
-        geometry: &Geometry,
-        materials: &Materials,
+        limit: u32,
+        scene: &RayScene,
         images: &Assets<Image>,
-    ) -> Option<Vec<Arc<Vec<Vec3>>>> {
-        if let Some(albedo) = &self.albedo {
-            return Some(albedo.clone());
+        meshes: &mut Assets<Mesh>,
+        commands: &mut Commands,
+    ) -> Option<Arc<Atlas>> {
+        self.layout = match std::mem::take(&mut self.layout) {
+            Layout::None => match scene.snapshot(meshes, images, &mut self.textures) {
+                Some(surfaces) => {
+                    Layout::Building(std::thread::spawn(move || Atlas::build(surfaces, limit)))
+                }
+                None => Layout::None,
+            },
+            Layout::Building(thread) if !thread.is_finished() => Layout::Building(thread),
+            Layout::Building(thread) => match thread.join() {
+                Ok(Ok((atlas, mapped))) => Layout::Uploading(Arc::new(atlas), mapped),
+                failed => {
+                    match failed {
+                        Ok(Err(message)) => warn!("{message}"),
+                        _ => error!("Lightmap layout failed"),
+                    }
+                    self.due = None;
+                    Layout::None
+                }
+            },
+            Layout::Uploading(atlas, mut mapped) => {
+                let rest = mapped.len().saturating_sub(MESHES_PER_FRAME);
+                for (entity, mesh) in mapped.drain(rest..) {
+                    commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+                }
+                if mapped.is_empty() {
+                    Layout::Ready(atlas)
+                } else {
+                    Layout::Uploading(atlas, mapped)
+                }
+            }
+            ready @ Layout::Ready(_) => ready,
+        };
+        match &self.layout {
+            Layout::Ready(atlas) => Some(atlas.clone()),
+            _ => None,
         }
-        let albedo: Vec<_> = geometry
-            .zones
-            .iter()
-            .map(|z| {
-                z.slots
-                    .iter()
-                    .map(|&e| materials.albedo(images, e, &mut self.textures))
-                    .collect::<Option<Vec<_>>>()
-                    .map(Arc::new)
-            })
-            .collect::<Option<_>>()?;
-        let read = self.textures.values().filter(|a| a.is_some()).count();
-        debug!(
-            "GI albedo: {read} of {} textures readable",
-            self.textures.len()
-        );
-        self.albedo = Some(albedo.clone());
-        Some(albedo)
     }
 
-    /// Runs `task` on a background thread, on the bake pool (half the CPU's threads).
-    fn start(&mut self, task: Task, scene: Scene, shared: Arc<SharedInner>) {
-        let pool = self
-            .pool
-            .get_or_insert_with(|| {
-                let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-                Arc::new(
-                    rayon::ThreadPoolBuilder::new()
-                        .num_threads((threads / 2).max(1))
-                        .build()
-                        .unwrap(),
-                )
-            })
-            .clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        let work = task.clone();
-        let mut pending = self.pending.take();
-        self.job = Some(Job {
-            task,
-            cancel,
-            started: Instant::now(),
-            thread: std::thread::spawn(move || {
-                let ok = pool.install(|| work.run(&scene, &shared, &mut pending, &flag));
-                (ok, pending)
-            }),
+    /// Loads the saved bake on a thread, or bakes if none matches.
+    fn start(&mut self, bake: Baked, gpu: Gpu) {
+        let control = Arc::new(Control::default());
+        let replay = self.replay.clone();
+        let (atlas, inputs) = (bake.atlas.clone(), bake.inputs.clone());
+        let thread = std::thread::spawn({
+            let control = control.clone();
+            move || {
+                let start = Instant::now();
+                let key = cache::key(&inputs.key(&atlas));
+                let path = replay.clone().unwrap_or_else(cache::path);
+                if let Some(pixels) = cache::load(&path, &key, atlas.bytes()) {
+                    info!(
+                        "GI lightmap loaded in {:.2} s",
+                        start.elapsed().as_secs_f32()
+                    );
+                    return Ok(Finished { pixels, save: None });
+                }
+                if replay.is_some() {
+                    return Err("Incompatible report lightmap, capturing without GI".into());
+                }
+                let pixels = gpu.bake(&atlas, &inputs, &control)?;
+                info!("GI fully baked in {:.1} s", start.elapsed().as_secs_f32());
+                Ok(Finished {
+                    save: Some(pixels.clone()),
+                    pixels,
+                })
+            }
         });
+        self.job = Some(Job {
+            bake,
+            control,
+            thread,
+        });
+    }
+}
+
+/// Reports keep the bake they were made with (`archive`), and a screenshot run shows it again (`replay`).
+#[cfg(feature = "dev")]
+impl Baker {
+    /// Shows the bake at `path`, with its sun (unless `THPG_SUN` is set) and settings.
+    pub fn replay(&mut self, path: &Path, settings: &mut GiSettings, sun: &mut SunAngles) -> bool {
+        let Some(saved) = cache::inputs(path).and_then(|key| key.inputs()) else {
+            return false;
+        };
+        if !crate::env::is_set("THPG_SUN") {
+            *sun = saved.sun;
+        }
+        *settings = GiSettings {
+            enabled: true,
+            rays: saved.rays,
+        };
+        self.replay = Some(path.to_owned());
+        self.due = Some(0.0);
+        true
+    }
+
+    pub fn waiting_for_replay(&self) -> bool {
+        self.replay.is_some() && (self.due.is_some() || self.job.is_some())
+    }
+
+    /// Copies the lightmap on screen into the reports. `None`: there is none for the current inputs.
+    pub fn archive(&mut self, settings: &GiSettings) -> std::io::Result<Option<String>> {
+        let Some(bake) = self.baked.as_ref().filter(|_| settings.enabled) else {
+            return Ok(None);
+        };
+        if let Some(saving) = self.saving.take() {
+            let _ = saving.join();
+        }
+        let key = cache::key(&bake.inputs.key(&bake.atlas));
+        cache::archive(&cache::path(), &crate::paths::reports(), &key).map(Some)
     }
 }

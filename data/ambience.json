@@ -1,0 +1,15 @@
+{
+  "Z_BCITY": "sk9_bg_bmore_city",
+  "Z_BELL": "sk9_bg_philly_city",
+  "Z_BW_BRIDGE": "sk9_bg_bmore_harbor",
+  "Z_FDR": "sk9_bg_philly_fdr_underbridge",
+  "Z_HARBOR": "sk9_bg_bmore_harbor",
+  "Z_LANSDOWNE": "sk9_bg_bmore_lansdowne",
+  "Z_LOVE": "sk9_bg_philly_city",
+  "Z_MONUMENTS": "sk9_bg_dc_city",
+  "Z_MUSEUMS": "sk9_bg_bmore_lansdowne",
+  "Z_PB_BRIDGE": "sk9_bg_pb_bridge",
+  "Z_SECRET": "sk9_bg_bmore_underground",
+  "Z_SLUMS": "sk9_bg_philly_slums",
+  "Z_WP_BRIDGE": "sk9_bg_bridge_philly_bmore_tun"
+}

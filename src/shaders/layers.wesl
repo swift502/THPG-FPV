@@ -22,6 +22,8 @@ import bevy_pbr::render::{
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(VERTEX_SWAY)
+import bevy_pbr::render::sway::{sway, sway_normal};
 
 struct LayerParams {
     // uv set, scale, clamp bits (bit 0: U, bit 1: V), alpha mask clamp bits
@@ -38,7 +40,7 @@ struct LayerParams {
     tint: array<vec4<f32>, 3>,
     // per layer: texture alpha?, vertex alpha?, mask uv set (< 0: none), mask scale
     layer_alpha: array<vec4<f32>, 3>,
-    // normal map: uv set, scale, enabled
+    // normal map: uv set, scale, enabled; w: glass
     normal: vec4<f32>,
     // the base UV animation (running water sheets), U then V: velocity, amplitude, frequency, phase
     wibble: array<vec4<f32>, 2>,
@@ -179,12 +181,23 @@ fn get_params(slot: u32) -> LayerParams {
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
+@if(MAP_LIGHTMAP)
+    out.map_uv = vertex_in.map_uv;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
 @if(VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+    // as in mesh.wesl: the breeze
+@if(VERTEX_SWAY)
+{
+    let s = sway(out.world_position.xyz, vertex_in.sway, world_from_local, globals.time,
+        mesh[vertex_in.instance_index].tag);
+    out.position = position_world_to_clip(out.world_position.xyz + s.offset);
+    @if(VERTEX_NORMALS)
+    out.world_normal = sway_normal(out.world_normal, s);
+}
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)
@@ -318,6 +331,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     // whole draw takes the same path; explicit gradients keep sampling legal there.
     var glaze = 0.0;
     var solid = 0.0;
+    var pane = 0.0;
     for (var i = 0u; i < 3u; i++) {
         let layer = params.layer[i];
         if layer.z < 0.5 {
@@ -338,6 +352,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             solid += w;
         } else if layer.z > 1.5 {
             glaze += 1.0 - clamp(w, 0.0, 1.0);
+            pane += clamp(w, 0.0, 1.0);
             continue;
         }
         colour = mix(colour, srgb_to_linear(texel.rgb) * params.tint[i].rgb, clamp(w, 0.0, 1.0));
@@ -350,7 +365,15 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let mask_uv = address(slot, 7u, uv_set(in, params.alpha.z) * params.alpha.w, params.base.w);
         alpha *= channel(sample_set(slot, 7u, grads, params.alpha.z, params.alpha.w, mask_uv), params.channels.x);
     }
+    // only what is see-through can be a pane: some opaque walls use a glazing shader too
+    if alpha >= 0.999 {
+        pane = 0.0;
+    }
     alpha = min(alpha * (1.0 + glaze) + solid, 1.0);
+    // the game blends glass in display space, we in linear light, where the same alpha looks far more opaque
+    if params.normal.w > 0.5 {
+        alpha = pow(alpha, 2.2);
+    }
 
 @if(VERTEX_COLORS)
     colour *= in.color.rgb;
@@ -361,8 +384,14 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
 
     pbr_input.material.base_color = vec4<f32>(colour, alpha);
+    // Tagged surfaces emit the final layered colour.
+    pbr_input.material.emissive = vec4<f32>(
+        pbr_input.material.emissive.rgb * colour, pbr_input.material.emissive.a);
     // a glazing shader's wall is matte, its glass glossy
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, clamp(solid, 0.0, 1.0));
+    // glazed panes mirror like coated glass, well above clear glass's 4%, or a dark tint leaves them black
+    pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(1.0),
+        clamp(pane * (1.0 - solid), 0.0, 1.0));
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

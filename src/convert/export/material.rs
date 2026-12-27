@@ -3,10 +3,11 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{SceneExport, mesh::PAINT_SHADERS};
+use super::SceneExport;
 use crate::convert::{
+    lists,
     recipes::Fetch,
     round,
     scene::{BLEND_ADDITIVE, BLEND_ALPHA, Material, TWO_SIDED_FLAG},
@@ -14,9 +15,6 @@ use crate::convert::{
     textures::{self as tx, Texture},
 };
 
-/// Cut-out shaders whose mask layer samples its own, differently tiled UV set. A glTF material has one base colour
-/// texture, so the mask can't be baked in; these (ground leaf overlays) are skipped. AGENTS.md "Conversion".
-const TWO_UV_MASK_SHADERS: [u32; 1] = [0xE06B5BF4];
 /// Cut-out shaders have a diffuse, maybe a detail layer, and the mask: at most this many real layers.
 const MASK_SHADER_LAYERS: usize = 3;
 /// Alpha-blended materials keep blending with an alpha test up to this reference (it only drops fully clear
@@ -25,26 +23,6 @@ const MASK_SHADER_LAYERS: usize = 3;
 const BLEND_TEST_MAX: u32 = 8;
 /// Linear RGBA of water surfaces: a dark green-blue, slightly see-through; the look comes from reflections.
 const WATER_COLOUR: [f64; 4] = [0.02, 0.045, 0.05, 0.9];
-/// Shaders whose meshes are left out: puddle overlays (only normal, environment and reflection maps; drawn as opaque
-/// cloud reflections, see AGENTS.md "Skipped meshes").
-const SKIPPED_SHADERS: [u32; 1] = [0x7B278EF6];
-/// Textures whose cards are left out (`skipped_texture`): the soft light glow cards (45e6a153), drawn additively
-/// on the WP bridge's lights and alpha-blended on its floating lights, a flare card (662820b7) and the museum
-/// tunnels' light shaft cards (2c794494).
-const SKIPPED_TEXTURES: [u32; 3] = [0x45E6A153, 0x662820B7, 0x2C794494];
-/// Materials whose meshes are left out, reported in the app as unwanted: the low-detail parked car shells (PB bridge,
-/// FDR, Bell, Museums), a near-black sheet over the Harbour pools' water (852b7c25), and a card of distant birds over
-/// Lansdowne (0d7c7abe), a grid of black bulb cards on a Slums wall (0b6d34cd), a black blob under a Museums tree
-/// (b4c5a528) and a ceiling light card in the secret area (6be6586d). Their objects often hold street geometry too,
-/// so only the meshes go.
-const SKIPPED_MATERIALS: [u32; 15] = [
-    0xD470E229, 0x3A7E8305, 0x1F8858F4, 0x095A4D6F, 0xC2A2F7B2, 0xCB14BB99, 0xCA0AD115, 0x01F26BC8,
-    0xEFFC0AE4, 0x0C81093F, 0x852B7C25, 0x0D7C7ABE, 0x0B6D34CD, 0xB4C5A528, 0x6BE6586D,
-];
-/// Additive shaders drawn as glows (`glow_*` materials, unlit and additive in the app): single-texture light panels
-/// such as ceiling lamps. Other additive shaders (light shafts, cones, flares) stay skipped.
-const GLOW_SHADERS: [u32; 1] = [0x295D9C09];
-
 /// A flowing water shader's constant addresses (`.x`, velocities `.xy`): two normal maps on UV 0 scrolling at
 /// their velocities (UV per second), bent by the flow map (slot 2, on UV 1) times the offset scale (0x190), each
 /// scaled by its bump, coloured between two colours by Fresnel.
@@ -96,9 +74,11 @@ pub struct MatInfo {
 pub enum MeshUvs {
     /// The recipe's UV sets In.UV0-3 (layered materials).
     Raw,
-    /// UV 0 from the diffuse's slot, scaled; UV 1 from the first of the last `world_maps` sets.
+    /// UV 0 from the diffuse's slot (`input`: from that recipe input instead), scaled; UV 1 from the first of the
+    /// last `world_maps` sets.
     Plain {
         diffuse_slot: usize,
+        input: Option<usize>,
         scale: f64,
         world_maps: Option<usize>,
     },
@@ -112,6 +92,7 @@ impl MatInfo {
             index,
             uvs: MeshUvs::Plain {
                 diffuse_slot: 0,
+                input: None,
                 scale: 1.0,
                 world_maps: None,
             },
@@ -297,16 +278,16 @@ impl SceneExport<'_> {
             .filter(|t| t.cutout_mask().is_some())
     }
 
-    /// A card drawn with a `SKIPPED_TEXTURES` texture: its first slot holds one and every other slot one too, or a
+    /// A card drawn with an ignored texture: its first slot holds one and every other slot one too, or a
     /// world or environment map or a flat placeholder. Materials that only reflect one (2c794494 is also a shared
     /// cube map) are kept.
     fn skipped_texture(&self, m: &Material) -> bool {
         let roles = self.roles(m);
         m.textures
             .first()
-            .is_some_and(|t| SKIPPED_TEXTURES.contains(t))
+            .is_some_and(|t| lists::get().materials.textures.contains(t))
             && m.textures.iter().enumerate().all(|(i, t)| {
-                SKIPPED_TEXTURES.contains(t)
+                lists::get().materials.textures.contains(t)
                     || matches!(roles.get(i), Some(b'W' | b'E'))
                     || self.tex(*t).is_some_and(|t| t.placeholder())
             })
@@ -318,23 +299,40 @@ impl SceneExport<'_> {
             return *c;
         }
         let r = self.new_material(key);
+        if let Some(index) = r.and_then(|r| r.index)
+            && let Some(m) = self.materials.get(&key)
+            && lists::get().shaders.unlit.contains(&m.shader)
+        {
+            let material = &mut self.g.list("materials")[index];
+            for tint in [
+                "/extras/thpg_layers/base/tint",
+                "/pbrMetallicRoughness/baseColorFactor",
+            ] {
+                if let Some(tint) = material.pointer_mut(tint) {
+                    keep_hue(tint);
+                }
+            }
+        }
         self.cache.insert(key, r);
         r
     }
 
     fn new_material(&mut self, key: u32) -> Option<MatInfo> {
-        if SKIPPED_MATERIALS.contains(&key) {
+        if lists::get().materials.materials.contains(&key) {
             return None;
         }
         let Some(m) = self.materials.get(&key).cloned() else {
             return Some(MatInfo::plain(None));
         };
         let additive = m.blend == BLEND_ADDITIVE;
-        if additive && !GLOW_SHADERS.contains(&m.shader)
-            || SKIPPED_SHADERS.contains(&m.shader)
+        let shaders = &lists::get().shaders;
+        if additive
+            && !shaders.opaque_additive.contains(&m.shader)
+            && !shaders.opaque_materials.contains(&key)
+            || lists::get().materials.shaders.contains(&m.shader)
             || self.skipped_texture(&m)
         {
-            return None; // light effects (shafts, cones, flares, glows): glTF has no additive blending; puddles
+            return None; // light effects (shafts, cones, flares): glTF has no additive blending; puddles
         }
         if let Some(water) = WATER_SHADERS.iter().find(|w| w.shader == m.shader)
             && let Some(info) = self.flowing_water(key, &m, water)
@@ -347,7 +345,7 @@ impl SceneExport<'_> {
         {
             return Some(layered);
         }
-        self.plain_material(key, &m, additive)
+        self.plain_material(key, &m)
     }
 
     /// Water: the game's shader draws it from scrolling normal maps and reflections alone, with no diffuse. The app
@@ -397,9 +395,24 @@ impl SceneExport<'_> {
         Some(info)
     }
 
+    /// A flat tint cut out by a mask on a UV set of its own (white railings): the mask's slot, recipe input and scale.
+    /// The layered material can't draw these: its prepass lacks UV sets 2 and 3, so they'd cast no shadow.
+    fn flat_cutout(&self, m: &Material, base: usize) -> Option<(Arc<Texture>, usize, usize, f64)> {
+        let recipe = self.r.recipes.get(&m.shader)?;
+        let mask = recipe.alpha.mask.as_ref()?;
+        let uv = mask.uv.filter(|&u| u <= 3)?;
+        if recipe.base.slot != base || alpha_cutoff(m.blend, m.alpha_test).is_none() {
+            return None;
+        }
+        let t = self.tex(*m.textures.get(mask.slot)?);
+        let t = t.filter(|t| !t.placeholder())?;
+        let channel = "xyzw".find(mask.ch.as_deref().unwrap_or("x")).unwrap_or(0);
+        let scale = mask.scale.iter().map(|r| r.value(m)).product();
+        Some((t, channel, uv, scale))
+    }
+
     /// A glTF material of the diffuse (tinted, its cut-out mask or car paint baked in), normal map and world map.
-    /// `additive`: a glow (`glow_*`).
-    fn plain_material(&mut self, key: u32, m: &Material, additive: bool) -> Option<MatInfo> {
+    fn plain_material(&mut self, key: u32, m: &Material) -> Option<MatInfo> {
         let roles = self.roles(m);
         let n = roles.iter().position(|&r| r == b'N');
         let normal = n.and_then(|n| self.tex(m.textures[n]));
@@ -409,18 +422,15 @@ impl SceneExport<'_> {
         {
             return Some(self.water_material(key, m, normal, n));
         }
-        let name = if additive {
-            format!("glow_{key:08x}")
-        } else {
-            format!("{key:08x}")
-        };
-        let mut mat = json!({"name": name, "doubleSided": m.flags & TWO_SIDED_FLAG != 0,
+        // additive panels are flagged two-sided, for the glow; opaque, only their front is wanted
+        let two_sided = m.flags & TWO_SIDED_FLAG != 0 && m.blend != BLEND_ADDITIVE;
+        let mut mat = json!({"name": format!("{key:08x}"), "doubleSided": two_sided,
             "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9}});
         let b = self.base_slot(m, &roles);
         let base = b.map(|b| self.textures[&m.textures[b]].clone());
         let flat = base.as_ref().is_some_and(|t| t.placeholder());
         let tint = self.tint(m).unwrap_or([1.0; 4]);
-        let paint = PAINT_SHADERS.contains(&m.shader) && base.is_some() && !flat;
+        let paint = lists::get().shaders.paint.contains(&m.shader) && base.is_some() && !flat;
         // the game multiplies in gamma space; glTF factors are linear, 0-1
         let mean = base.as_ref().filter(|_| flat).map(|t| t.mean());
         let colour: [f64; 3] = if paint {
@@ -445,16 +455,33 @@ impl SceneExport<'_> {
                     && !(r.alpha.vc && self.vertex_alpha.contains(&key))
             })
         });
-        let opaque = paint
+        // additive materials that get here are in the opaque lists
+        let opaque = m.blend == BLEND_ADDITIVE
+            || paint
             || alpha_from_base
                 && base.as_ref().is_some_and(|t| !flat && !t.has_alpha())
                 && alpha == 1.0;
         let mut alpha_test = if opaque { 0 } else { m.alpha_test };
         let mut mask = None;
+        let cutout = b.filter(|_| flat).and_then(|b| self.flat_cutout(m, b));
+        if let Some((t, channel, ..)) = &cutout {
+            // white, so the factor keeps the tint; alpha from the mask
+            let white = || {
+                let mut px = t.rgba().to_vec();
+                for p in px.chunks_exact_mut(4) {
+                    p.copy_from_slice(&[255, 255, 255, p[*channel]]);
+                }
+                Cow::Owned(px)
+            };
+            let slot = self.r.recipes[&m.shader].alpha.mask.as_ref().unwrap().slot;
+            let suffix = format!("_a{channel}");
+            let index = self.colour_texture(t, &suffix, white, m.address[slot]);
+            mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": index});
+        }
         if let (Some(base), Some(b), false) = (&base, b, flat) {
             if (alpha_test != 0 || m.blend == BLEND_ALPHA) && !base.has_alpha() && !opaque {
                 mask = self.cutout_mask(m, &roles, b);
-                if mask.is_some() && TWO_UV_MASK_SHADERS.contains(&m.shader) {
+                if mask.is_some() && lists::get().shaders.two_uv_mask.contains(&m.shader) {
                     return None;
                 }
                 if mask.is_none() && self.layer_count(m, &roles) > MASK_SHADER_LAYERS {
@@ -516,27 +543,44 @@ impl SceneExport<'_> {
         {
             return None; // a blended decal whose alpha comes from somewhere glTF can't express: it'd be a solid square
         }
-        if let Some(cutoff) = alpha_cutoff(m.blend, alpha_test) {
+        // a flat see-through tint (glass) passes its test everywhere, so it blends; as a cut-out it would be solid
+        let pane = flat && alpha < 1.0 && alpha * 255.0 >= alpha_test as f64;
+        if let Some(cutoff) = alpha_cutoff(m.blend, alpha_test).filter(|_| !pane) {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(cutoff);
-        } else if !opaque && (m.blend == BLEND_ADDITIVE || m.blend == BLEND_ALPHA) {
+        } else if !opaque && m.blend == BLEND_ALPHA {
             mat["alphaMode"] = json!("BLEND");
             if alpha_test != 0 {
                 mat["extras"] = json!({"depth_write": true});
             }
         }
         // UV 0 carries the diffuse, scaled; meshes with a UV set per slot read the diffuse's own
-        let (diffuse_slot, scale) = match b {
-            Some(b) if !flat => (b, self.uv_scale(m, b)),
-            _ => (0, 1.0),
+        let (diffuse_slot, input, scale) = match (b, cutout) {
+            (_, Some((_, _, uv, scale))) => (0, Some(uv), scale),
+            (Some(b), None) if !flat => (b, None, self.uv_scale(m, b)),
+            _ => (0, None, 1.0),
         };
         Some(MatInfo {
             index: Some(self.g.add("materials", mat)),
             uvs: MeshUvs::Plain {
                 diffuse_slot,
+                input,
                 scale,
                 world_maps,
             },
         })
+    }
+}
+
+/// Undoes a tint's painted shading, keeping its hue: brightened until a channel reaches 1, at most twice in the
+/// game's gamma space, where 0.5 is neutral. Brighter tints and alpha stay.
+fn keep_hue(colour: &mut Value) {
+    let Some(channels) = colour.as_array_mut() else {
+        return;
+    };
+    let rgb = channels.iter().take(3).filter_map(Value::as_f64);
+    let max = rgb.fold(srgb_to_linear(0.5), f64::max).min(1.0);
+    for c in channels.iter_mut().take(3) {
+        *c = json!(c.as_f64().unwrap_or(0.0) / max);
     }
 }

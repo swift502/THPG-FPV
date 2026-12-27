@@ -1,14 +1,25 @@
 //! The look shared by the pause menu, the launcher and the HUD: the GitHub Copilot app's dark theme, Windows'
 //! Segoe UI fonts with Segoe MDL2 Assets icons, and the pieces every screen builds from.
 
-pub mod hud;
+mod hud;
 pub mod menu;
+mod spawn;
 pub mod window_icon;
 
 use bevy::{
     prelude::*,
     text::{FontSize, FontSource},
 };
+
+/// The game's UI. The launcher adds the pieces it uses itself.
+pub fn plugin(app: &mut App) {
+    app.add_plugins((
+        hud::plugin,
+        menu::plugin,
+        spawn::plugin,
+        window_icon::plugin,
+    ));
+}
 
 pub const PANEL: Color = Color::srgb_u8(0x1e, 0x17, 0x14);
 pub const PANEL_BORDER: Color = Color::srgb_u8(0x39, 0x31, 0x2c);
@@ -39,6 +50,8 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E711}";
     pub const CHEVRON_DOWN: &str = "\u{E70D}";
     pub const CHECK: &str = "\u{E73E}";
+    pub const CHEVRON_LEFT: &str = "\u{E76B}";
+    pub const CHEVRON_RIGHT: &str = "\u{E76C}";
     pub const MORE: &str = "\u{E712}";
     pub const MINIMIZE: &str = "\u{E921}";
     pub const CHROME_CLOSE: &str = "\u{E8BB}";

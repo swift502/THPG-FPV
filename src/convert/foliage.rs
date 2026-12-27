@@ -1,14 +1,17 @@
-//! Foliage normals. Trees, bushes and grass are crossed cards; lit by their own face normals, every card shows as a
+//! Foliage normals and wind sway. Trees, bushes and grass are crossed cards; lit by their own face normals, every card shows as a
 //! flat plane with its own brightness. Instead each card's vertices get the normal of an ellipsoid around its plant
 //! (a crown, a bush, a tuft), so the cards shade as one soft volume: lit on the sun side, dark underneath.
 //!
 //! Plants aren't separate objects: one mesh can hold a row of trees. Cards (connected triangles) are grouped by
 //! nearness, and groups wider than a plant are split by k-means.
 //!
+//! The same plants say how far each vertex moves in the app's breeze (glTF attribute `_SWAY`, metres): nothing at
+//! the plant's foot, the most at its top.
+//!
 //! Foliage is what the drone flies through (`no_collision.json`, the materials with a cut-out): the same list
 //! names the running water and spray sheets, which blend.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Cards whose centres are this close (metres) belong to the same plant.
 const LINK: f64 = 1.2;
@@ -19,21 +22,17 @@ const PLANT: f64 = 7.0;
 const MIN_RADIUS: f64 = 0.3;
 /// Normals lean up by this much: crowns face the sky more than the ground.
 const UP_BIAS: f64 = 0.15;
+/// The top of a plant sways this far (metres), plus `SWAY_PER_METRE` of its height, up to `MAX_SWAY`.
+const SWAY: f64 = 0.063;
+const SWAY_PER_METRE: f64 = 0.027;
+const MAX_SWAY: f64 = 0.216;
 
-/// Material names (glTF material name: key in hex) of the drone's no-collision list.
-pub fn no_collision() -> HashSet<String> {
-    serde_json::from_str(&crate::paths::read_data(
-        "no_collision.json",
-        include_str!("../../data/no_collision.json"),
-    ))
-    .unwrap_or_default()
-}
-
-/// A mesh's positions (xyz, f64), triangles and normals (xyz, f32), rewritten together.
+/// A mesh's positions (xyz, f64), triangles, and the normals (xyz, f32) and sway (four per vertex, the first how far it moves) to write.
 pub struct Part<'a> {
     pub pos: &'a [f64],
     pub tris: &'a [u32],
     pub nrm: &'a mut [f32],
+    pub sway: &'a mut [f32],
 }
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -51,7 +50,17 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
-/// Rewrites the normals of every part (one scene object's foliage meshes) to their plants' ellipsoid normals.
+/// How far a vertex `height` above the foot of a plant `tall` metres high sways. Crowns, unlike tufts and bushes,
+/// hang above their trunk, so their lowest leaves move a little too.
+fn sway(height: f64, tall: f64) -> f64 {
+    let crown = ((tall - 1.5) / 2.5).clamp(0.0, 1.0) * 0.35;
+    // flat cover (fallen leaves) stays put
+    let up = (height / tall.max(0.3)).clamp(0.0, 1.0);
+    (crown + (1.0 - crown) * up) * (SWAY + SWAY_PER_METRE * tall).min(MAX_SWAY)
+}
+
+/// Rewrites the normals of every part (one scene object's foliage meshes) to their plants' ellipsoid normals, and
+/// gives their vertices their sway.
 pub fn crown_normals(parts: &mut [Part]) {
     // cards: connected vertices of each part
     struct Card {
@@ -195,14 +204,15 @@ pub fn crown_normals(parts: &mut [Part]) {
             let (lo, hi) = bounds(&members);
             let c: [f64; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
             let r: [f64; 3] = std::array::from_fn(|k| ((hi[k] - lo[k]) / 2.0).max(MIN_RADIUS));
-            (members, c, r)
+            (members, c, r, lo[1], hi[1] - lo[1])
         })
         .collect();
-    for (members, c, r) in shapes {
+    for (members, c, r, foot, tall) in shapes {
         for &i in &members {
             let card = &cards[i];
             let p = &mut parts[card.part];
             for &v in &card.verts {
+                p.sway[4 * v] = sway(p.pos[3 * v + 1] - foot, tall) as f32;
                 // the ellipsoid's gradient at the vertex
                 let mut n: [f64; 3] =
                     std::array::from_fn(|k| (p.pos[3 * v + k] - c[k]) / (r[k] * r[k]));

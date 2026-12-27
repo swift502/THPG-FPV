@@ -1,0 +1,137 @@
+[
+  {
+    "position": [
+      -152.82953,
+      3.3717234,
+      -119.44723
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -151.72095,
+      6.991668,
+      -104.071106
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -133.24062,
+      4.700349,
+      -120.05921
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -134.55325,
+      10.162691,
+      -96.931244
+    ],
+    "radius": 70.0,
+    "sound": "sk9_water_loop_1"
+  },
+  {
+    "position": [
+      -117.59662,
+      4.4248295,
+      -112.065735
+    ],
+    "radius": 100.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      -143.27641,
+      6.336368,
+      -82.78371
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      9.780394,
+      9.118075,
+      231.51189
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_1"
+  },
+  {
+    "position": [
+      22.879358,
+      9.026118,
+      245.87099
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_1"
+  },
+  {
+    "position": [
+      36.625637,
+      8.389155,
+      239.3428
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      16.188414,
+      8.655578,
+      222.1994
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      72.70902,
+      8.883991,
+      185.85728
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      72.58583,
+      13.685248,
+      344.24417
+    ],
+    "radius": 70.0,
+    "sound": "sk9_water_loop_1"
+  },
+  {
+    "position": [
+      -43.088776,
+      6.8758364,
+      -108.99088
+    ],
+    "radius": 30.0,
+    "sound": "sk9_water_loop_3"
+  },
+  {
+    "position": [
+      -42.301292,
+      6.757622,
+      -95.21477
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      303.43344,
+      -1.7749871,
+      -30.703001
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_2"
+  }
+]

@@ -1,5 +1,5 @@
 //! The launcher, what the exe shows unless started with `--play`: the game folder, the state of the map and
-//! libfpv, and one button: Build (both again from scratch, `setup`) until everything is ready, then Play. It is a
+//! libfpv, and one button: Build (whichever of the two isn't ready, from scratch, `setup`) until both are, then Play. It is a
 //! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Play,
 //! so files removed meanwhile bring back Build with a message; otherwise Play starts the exe again with `--play`
 //! and closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and
@@ -149,6 +149,11 @@ impl Launcher {
         self.map = setup::map_state();
         self.libfpv = setup::libfpv_version();
         self.installed = setup::installed();
+    }
+
+    /// Only converting the map needs the game folder.
+    fn can_build(&self) -> bool {
+        self.map == MapState::Ready || self.game_valid()
     }
 
     fn game_valid(&self) -> bool {
@@ -559,24 +564,17 @@ fn round_corners(windows: Query<&RawHandleWrapper, Added<RawHandleWrapper>>) {
     for handle in &windows {
         #[cfg(windows)]
         if let raw_window_handle::RawWindowHandle::Win32(h) = handle.get_window_handle() {
-            #[link(name = "dwmapi")]
-            unsafe extern "system" {
-                fn DwmSetWindowAttribute(
-                    hwnd: isize,
-                    attr: u32,
-                    value: *const u32,
-                    size: u32,
-                ) -> i32;
-            }
-            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-            const DWMWCP_ROUND: u32 = 2;
+            use windows_sys::Win32::Graphics::Dwm::{
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+            };
+            let round = DWMWCP_ROUND;
             // Fails harmlessly before Windows 11.
             unsafe {
                 DwmSetWindowAttribute(
                     h.hwnd.get(),
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &DWMWCP_ROUND,
-                    4,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&raw const round).cast(),
+                    size_of_val(&round) as u32,
                 );
             }
         }
@@ -600,10 +598,16 @@ fn on_activate(
     match action {
         Action::Browse => browse(&launcher),
         Action::Build => {
-            if let Some(game) = launcher.game.clone().filter(|_| launcher.game_valid()) {
+            launcher.recheck();
+            if launcher.can_build() {
                 launcher.busy = true;
                 launcher.message = None;
-                start_setup(launcher.shared.clone(), game);
+                let libfpv = !launcher.libfpv_ready();
+                let game = launcher
+                    .game
+                    .clone()
+                    .filter(|_| launcher.map != MapState::Ready);
+                start_setup(launcher.shared.clone(), libfpv, game);
             }
         }
         Action::Play => {
@@ -800,9 +804,9 @@ fn browse(launcher: &Launcher) {
     });
 }
 
-/// Clears `assets\` and `libfpv\` and sets both up again: libfpv first (quick, and it needs the network), then
-/// the map.
-fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
+/// Sets up what isn't ready, replacing what's there: libfpv if `libfpv` (first: quick, and it needs the network),
+/// then the map if there's a `game` to convert it from.
+fn start_setup(shared: Arc<Mutex<Shared>>, libfpv: bool, game: Option<PathBuf>) {
     const BUILT: &str = "Built. Ready to play";
     /// The part of the progress bar libfpv's download takes.
     const LIBFPV_SHARE: f32 = 0.15;
@@ -817,19 +821,32 @@ fn start_setup(shared: Arc<Mutex<Shared>>, game: PathBuf) {
             });
         }
     };
-    set(0.0, "Downloading libfpv");
+    let libfpv_share = if libfpv { LIBFPV_SHARE } else { 0.0 };
+    let first = if libfpv {
+        "Downloading libfpv"
+    } else {
+        "Converting the map"
+    };
+    set(0.0, first);
     std::thread::spawn(move || {
-        let result = setup::install_libfpv(&setup::pinned_libfpv(), &|line| set(0.02, line))
-            .and_then(|()| {
-                set(LIBFPV_SHARE, "Converting the map");
-                setup::convert_map(&game, &|done, total, _| {
-                    let f = done as f32 / total.max(1) as f32;
-                    set(
-                        LIBFPV_SHARE + (1.0 - LIBFPV_SHARE) * f,
-                        &format!("Converting the map: {done} of {total} zones"),
-                    );
-                })
-            });
+        let installed = if libfpv {
+            setup::install_libfpv(&setup::pinned_libfpv(), &|line| set(0.02, line))
+        } else {
+            Ok(())
+        };
+        let result = installed.and_then(|()| {
+            let Some(game) = game else {
+                return Ok(());
+            };
+            set(libfpv_share, "Converting the map");
+            setup::convert_map(&game, &|done, total, _| {
+                let f = done as f32 / total.max(1) as f32;
+                set(
+                    libfpv_share + (1.0 - libfpv_share) * f,
+                    &format!("Converting the map: {done} of {total} zones"),
+                );
+            })
+        });
         let mut s = shared.lock().unwrap();
         let job = s.job.get_or_insert(Job {
             fraction: 1.0,
@@ -974,7 +991,7 @@ fn show_buttons(
         }
         let enabled = !launcher.busy
             && match action {
-                Action::Build => launcher.game_valid(),
+                Action::Build => launcher.can_build(),
                 Action::Play => ready,
                 Action::Browse | Action::More => true,
             };

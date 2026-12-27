@@ -3,9 +3,9 @@
 //! It holds `assets\` (the converted map), `libfpv\`, `cache\` (the baked lighting), `config.ini` (`config`) and, in
 //! dev builds, `reports\`.
 //!
-//! The data files (`no_collision.json`, `wires.json`, `portals.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe from `data\`.
-//! Dev builds (the `dev` feature) read and save them on disk, so the in-game editors can change them: in `THPG_DATA`, else the
-//! repo's `data\` when the exe is in `<repo>\target\<profile>\`, else the home folder.
+//! The data files (the material tags, `portals.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe
+//! from `data\`. Dev builds (the `dev` feature) read and save them on disk, so the in-game editors can change them: in
+//! `THPG_DATA`, else the repo's `data\` when the exe is in `<repo>\target\<profile>\`, else the home folder.
 //!
 //! A dev build in the repo also uses `<repo>\thpg_fpv\` as its home, however it's started. `THPG_HOME` overrides it.
 
@@ -13,6 +13,9 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
+
+use bevy::log::error;
+use serde::de::DeserializeOwned;
 
 pub fn home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
@@ -82,18 +85,7 @@ fn data_file(name: &str) -> PathBuf {
 }
 
 /// A data file: in dev builds the copy on disk if there is one, else the built-in `default`.
-pub fn read_data(name: &str, default: &str) -> String {
-    #[cfg(feature = "dev")]
-    if let Ok(saved) = std::fs::read_to_string(data_file(name)) {
-        return saved;
-    }
-    #[cfg(not(feature = "dev"))]
-    let _ = name;
-    default.to_owned()
-}
-
-/// A binary data file, as [`read_data`].
-pub fn read_data_bytes(name: &str, default: &[u8]) -> Vec<u8> {
+pub fn read_data(name: &str, default: &[u8]) -> Vec<u8> {
     #[cfg(feature = "dev")]
     if let Ok(saved) = std::fs::read(data_file(name)) {
         return saved;
@@ -103,6 +95,14 @@ pub fn read_data_bytes(name: &str, default: &[u8]) -> Vec<u8> {
     default.to_owned()
 }
 
+/// A JSON data file, as [`read_data`]. A saved copy that doesn't parse is reported and left out.
+pub fn read_json<T: DeserializeOwned>(name: &str, default: &[u8]) -> T {
+    serde_json::from_slice(&read_data(name, default)).unwrap_or_else(|e| {
+        error!("{name}: {e}. Using the built-in copy");
+        serde_json::from_slice(default).expect("built-in data file")
+    })
+}
+
 #[cfg(feature = "dev")]
 pub fn write_data(name: &str, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     let path = data_file(name);
@@ -110,4 +110,9 @@ pub fn write_data(name: &str, contents: impl AsRef<[u8]>) -> std::io::Result<()>
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(path, contents)
+}
+
+#[cfg(feature = "dev")]
+pub fn write_json(name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
+    write_data(name, serde_json::to_string_pretty(value)? + "\n")
 }

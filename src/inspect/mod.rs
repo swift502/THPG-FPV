@@ -1,18 +1,27 @@
 //! Surface inspection in free camera (dev builds only, the `dev` feature): a crosshair, and a readout of the surface
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
-//! through transparent and cut-out ones. Each key toggles its mode or switches from another mode.
-//! The drone turns inspection off.
-//! - surface reports (X, or `THPG_REPORT=1`, which starts there), see [`report`];
-//! - view reports (F): the same readout without the crosshair or mesh outlines, GI unchanged;
-//! - tagging mode (C): material tags (no collision, wires), see [`tagging`];
-//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
-//! - portal editor (B): create and edit upright portal pairs, see [`portals`].
-//!
-//! Only X suppresses GI ([`crate::render::gi::GiSuppressed`]) to match `--screenshot`.
+//! through transparent and cut-out ones. F opens the debug menu (see [`menu`]), which lists the modes, and closes the
+//! active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
+//! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
+//! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion, no sway), see [`tagging`];
+//! - rebuilt normals: meshes with normals rebuilt from geometry are purple;
+//! - portal editor: create and edit upright portal pairs, see [`portals`];
+//! - light editor: lamps for the baked lighting, see [`lights`];
+//! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`];
+//! - sound box editor: boxes with their own ambient loop, see [`sounds`];
+//! - water sound editor: points where water is heard, see [`water`];
+//! - spawn editor: each segment's spawn point and view, see [`spawns`].
 
+mod lights;
+mod menu;
 mod portals;
 mod report;
+mod select;
+mod sounds;
+mod spawns;
 mod tagging;
+mod water;
+mod zones;
 
 use bevy::{
     camera::primitives::Aabb,
@@ -26,21 +35,32 @@ use bevy::{
 
 use crate::{
     fpv::drone::CamMode,
-    world::{ShadowProxy, ZoneMesh, ZoneName},
+    render::gi::{GiSuppressed, LightsHeld},
+    world::{
+        self, ShadowProxy, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights,
+        portals::Portals, spawns::Spawns, water_sounds::WaterSounds,
+    },
 };
 
+pub use menu::DebugMenu;
 pub use report::Note;
+pub use water::RadiusEntry;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Inspect>()
+        .init_resource::<zones::Picked>()
+        .init_resource::<RadiusEntry>()
         .init_gizmo_group::<InspectGizmos>()
-        .add_systems(Startup, setup)
-        .add_systems(OnEnter(CamMode::Drone), |mut i: ResMut<Inspect>| {
-            i.set_mode(None)
-        })
+        .add_systems(Startup, (setup, zones::spawn_panel))
+        .add_systems(OnEnter(CamMode::Drone), turn_off)
+        .add_systems(OnEnter(CamMode::Spawn), turn_off)
         .add_systems(
             PreUpdate,
-            (toggle, portals::select.run_if(in_mode(Mode::Portals)))
+            (
+                toggle,
+                portals::select.run_if(in_mode(Mode::Portals)),
+                lights::select.run_if(in_mode(Mode::Lights)),
+            )
                 .chain()
                 .after(crate::fpv::forward_input)
                 .run_if(crate::ui::menu::controls_active)
@@ -54,61 +74,150 @@ pub fn plugin(app: &mut App) {
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Portals)),
                 portals::draw.after(portals::edit),
+                lights::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Lights)),
+                lights::draw.after(lights::edit),
+                sounds::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Sounds)),
+                sounds::draw.after(sounds::edit),
+                water::text_entry,
+                water::edit
+                    .after(water::text_entry)
+                    .run_if(crate::ui::menu::controls_active.or_else(water_typing))
+                    .run_if(in_mode(Mode::Water)),
+                water::draw.after(water::edit),
+                spawns::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Spawns)),
+                spawns::draw
+                    .after(spawns::edit)
+                    .run_if(in_mode(Mode::Spawns)),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(inspects_surface),
-                highlight.run_if(inspects_surface),
-                suppress_gi,
+                highlight.after(report::text_entry).run_if(inspects_surface),
+                gi_holds,
             ),
         )
-        .add_systems(Last, portals::save.before(crate::fpv::terminate))
-        .add_plugins((report::plugin, tagging::plugin));
+        .add_systems(
+            PostUpdate,
+            (
+                zones::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Zones)),
+                zones::show_panel,
+            )
+                .chain()
+                .after(world::zones::locate)
+                .before(world::zones::apply),
+        )
+        .add_systems(
+            Last,
+            (
+                select::save_edits(Portals::save),
+                select::save_edits(Lights::save),
+                select::save_edits(SoundBoxes::save),
+                select::save_edits(WaterSounds::save),
+                select::save_edits(Spawns::save),
+            )
+                .before(crate::fpv::terminate),
+        )
+        .add_plugins((menu::plugin, report::plugin, tagging::plugin));
 }
 
 /// `THPG_REPORT=1`: start in report mode (and so in free camera).
 pub fn starts_in_report() -> bool {
-    std::env::var("THPG_REPORT").is_ok_and(|v| v == "1")
+    crate::env::flag("THPG_REPORT")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Report,
-    ViewReport,
     Tagging,
     Normals,
     Portals,
+    Lights,
+    Zones,
+    Sounds,
+    Water,
+    Spawns,
 }
 
 impl Mode {
-    const ALL: [Mode; 5] = [
+    const ALL: [Mode; 9] = [
         Mode::Report,
-        Mode::ViewReport,
         Mode::Tagging,
         Mode::Normals,
         Mode::Portals,
+        Mode::Lights,
+        Mode::Zones,
+        Mode::Sounds,
+        Mode::Water,
+        Mode::Spawns,
     ];
 
-    fn key(self) -> KeyCode {
+    fn key(self) -> Option<KeyCode> {
         match self {
-            Mode::Report => KeyCode::KeyX,
-            Mode::ViewReport => KeyCode::KeyF,
-            Mode::Tagging => KeyCode::KeyC,
-            Mode::Normals => KeyCode::KeyV,
-            Mode::Portals => KeyCode::KeyB,
+            Mode::Report => Some(KeyCode::KeyR),
+            Mode::Tagging => Some(KeyCode::KeyT),
+            Mode::Zones => Some(KeyCode::KeyZ),
+            _ => None,
+        }
+    }
+
+    fn key_name(self) -> Option<&'static str> {
+        match self {
+            Mode::Report => Some("R"),
+            Mode::Tagging => Some("T"),
+            Mode::Zones => Some("Z"),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Report => "Report mode",
+            Mode::Tagging => "Tagging mode",
+            Mode::Normals => "Rebuilt normals",
+            Mode::Portals => "Portal editor",
+            Mode::Lights => "Light editor",
+            Mode::Zones => "Zone mode",
+            Mode::Sounds => "Sound boxes",
+            Mode::Water => "Water sounds",
+            Mode::Spawns => "Spawn points",
         }
     }
 
     /// The readout's first line.
     fn header(self) -> &'static str {
         match self {
-            Mode::Report => "REPORT MODE  1 texture/material  2 object  X close",
-            Mode::ViewReport => "VIEW REPORT  1 report view  F close",
-            Mode::Tagging => "TAGGING MODE  1 toggle collision  2 toggle wire  C close",
-            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
+            Mode::Report => {
+                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R / F close"
+            }
+            Mode::Tagging => {
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T / F close"
+            }
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  F close",
             Mode::Portals => {
-                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   B Close"
+                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   F Close"
+            }
+            Mode::Lights => {
+                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Select   F Close"
+            }
+            // its panel has its own
+            Mode::Zones => "",
+            Mode::Sounds => {
+                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   F Close"
+            }
+            Mode::Water => {
+                "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Select   F Close"
+            }
+            Mode::Spawns => {
+                "SPAWNS   1 Place spawn point   2 Set view to camera   3 Remove from zone   F Close"
             }
         }
     }
@@ -132,6 +241,11 @@ fn inspects_surface(inspect: Res<Inspect>) -> bool {
     )
 }
 
+/// Run condition: a radius is being typed, so the water editor keeps its readout up to date.
+fn water_typing(entry: Res<RadiusEntry>) -> bool {
+    entry.typing()
+}
+
 /// Run condition: the mode is on.
 fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
     move |i: Res<Inspect>| i.mode == Some(mode)
@@ -139,9 +253,14 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
 
 /// The inspection state, shared by the modes.
 #[derive(Resource)]
-pub(crate) struct Inspect {
+pub struct Inspect {
     mode: Option<Mode>,
     editor: portals::Editor,
+    lights: lights::Editor,
+    sounds: sounds::Editor,
+    water: water::Editor,
+    /// Report mode's 4: the lightmap is hidden until the mode closes.
+    hide_gi: bool,
     target: Option<Target>,
     /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
     pick: usize,
@@ -154,6 +273,10 @@ impl Default for Inspect {
         Self {
             mode: starts_in_report().then_some(Mode::Report),
             editor: default(),
+            lights: default(),
+            sounds: default(),
+            water: default(),
+            hide_gi: false,
             target: None,
             pick: 0,
             status: String::new(),
@@ -162,8 +285,9 @@ impl Default for Inspect {
 }
 
 impl Inspect {
-    pub fn moving_portal(&self) -> bool {
-        self.editor.active()
+    /// An editor has the movement keys.
+    pub fn moving_something(&self) -> bool {
+        self.editor.active() || self.lights.moving()
     }
 
     fn set_mode(&mut self, mode: Option<Mode>) {
@@ -271,22 +395,38 @@ fn setup(
     ));
 }
 
-/// Each mode's key turns it on, or off when it's the current one.
-fn toggle(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
-    if let Some(mode) = Mode::ALL.into_iter().find(|m| keys.just_pressed(m.key())) {
+/// F closes the active mode, or with none opens or closes the debug menu. A mode's key turns it on, or off when it's the current one.
+fn toggle(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut inspect: ResMut<Inspect>,
+    mut menu: ResMut<DebugMenu>,
+) {
+    if keys.just_pressed(KeyCode::KeyF) {
+        if inspect.mode.is_some() {
+            inspect.set_mode(None);
+        } else {
+            menu.0 ^= true;
+        }
+    } else if let Some(mode) = Mode::ALL
+        .into_iter()
+        .find(|m| m.key().is_some_and(|k| keys.just_pressed(k)))
+    {
         let next = (inspect.mode != Some(mode)).then_some(mode);
         inspect.set_mode(next);
+        menu.0 = false;
     }
 }
 
-/// Every mode uses the readout. View reports don't target a surface.
-fn show_ui(inspect: Res<Inspect>, mut ui: Query<(&mut Visibility, Has<Readout>), With<InspectUi>>) {
-    for (mut v, readout) in &mut ui {
-        let show = match inspect.mode {
-            None => false,
-            Some(Mode::ViewReport) => readout,
-            Some(_) => true,
-        };
+/// Leaving the free camera.
+fn turn_off(mut inspect: ResMut<Inspect>, mut menu: ResMut<DebugMenu>) {
+    inspect.set_mode(None);
+    menu.set_if_neq(DebugMenu(false));
+}
+
+/// Zone mode has its own panel.
+fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>>) {
+    for mut v in &mut ui {
+        let show = !matches!(inspect.mode, None | Some(Mode::Zones));
         v.set_if_neq(if show {
             Visibility::Inherited
         } else {
@@ -310,8 +450,7 @@ fn probe(
     meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<Readout>>,
-    no_collision: Res<crate::fpv::drone::NoCollision>,
-    wires: Res<crate::fpv::drone::Wires>,
+    tags: tagging::MaterialTags,
 ) {
     let Some(mode) = inspect.mode else { return };
     let (camera, transform) = *camera;
@@ -365,16 +504,6 @@ fn probe(
             distance: hit.distance,
         })
     });
-    let tags = |material: &str| {
-        let mut tags = String::new();
-        if no_collision.0.contains(material) {
-            tags += " (no collision)";
-        }
-        if wires.0.contains(material) {
-            tags += " (wire)";
-        }
-        tags
-    };
     let target = match &inspect.target {
         Some(t) => format!(
             "{} {}  object {}  material {}{}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
@@ -383,7 +512,7 @@ fn probe(
             t.object,
             t.material,
             if mode == Mode::Tagging {
-                tags(&t.material)
+                tags.names(&t.material)
             } else {
                 String::new()
             },
@@ -396,15 +525,18 @@ fn probe(
         ),
         None => "nothing under the crosshair".into(),
     };
-    text.0 = mode.readout(&target, &inspect.status);
+    let gi = if inspect.hide_gi { "\nGI hidden" } else { "" };
+    text.0 = mode.readout(&format!("{target}{gi}"), &inspect.status);
 }
 
-/// Only surface reports suppress GI.
-fn suppress_gi(inspect: Res<Inspect>, mut gi: ResMut<crate::render::gi::GiSuppressed>) {
-    let on = inspect.mode == Some(Mode::Report);
-    if gi.0 != on {
-        gi.0 = on;
-    }
+/// Report mode can hide the lightmap, and lamps are baked once their editor closes.
+fn gi_holds(
+    inspect: Res<Inspect>,
+    mut hidden: ResMut<GiSuppressed>,
+    mut lights: ResMut<LightsHeld>,
+) {
+    hidden.set_if_neq(GiSuppressed(inspect.hide_gi));
+    lights.set_if_neq(LightsHeld(inspect.mode == Some(Mode::Lights)));
 }
 
 /// Outlines the target: the object's bounds in cyan, the hit mesh (its material) as a yellow wireframe, the hit
@@ -415,8 +547,11 @@ fn highlight(
     primitives: Query<(&Mesh3d, &GlobalTransform, &Aabb)>,
     children: Query<&Children>,
     meshes: Res<Assets<Mesh>>,
+    shot: Res<report::PendingShot>,
 ) {
-    let Some(t) = &inspect.target else { return };
+    let Some(t) = inspect.target.as_ref().filter(|_| !shot.taking()) else {
+        return;
+    };
     let corners = |aabb: &Aabb, tf: &GlobalTransform| -> [Vec3; 8] {
         let (lo, hi) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
         std::array::from_fn(|i| {

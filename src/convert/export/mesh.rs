@@ -1,4 +1,4 @@
-//! Mesh decoding for export (UV sets per material kind, foliage normals) and the glTF meshes.
+//! Mesh decoding for export (UV sets per material kind, foliage normals and sway) and the glTF meshes.
 
 use std::collections::HashMap;
 
@@ -8,28 +8,27 @@ use super::{SceneExport, Stats, material::MeshUvs};
 use crate::convert::{
     cross, foliage,
     gltf::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, Gltf, USHORT, f32_bytes},
+    lists::{self, Key},
     normals,
     scene::{self, SceneObject},
 };
-
-/// Car paint (Pass0 is the paint colour, the tint, with reflections; Pass1Diffuse lays decals, lights and tyres over
-/// it by its alpha). Exported opaque, the paint baked under the decals.
-pub const PAINT_SHADERS: [u32; 1] = [0xC03A5953];
 
 /// A decoded mesh ready for glTF: material, positions, normals, colours, UV sets 0 and 1, triangles, and the raw UV
 /// sets 2 and 3 of layered materials (in TANGENT).
 pub struct MeshData {
     index: Option<usize>,
     /// the game's material key
-    key: u32,
+    pub(super) key: u32,
     pub p: Vec<f64>,
     nrm: Vec<f32>,
     rebuilt: bool,
     col: Vec<f32>,
-    t0: Vec<f32>,
+    pub(super) t0: Vec<f32>,
     t1: Option<Vec<f32>>,
-    idx: Vec<u32>,
+    pub(super) idx: Vec<u32>,
     tan: Option<Vec<f32>>,
+    /// foliage and cloth: how each vertex moves in the breeze, four floats (`sway.wesl`)
+    pub(super) sway: Option<Vec<f32>>,
 }
 
 impl MeshData {
@@ -58,14 +57,75 @@ impl MeshData {
                     if let Some(tan) = &mut self.tan {
                         tan.extend_from_within(4 * v..4 * v + 4);
                     }
+                    if let Some(sway) = &mut self.sway {
+                        sway.extend_from_within(4 * v..4 * v + 4);
+                    }
                     new as u32
                 });
         }
         self.rebuilt = true;
     }
 
+    /// A mesh of our own: glTF material `index`, white vertex colours, no UVs.
+    pub(super) fn untextured(
+        index: usize,
+        key: u32,
+        p: Vec<f64>,
+        nrm: Vec<f32>,
+        idx: Vec<u32>,
+    ) -> Self {
+        let vertices = p.len() / 3;
+        Self {
+            index: Some(index),
+            key,
+            p,
+            nrm,
+            rebuilt: false,
+            col: vec![1.0; 4 * vertices],
+            t0: vec![0.0; 2 * vertices],
+            t1: None,
+            idx,
+            tan: None,
+            sway: None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.idx.is_empty()
+    }
+
+    /// Shifts the vertices of `triangles` (None: all), if the mesh uses material `key` (None: any); returns how many
+    /// it moved.
+    pub fn translate(
+        &mut self,
+        key: Option<u32>,
+        triangles: Option<&[usize]>,
+        offset: [f64; 3],
+    ) -> usize {
+        if key.is_some_and(|k| k != self.key) {
+            return 0;
+        }
+        let mut moved = vec![false; self.p.len() / 3];
+        for (t, tri) in self.idx.as_chunks::<3>().0.iter().enumerate() {
+            if triangles.is_none_or(|list| list.contains(&t)) {
+                for &v in tri {
+                    moved[v as usize] = true;
+                }
+            }
+        }
+        for (p, _) in self
+            .p
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(&moved)
+            .filter(|(_, m)| **m)
+        {
+            for k in 0..3 {
+                p[k] += offset[k];
+            }
+        }
+        moved.iter().filter(|&&m| m).count()
     }
 
     /// Removes triangles by index (as the exported primitive numbers them) if the mesh uses material `key`; returns
@@ -124,7 +184,7 @@ impl SceneExport<'_> {
     }
 
     /// An object's meshes, minus those of skipped materials, with faulty normals repaired; foliage gets its plants'
-    /// normals.
+    /// normals and sway.
     pub(super) fn decode_object(&mut self, obj: &SceneObject, stats: &mut Stats) -> Vec<MeshData> {
         let mut meshes = Vec::new();
         for rec in &obj.meshes {
@@ -140,13 +200,21 @@ impl SceneExport<'_> {
                 MeshUvs::Raw => self.raw_uv_mesh(rec, mk),
                 MeshUvs::Plain {
                     diffuse_slot,
+                    input,
                     scale,
                     world_maps,
-                } => self.plain_mesh(rec, mk, diffuse_slot, world_maps, scale),
+                } => self.plain_mesh(rec, mk, diffuse_slot, input, world_maps, scale),
                 MeshUvs::Water => self.water_mesh(rec, mk),
             };
             if let Some(mut mesh) = mesh {
                 mesh.index = mat.index;
+                if let Some(index) = mat.index
+                    && let Some(m) = self.materials.get(&mk)
+                    && lists::get().shaders.unlit.contains(&m.shader)
+                {
+                    let tint = tint_of(&self.g.list("materials")[index]);
+                    lift_paint(&mut mesh.col, tint);
+                }
                 meshes.push(mesh);
             }
         }
@@ -154,12 +222,22 @@ impl SceneExport<'_> {
             .iter()
             .map(|m| m.index.is_some_and(|i| self.foliage(i)))
             .collect();
-        let whole = normals::OBJECTS.contains(&obj.owner);
+        let whole = lists::get()
+            .normals
+            .objects
+            .values()
+            .any(|zone| zone.contains(&obj.owner));
         let selected: Vec<_> = meshes
             .iter_mut()
             .zip(&is_foliage)
             .filter_map(|(m, &foliage)| {
-                (!foliage && (whole || normals::PARTS.contains(&(obj.owner, m.key)))).then_some(m)
+                (!foliage
+                    && (whole
+                        || lists::get()
+                            .normals
+                            .parts
+                            .contains(&(Key(obj.owner), Key(m.key)))))
+                .then_some(m)
             })
             .collect();
         if !selected.is_empty() {
@@ -181,6 +259,7 @@ impl SceneExport<'_> {
                     pos: &m.p,
                     tris: &m.idx,
                     nrm: &mut m.nrm,
+                    sway: m.sway.insert(vec![0.0; 4 * m.p.len() / 3]),
                 })
                 .collect();
             foliage::crown_normals(&mut parts);
@@ -195,7 +274,8 @@ impl SceneExport<'_> {
             return None;
         }
         let shader = self.materials[&mk].shader;
-        let [t0, t1, t2, t3] = std::array::from_fn(|k| self.input_uv(rec, Some(shader), k));
+        let [t0, t1, t2, t3] =
+            std::array::from_fn(|k| self.input_uv(rec, Some(shader), self.r.mesh_input(shader, k)));
         let tan = (0..scene::vertex_count(rec))
             .flat_map(|v| [t2[2 * v], t2[2 * v + 1], t3[2 * v], t3[2 * v + 1]])
             .collect();
@@ -210,6 +290,7 @@ impl SceneExport<'_> {
             t1: Some(t1),
             idx: d.tris,
             tan: Some(tan),
+            sway: None,
         })
     }
 
@@ -231,16 +312,18 @@ impl SceneExport<'_> {
             t1: Some(self.input_uv(rec, Some(shader), 1)),
             idx: d.tris,
             tan: None,
+            sway: None,
         })
     }
 
-    /// A plain material's mesh: UV 0 from the diffuse's set, scaled by `scale`, and UV 1 from the first of the
-    /// `world_maps` last sets.
+    /// A plain material's mesh: UV 0 from the diffuse's set (or recipe input `input`), scaled by `scale`, and UV 1
+    /// from the first of the `world_maps` last sets.
     fn plain_mesh(
         &self,
         rec: &[u8],
         mk: u32,
         diffuse_slot: usize,
+        input: Option<usize>,
         world_maps: Option<usize>,
         scale: f64,
     ) -> Option<MeshData> {
@@ -259,10 +342,14 @@ impl SceneExport<'_> {
         if self
             .materials
             .get(&mk)
-            .is_some_and(|m| PAINT_SHADERS.contains(&m.shader))
+            .is_some_and(|m| lists::get().shaders.paint.contains(&m.shader))
         {
             // car paint doesn't multiply by the vertex colours (rainbow data)
             d.col.fill(1.0);
+        }
+        if let Some(k) = input {
+            let shader = self.materials[&mk].shader;
+            d.t0 = self.input_uv(rec, Some(shader), self.r.mesh_input(shader, k));
         }
         let t0 = if scale != 1.0 {
             d.t0.iter().map(|&x| (x as f64 * scale) as f32).collect()
@@ -280,6 +367,7 @@ impl SceneExport<'_> {
             t1: d.t1,
             idx: d.tris,
             tan: None,
+            sway: None,
         })
     }
 
@@ -336,6 +424,10 @@ impl SceneExport<'_> {
                 // UV sets 2 and 3, packed
                 attrs.insert("TANGENT".into(), json!(attribute(g, tan, vc, "VEC4")));
             }
+            let cloth = super::cloth::sway(m);
+            if let Some(sway) = cloth.as_ref().or(m.sway.as_ref()) {
+                attrs.insert("_SWAY".into(), json!(attribute(g, sway, vc, "VEC4")));
+            }
             let idx: Vec<u8> = m
                 .idx
                 .iter()
@@ -366,4 +458,31 @@ fn attribute(g: &mut Gltf, v: &[f32], count: usize, ty: &str) -> usize {
         ARRAY_BUFFER,
         0,
     )
+}
+
+/// A plain or layered material's base tint.
+fn tint_of(material: &serde_json::Value) -> [f64; 3] {
+    let tint = material
+        .pointer("/extras/thpg_layers/base/tint")
+        .or_else(|| material.pointer("/pbrMetallicRoughness/baseColorFactor"));
+    std::array::from_fn(|k| tint.and_then(|t| t[k].as_f64()).unwrap_or(1.0))
+}
+
+/// Unlit shaders' vertex colours are painted shading too, which we'd apply on top of our lighting. Where tint times
+/// vertex colour is darker than `PAINT_FLOOR` (linear luminance), the vertex colour is brightened up to it, at most
+/// `PAINT_LIFT` times. Taken together, so hues stay: some tints and vertex colours cancel out.
+fn lift_paint(colours: &mut [f32], tint: [f64; 3]) {
+    const PAINT_FLOOR: f64 = 0.5;
+    const PAINT_LIFT: f64 = 4.6;
+    for c in colours.as_chunks_mut::<4>().0 {
+        let painted: f64 = [0.2126, 0.7152, 0.0722]
+            .iter()
+            .enumerate()
+            .map(|(k, w)| w * tint[k] * f64::from(c[k]))
+            .sum();
+        let lift = (PAINT_FLOOR / painted.max(1e-6)).clamp(1.0, PAINT_LIFT);
+        for v in &mut c[..3] {
+            *v *= lift as f32;
+        }
+    }
 }

@@ -451,7 +451,7 @@ fn apply_pbr_lighting(
         view_bindings::view.view_from_world[3].z
     ), in.world_position);
     // THPG patch: a directional sun, the camera's environment map and
-    // one directly sampled irradiance volume. The map has no local lights
+    // a shared lightmap. The map has no local lights
     // or reflection probes. Keep all their ranges empty in the shader.
     let cluster_index = 0u;
     var clusterable_object_index_ranges: clustering::ClusterableObjectIndexRanges;
@@ -599,10 +599,24 @@ fn apply_pbr_lighting(
         @else   // LIGHTMAP
         let enable_diffuse = true;
 
+        // THPG patch: foliage (the only transmitted shadow receiver) has its plant's normals, not a surface's.
+        // Lambert would cut each plant in two along N.L = 0, so the sun falls on it as if head on, on a gentle
+        // ramp from the sun's side to the far one. Its shadows are offset towards the sun for the same reason.
+        let foliage = (in.flags & MESH_FLAGS_TRANSMITTED_SHADOW_RECEIVER_BIT) != 0u;
+        var sun_input = lighting_input;
+        var shadow_normal = in.world_normal;
+        var ramp = 1.0;
+        if foliage {
+            let L = view_bindings::lights.directional_lights[i].direction_to_light;
+            sun_input.layers[LAYER_BASE].N = L;
+            shadow_normal = L;
+            ramp = 0.7 + 0.25 * dot(in.N, L);
+        }
+
         var shadow: f32 = 1.0;
         if ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                 && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-            shadow = shadows::fetch_directional_shadow(i, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
+            shadow = shadows::fetch_directional_shadow(i, in.world_position, shadow_normal, view_z, in.frag_coord.xy);
             shadow *= in.directional_shadow_factor;
         }
 
@@ -614,7 +628,7 @@ fn apply_pbr_lighting(
             shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
         }
 
-        var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);
+        var light_contrib = lighting::directional_light(i, &sun_input, enable_diffuse) * ramp;
 
         @if(DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES)
         light_contrib = shadows::cascade_debug_visualization(light_contrib, i, view_z);
@@ -638,7 +652,10 @@ fn apply_pbr_lighting(
 
         let transmitted_light_contrib =
             lighting::directional_light(i, &transmissive_lighting_input, enable_diffuse);
-        transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        // THPG patch: foliage's ramp already holds what comes through from the far side.
+        if !foliage {
+            transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        }
 }
     }
 
@@ -695,9 +712,17 @@ fn apply_pbr_lighting(
 
     var indirect_light = vec3(0.0f);
     var found_diffuse_indirect = false;
-    // THPG patch: how much sky the reflection direction sees, and the bounced light seen instead
+    // THPG patch: atlas alpha occludes the sky in enclosed spaces.
     var sky_visibility = 1.0;
     var reflected_bounce = vec3(0.0f);
+@if(MAP_LIGHTMAP) {
+    if in.map_sky >= 0.0 {
+        indirect_light += in.lightmap_light * diffuse_color * diffuse_occlusion;
+        found_diffuse_indirect = true;
+        sky_visibility = saturate(in.map_sky);
+        reflected_bounce = in.lightmap_light * F0 * (1.0 - sky_visibility);
+    }
+}
 
 @if(LIGHTMAP) {
     indirect_light += in.lightmap_light * diffuse_color;
@@ -710,19 +735,10 @@ fn apply_pbr_lighting(
         let irradiance_volume_light = irradiance_volume::irradiance_volume_light(
             in.world_position.xyz,
             in.N,
+            &clusterable_object_index_ranges,
         );
-        indirect_light += irradiance_volume_light.rgb * diffuse_color * diffuse_occlusion;
+        indirect_light += irradiance_volume_light * diffuse_color * diffuse_occlusion;
         found_diffuse_indirect = true;
-        // THPG patch: foliage has zero F0. Both its reflected bounce and
-        // environment_map_light's specular occlusion factor are then zero.
-        if any(F0 != vec3(0.0)) {
-            let reflected = irradiance_volume::irradiance_volume_light(
-                in.world_position.xyz,
-                lighting_input.layers[LAYER_BASE].R,
-            );
-            sky_visibility = saturate(reflected.a);
-            reflected_bounce = reflected.rgb * F0 * (1.0 - sky_visibility);
-        }
     }
 
     // Environment map light (indirect)
@@ -823,8 +839,15 @@ fn apply_pbr_lighting(
         false,
     );
 
-    @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
-    transmitted_light += transmitted_environment_light.diffuse * diffuse_transmissive_color;
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
+    // THPG patch: indirect light through a lightmapped surface is the lightmap's too, not the open sky's.
+    var through = transmitted_environment_light.diffuse;
+    @if(MAP_LIGHTMAP)
+    if in.map_sky >= 0.0 {
+        through = in.lightmap_light;
+    }
+    transmitted_light += through * diffuse_transmissive_color;
+}
     @if(STANDARD_MATERIAL_SPECULAR_TRANSMISSION)
     specular_transmitted_environment_light = transmitted_environment_light.specular * specular_transmissive_color;
 

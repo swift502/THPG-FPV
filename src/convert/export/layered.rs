@@ -12,6 +12,7 @@ use super::{
     material::{MatInfo, MeshUvs, alpha_cutoff},
 };
 use crate::convert::{
+    lists,
     recipes::{self, Recipe, Ref},
     round,
     scene::{BLEND_ALPHA, Material, TWO_SIDED_FLAG},
@@ -23,21 +24,15 @@ use crate::convert::{
 const BLURRY: f64 = 4.0;
 /// UV sets this coarse (metres per UV unit) are world-map coordinates (zone-wide atlases: 190-860 m), not a layer's.
 const WORLD_UV_METRES: f64 = 150.0;
-/// Bases drawn opaque although the game blends them by their alpha, which is a reflection amount over a mirror image
-/// the app doesn't draw: the Air and Space Museum's marble floor (723eb278).
-const OPAQUE_TEXTURES: [u32; 1] = [0x723EB278];
-/// Glazing shaders: alpha is base alpha × (fresnel + 1 - the environment reflection's mask), so frames, where the
-/// mask is 0, come out opaque (the Washington Park bridge dome, the Love Park grates, the Slums glass shells).
-/// Other shaders' reflection masks are specular masks.
-const GLAZE_SHADERS: [u32; 2] = [0xF4E6DB51, 0x6C12D228];
-/// Glazing shaders whose colour layers also add their weight to alpha: the Slums glass shells, a brick wall
-/// (Pass1) over glass.
-const SOLID_LAYER_SHADERS: [u32; 1] = [0x6C12D228];
-/// Running water sheets (fountain and harbour falls): the vertex program moves the base's UVs by
-/// `vel·t + amp·sin(freq·t + phase)` per axis (constants 0x100-0x170, `.x`), wrapped; the mask stays put.
-const WIBBLE_SHADER: u32 = 0xE2D4E7A3;
-/// WIBBLE_SHADER's foam sheets draw at this share of the game's alpha, so the white foam stays faint.
+/// Shaders whose vertex program moves the base's UVs by `vel·t + amp·sin(freq·t + phase)` per axis (constants
+/// 0x100-0x170, `.x`), wrapped, while the mask stays put: running water sheets (fountain and harbour falls) and
+/// scrolling signs (LED boards, tickers).
+const WIBBLE_SHADERS: [u32; 2] = [WATER_SHEET_SHADER, 0xD825B71C];
+const WATER_SHEET_SHADER: u32 = 0xE2D4E7A3;
+/// WATER_SHEET_SHADER's foam sheets draw at this share of the game's alpha, so the white foam stays faint.
 const WIBBLE_ALPHA: f64 = 0.2;
+/// `cutout_glazing`: below the faintest intact pane's alpha (0.23), above a broken one's (0).
+const CUTOUT_GLAZING_CUTOFF: f64 = 0.1;
 
 /// `thpg_layers`: the base, up to 3 layers lerped over it, the alpha factors and the normal map.
 #[derive(Serialize)]
@@ -47,9 +42,11 @@ struct Layers {
     layers: Vec<Layer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     normal: Option<Normal>,
-    /// WIBBLE_SHADER's base UV animation: [velU, ampU, freqU, phaseU, velV, ampV, freqV, phaseV].
+    /// A WIBBLE_SHADERS base UV animation: [velU, ampU, freqU, phaseU, velV, ampV, freqV, phaseV].
     #[serde(skip_serializing_if = "Option::is_none")]
     wibble: Option<[f64; 8]>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    glass: bool,
 }
 
 #[derive(Serialize)]
@@ -167,7 +164,10 @@ impl SceneExport<'_> {
             || alpha.vc && self.vertex_alpha.contains(&key)
             || base_alpha && base.soft_alpha(3)
             || soft_mask;
-        if let Some(cutoff) = alpha_cutoff(m.blend, m.alpha_test) {
+        if lists::get().shaders.cutout_glazing.contains(&key) {
+            mat["alphaMode"] = json!("MASK");
+            mat["alphaCutoff"] = json!(CUTOUT_GLAZING_CUTOFF);
+        } else if let Some(cutoff) = alpha_cutoff(m.blend, m.alpha_test) {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(cutoff);
         } else if m.blend == BLEND_ALPHA && fades {
@@ -235,13 +235,13 @@ impl SceneExport<'_> {
             }
         }
         let base_tex = self.layer_file(m, b.slot)?;
-        let opaque = OPAQUE_TEXTURES.contains(&base_t.key);
+        let opaque = lists::get().shaders.opaque_textures.contains(&base_t.key);
         let mut alpha = Alpha {
             tex: recipe.alpha.tex && !opaque,
             vc: recipe.alpha.vc,
             value: round(
                 value(m, recipe.alpha.constant).min(1.0)
-                    * if m.shader == WIBBLE_SHADER {
+                    * if m.shader == WATER_SHEET_SHADER {
                         WIBBLE_ALPHA
                     } else {
                         1.0
@@ -298,7 +298,10 @@ impl SceneExport<'_> {
             alpha,
             layers,
             normal,
-            wibble: (m.shader == WIBBLE_SHADER).then(|| {
+            // a cut-out pane doesn't blend, so its alpha stays as the game's
+            glass: lists::get().shaders.glass.contains(&m.shader)
+                && !lists::get().shaders.cutout_glazing.contains(&key),
+            wibble: WIBBLE_SHADERS.contains(&m.shader).then(|| {
                 std::array::from_fn(|i| {
                     let v = m
                         .consts
@@ -384,7 +387,7 @@ impl SceneExport<'_> {
     ) -> Option<(Layer, bool)> {
         let (f, a) = (&l.fetch, &l.alpha);
         // a glazing shader's environment reflection: no colour here, but its mask marks the glass
-        if GLAZE_SHADERS.contains(&m.shader)
+        if lists::get().shaders.glaze.contains(&m.shader)
             && f.uv.is_none()
             && roles.get(f.slot) == Some(&b'E')
             && let Some(mk) = &a.mask
@@ -450,7 +453,7 @@ impl SceneExport<'_> {
             scale: scale(m, &f.scale),
             tint: Some(tint(m, f.tint)),
             clamp: Some(m.address[f.slot]),
-            solid: Some(SOLID_LAYER_SHADERS.contains(&m.shader)),
+            solid: Some(lists::get().shaders.solid_layers.contains(&m.shader)),
             glaze: None,
             alpha: Alpha {
                 tex: a.tex,

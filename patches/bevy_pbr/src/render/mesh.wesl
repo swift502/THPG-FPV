@@ -7,6 +7,10 @@ import package::render::{
     view_transformations::position_world_to_clip,
 };
 
+// THPG patch: breeze.
+@if(VERTEX_SWAY)
+import package::render::{sway::{sway, sway_normal}, mesh_view_bindings::globals};
+
 @if(MORPH_TARGETS)
 /// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 /// See https://github.com/gfx-rs/naga/issues/2416
@@ -34,6 +38,8 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
+@if(MAP_LIGHTMAP)
+    out.map_uv = vertex_no_morph.map_uv;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 @if(MORPH_TARGETS)
     var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
@@ -67,6 +73,15 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
 @if(VERTEX_POSITIONS)
     out.position = position_world_to_clip(out.world_position.xyz);
+// THPG patch: only where the vertex lands moves, and cloth's normal. Shadows and the lightmap stay at its place of rest.
+@if(VERTEX_SWAY)
+{
+    let s = sway(out.world_position.xyz, vertex_no_morph.sway, world_from_local, globals.time,
+        mesh[vertex_no_morph.instance_index].tag);
+    out.position = position_world_to_clip(out.world_position.xyz + s.offset);
+    @if(VERTEX_NORMALS)
+    out.world_normal = sway_normal(out.world_normal, s);
+}
 
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;

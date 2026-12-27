@@ -1,8 +1,10 @@
 //! Zone -> glTF export: which objects go in, the scene's nodes and placed props. See AGENTS.md "Conversion".
 //!
-//! `material`: the plain glTF materials; `layered`: materials composed by a shader recipe; `mesh`: mesh decoding and
+//! `bulbs`: our lightbulbs on the wall lamps; `material`: the plain glTF materials; `layered`: materials composed by a shader recipe; `mesh`: mesh decoding and
 //! the glTF meshes.
 
+mod bulbs;
+mod cloth;
 mod layered;
 mod material;
 mod mesh;
@@ -17,7 +19,6 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::{
-    foliage,
     gltf::Gltf,
     io_error,
     pak::{first_of, pak_files, qbkey},
@@ -26,6 +27,7 @@ use super::{
     scene::{self, Material, SceneObject},
     textures::{self as tx, Texture},
 };
+use crate::world::tags::{NoCollision, Tagged};
 use material::MatInfo;
 use mesh::{MeshData, metres_per_uv};
 
@@ -91,7 +93,9 @@ pub struct SceneExport<'a> {
     scale_shaders: HashMap<u32, bool>,
     r: &'static Recipes,
     /// The drone's no-collision materials: foliage where they're cut-outs (see `foliage`).
-    no_collision: HashSet<String>,
+    no_collision: Tagged<NoCollision>,
+    /// The lightbulbs' glTF material, once one is placed.
+    bulb_material: Option<usize>,
 }
 
 impl<'a> SceneExport<'a> {
@@ -136,7 +140,8 @@ impl<'a> SceneExport<'a> {
             colour_shaders: HashMap::new(),
             scale_shaders: HashMap::new(),
             r: recipes::get(),
-            no_collision: foliage::no_collision(),
+            no_collision: Tagged::load(),
+            bulb_material: None,
         };
         s.survey_meshes();
         s.survey_shaders();
@@ -166,7 +171,8 @@ impl<'a> SceneExport<'a> {
                 }
                 let shader = self.materials.get(&mk).map(|m| m.shader);
                 let density = std::array::from_fn(|k| {
-                    let u = self.input_uv(rec, shader, k);
+                    let input = shader.map_or(k, |s| self.r.mesh_input(s, k));
+                    let u = self.input_uv(rec, shader, input);
                     if u.iter().any(|x| x.to_bits() != 0) {
                         metres_per_uv(&p, &u, &idx)
                     } else {
@@ -223,6 +229,7 @@ impl<'a> SceneExport<'a> {
             "alternates_dropped",
             "removed",
             "faces_removed",
+            "moved_vertices",
         ]
         .into_iter()
         .map(|k| (k, 0))
@@ -331,16 +338,31 @@ impl<'a> SceneExport<'a> {
                 }
             }
             let mut meshes = self.decode_object(obj, stats);
-            for (_, key, triangles) in objects
+            // before faces are removed, which renumbers the triangles
+            for mv in objects
                 .iter()
-                .flat_map(|o| o.faces)
-                .filter(|(o, ..)| *o == owner)
+                .flat_map(|o| o.moves)
+                .filter(|mv| mv.object.0 == owner)
             {
                 for m in &mut meshes {
-                    stats["faces_removed"] += m.remove_triangles(*key, triangles);
+                    stats["moved_vertices"] +=
+                        m.translate(mv.material.map(|k| k.0), mv.triangles.as_deref(), mv.offset);
+                }
+            }
+            for faces in objects
+                .iter()
+                .flat_map(|o| o.faces)
+                .filter(|f| f.object.0 == owner)
+            {
+                for m in &mut meshes {
+                    stats["faces_removed"] +=
+                        m.remove_triangles(faces.material.0, &faces.triangles);
                 }
             }
             meshes.retain(|m| !m.is_empty());
+            // after the moves, so a bulb follows its lamp
+            let bulbs = self.bulbs(&meshes);
+            meshes.extend(bulbs);
             if meshes.is_empty() {
                 continue;
             }
@@ -371,7 +393,7 @@ impl<'a> SceneExport<'a> {
     }
 }
 
-/// The glTF node of a placed prop, named by the placing node (so reports name what `removed_by_hand` takes); `k`
+/// The glTF node of a placed prop, named by the placing node (so reports name what `ignored_objects.json` takes); `k`
 /// numbers unnamed ones.
 fn instance_node(i: &Instance, k: usize, mesh: usize, center: [f64; 3]) -> Value {
     let name = i

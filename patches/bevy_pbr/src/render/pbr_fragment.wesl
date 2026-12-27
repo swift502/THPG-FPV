@@ -13,6 +13,7 @@ import package::{
     },
     prepass::utils as prepass_utils,
     lightmap::lightmap,
+    render::mesh_view_bindings::{map_lightmap, map_sampler},
 };
 
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
@@ -677,6 +678,15 @@ pbr_input.material.uv_transform = uv_transform;
 
 }
 
+// THPG patch: use the same lightmap for plain and layered materials.
+@if(MAP_LIGHTMAP) {
+    if textureDimensions(map_lightmap).x > 1u {
+        let baked = textureSampleLevel(map_lightmap,
+            map_sampler, in.map_uv, 0.0);
+        pbr_input.lightmap_light = baked.rgb;
+        pbr_input.map_sky = baked.a;
+    }
+}
 // TODO: Meshlet support
 @if(LIGHTMAP) {
 

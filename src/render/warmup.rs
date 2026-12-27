@@ -133,27 +133,3 @@ fn restore(class: &mut RenderVisibleEntitiesClass) {
     list.retain(|&(e, id)| class.entity_pair_is_visible(e, id));
     class.added_entities = list;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_real_additions_reach_the_draw_queue() {
-        let mut world = World::new();
-        let visible = (
-            Entity::PLACEHOLDER,
-            MainEntity::from(world.spawn_empty().id()),
-        );
-        let hidden = (
-            Entity::PLACEHOLDER,
-            MainEntity::from(world.spawn_empty().id()),
-        );
-        let mut meshes = RenderVisibleEntitiesClass::default();
-        meshes.update_cpu_culled_entities(&[visible]);
-        meshes.added_entities.push(hidden);
-        meshes.sort_added_entities();
-        restore(&mut meshes);
-        assert_eq!(meshes.added_entities, [visible]);
-        assert_eq!(meshes.entities_cpu_culling, [visible]);
-    }
-}

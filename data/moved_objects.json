@@ -1,0 +1,22 @@
+{
+  "Z_MUSEUMS": [
+    {
+      "object": "1cc09545",
+      "material": "90719d8d",
+      "triangles": [2, 3, 10, 11, 12, 13, 14, 15],
+      "offset": [-0.349, 0, 0]
+    },
+    {
+      "object": "1cc09545",
+      "material": "79f3c883",
+      "triangles": [0, 1, 2, 3],
+      "offset": [-0.349, 0, 0]
+    }
+  ],
+  "Z_WP_BRIDGE": [
+    {
+      "object": "504042e0",
+      "offset": [-0.235, 0, 0]
+    }
+  ]
+}

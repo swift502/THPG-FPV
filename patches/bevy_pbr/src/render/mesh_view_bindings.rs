@@ -493,6 +493,12 @@ fn layout_entries(
         ));
     }
 
+    // THPG patch: one atlas across all zones, without splitting mesh batches.
+    entries = entries.extend_with_indices((
+        (39, texture_2d(TextureSampleType::Float { filterable: true })),
+        (40, sampler(SamplerBindingType::Filtering)),
+    ));
+
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
         binding_array_entries = binding_array_entries.extend_with_indices((
@@ -523,6 +529,10 @@ fn layout_entries(
 
     [entries.to_vec(), binding_array_entries.to_vec()]
 }
+
+// THPG patch: the 1x1 fallback denotes disabled or pending lighting.
+#[derive(Resource, Default)]
+pub struct MapLightmap(pub Option<bevy_asset::AssetId<bevy_image::Image>>);
 
 /// Parameters needed by [`layout_entries`].
 #[derive(Clone, Copy)]
@@ -672,10 +682,11 @@ pub fn prepare_mesh_view_bind_groups(
             Has<ScreenSpaceTransmission>,
         ),
     )>,
-    (images, fallback_image, fallback_image_zero): (
+    (images, fallback_image, fallback_image_zero, atlas): (
         Res<RenderAssets<GpuImage>>,
         Res<FallbackImage>,
         Res<FallbackImageZero>,
+        Option<Res<MapLightmap>>,
     ),
     globals_buffer: Res<GlobalsBuffer>,
     tonemapping_luts: Res<TonemappingLuts>,
@@ -913,6 +924,14 @@ pub fn prepare_mesh_view_bind_groups(
                     .unwrap_or((&fallback_image.d2.texture_view, &fallback_image.d2.sampler));
                 entries = entries.extend_with_indices(((37, dfg_view), (38, dfg_sampler)));
             }
+
+            let lightmap = atlas.as_ref().and_then(|a| a.0)
+                .and_then(|id| images.get(id))
+                .unwrap_or(&fallback_image.d2);
+            entries = entries.extend_with_indices((
+                (39, &lightmap.texture_view),
+                (40, &lightmap.sampler),
+            ));
 
             let environment_map_bind_group_entries =
                 render_view_environment_maps.map(|render_view_environment_maps| {

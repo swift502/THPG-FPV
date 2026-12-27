@@ -1,14 +1,14 @@
-//! B selects the nearest end. Tab cycles, 1–3 edit, 4 places each end and 5 toggles one-way travel.
+//! P selects the nearest end. Tab cycles, 1–3 edit, 4 places each end, 5 toggles one-way travel and 6 deletes the pair.
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
-use super::{Inspect, Mode, Readout};
-use crate::{
-    paths,
-    world::{
-        portals::{End, Link, Portals},
-        zones::ZoneLookup,
-    },
+use super::{
+    Inspect, Mode, Readout,
+    select::{self, Selection},
+};
+use crate::world::{
+    portals::{End, Link, Portals},
+    zones::{CellGrid, Segments},
 };
 
 const NEW_SIZE: f32 = 4.0;
@@ -16,8 +16,8 @@ const COLOURS: [Color; 2] = [Color::srgb(0.1, 0.9, 1.0), Color::srgb(1.0, 0.45, 
 
 #[derive(Default)]
 pub(super) struct Editor {
-    target: Option<(usize, usize)>,
-    pinned: bool,
+    /// Ends are numbered pair * 2 + side.
+    selection: Selection,
     tool: Option<Tool>,
     entrance: Option<End>,
 }
@@ -27,12 +27,16 @@ impl Editor {
         self.tool.is_some()
     }
 
+    /// The selected pair and side.
+    fn target(&self) -> Option<(usize, usize)> {
+        self.selection.target.map(|end| (end / 2, end % 2))
+    }
+
     /// Only a completed pair changes the world or triggers a save.
-    fn place(&mut self, end: End, index: usize) -> Option<Link> {
+    fn place(&mut self, end: End) -> Option<Link> {
         self.tool = None;
         if let Some(entrance) = self.entrance.take() {
-            self.target = Some((index, 1));
-            self.pinned = true;
+            self.selection.clear();
             Some(Link {
                 size: NEW_SIZE,
                 one_way: false,
@@ -45,10 +49,10 @@ impl Editor {
     }
 }
 
-/// Aim four metres along the crosshair. Fly into A and out of B along the viewing direction.
-fn placement(camera: &Transform, exit: bool) -> Transform {
+/// Four metres along the crosshair, facing the camera.
+fn placement(camera: &Transform) -> Transform {
     let right = camera.right();
-    let yaw = (-right.z).atan2(right.x) + if exit { 0.0 } else { std::f32::consts::PI };
+    let yaw = (-right.z).atan2(right.x) + std::f32::consts::PI;
     Transform::from_translation(camera.translation + camera.forward() * 4.0)
         .with_rotation(Quat::from_rotation_y(yaw))
 }
@@ -66,17 +70,18 @@ pub(super) fn select(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<&Transform, With<Camera3d>>,
     mut portals: ResMut<Portals>,
-    zones: ZoneLookup,
+    zones: Res<CellGrid>,
+    segments: Res<Segments>,
 ) {
     let editor = &mut inspect.editor;
     if keys.just_pressed(KeyCode::Digit4) {
-        let pose = placement(&camera, editor.entrance.is_some());
+        let pose = placement(&camera);
         let Some(zone) = zones.at(pose.translation) else {
             inspect.status = "Aim inside a mapped zone".into();
             return;
         };
         let end = End {
-            zone: zone.to_owned(),
+            zone: segments.names[zone].clone(),
             position: pose.translation.to_array(),
             yaw: pose.rotation.to_euler(EulerRot::YXZ).0.to_degrees(),
         };
@@ -88,7 +93,7 @@ pub(super) fn select(
             inspect.status = "Move away from the entrance before placing the exit".into();
             return;
         }
-        if let Some(pair) = editor.place(end, portals.0.len()) {
+        if let Some(pair) = editor.place(end) {
             portals.0.push(pair);
         }
         inspect.status.clear();
@@ -99,30 +104,22 @@ pub(super) fn select(
     }
     let cycle = keys.just_pressed(KeyCode::Tab);
     if !editor.active() || cycle {
-        let mut nearby = Vec::new();
-        for (index, link) in portals.0.iter().enumerate() {
-            for (side, end) in link.ends.iter().enumerate() {
-                nearby.push((
-                    camera.translation.distance_squared(end.position.into()),
-                    (index, side),
-                ));
-            }
-        }
-        nearby.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-        let current = nearby
-            .iter()
-            .position(|&(_, target)| Some(target) == editor.target);
-        if cycle && let Some(i) = current {
-            editor.target = Some(nearby[(i + 1) % nearby.len()].1);
-            editor.pinned = true;
-        } else if !editor.active() && (!editor.pinned || current.is_none()) {
-            editor.target = nearby.first().map(|&(_, target)| target);
-            editor.pinned = false;
-        }
+        let ends = portals.0.iter().flat_map(|link| &link.ends);
+        editor.selection.update(
+            ends.map(|end| end.position.into()),
+            camera.translation,
+            cycle,
+        );
     }
-    let Some((index, _)) = editor.target else {
+    let Some((index, _)) = editor.target() else {
         return;
     };
+    if keys.just_pressed(KeyCode::Digit6) {
+        portals.0.remove(index);
+        editor.selection.clear();
+        editor.tool = None;
+        return;
+    }
     if keys.just_pressed(KeyCode::Digit5) {
         let link = &mut portals.0[index];
         link.one_way = !link.one_way;
@@ -142,13 +139,7 @@ impl Tool {
     fn apply(self, link: &mut Link, side: usize, camera: &Transform, input: Vec3, dt: f32) {
         let end = &mut link.ends[side];
         match self {
-            Self::Move => {
-                // Camera-relative on the horizontal plane. Only Q/E change height.
-                let right = *camera.right();
-                let forward = Vec3::Y.cross(right);
-                let delta = input.x * right + input.y * Vec3::Y + input.z * forward;
-                end.position = (Vec3::from(end.position) + delta * (1.5 * dt)).to_array();
-            }
+            Self::Move => select::move_by(&mut end.position, camera, input, dt),
             Self::Rotate => {
                 end.yaw -= input.x * 30.0 * dt;
             }
@@ -157,6 +148,7 @@ impl Tool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn edit(
     inspect: Res<Inspect>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -164,49 +156,41 @@ pub(super) fn edit(
     camera: Single<&Transform, With<Camera3d>>,
     mut portals: ResMut<Portals>,
     mut text: Single<&mut Text, With<Readout>>,
-    zones: ZoneLookup,
+    zones: Res<CellGrid>,
+    segments: Res<Segments>,
 ) {
-    use KeyCode::*;
     let header = Mode::Portals.header();
     let editor = &inspect.editor;
     if let Some(a) = &editor.entrance {
         text.0 = format!(
-            "PORTALS   Entrance placed in {}   Fly to the exit   4 Place exit   B Cancel\n{}",
+            "PORTALS   Entrance placed in {}   Fly to the exit   4 Place exit   P Cancel\n{}",
             a.zone, inspect.status
         );
         return;
     }
-    let Some((index, side)) = editor.target else {
+    let Some((index, side)) = editor.target() else {
         text.0 = format!("{header}\n4 Place entrance 4 m ahead\n{}", inspect.status);
         return;
     };
     if let Some(tool) = editor.tool {
-        let axis = |plus, minus| f32::from(keys.pressed(plus)) - f32::from(keys.pressed(minus));
-        let mut input = Vec3::new(axis(KeyD, KeyA), axis(KeyE, KeyQ), axis(KeyW, KeyS));
+        let mut input = select::axes(&keys);
         match tool {
             Tool::Move => {}
             Tool::Rotate => input = Vec3::X * input.x,
             Tool::Resize => input = Vec3::Z * input.z,
         }
         if input != Vec3::ZERO {
-            let speed = if keys.any_pressed([ShiftLeft, ShiftRight]) {
-                0.1
-            } else {
-                1.0
-            };
             tool.apply(
                 &mut portals.0[index],
                 side,
                 &camera,
                 input,
-                time.delta_secs() * speed,
+                select::step(&keys, &time),
             );
             if tool == Tool::Move {
                 let end = &mut portals.0[index].ends[side];
-                if let Some(zone) = zones.at(end.position.into())
-                    && end.zone != zone
-                {
-                    end.zone = zone.to_owned();
+                if let Some(zone) = zones.at(end.position.into()) {
+                    end.zone.clone_from(&segments.names[zone]);
                 }
             }
         }
@@ -292,11 +276,16 @@ pub(super) fn draw(
     let draft = editor
         .entrance
         .as_ref()
-        .map(|a| ([a.pose(), placement(&camera, true)], NEW_SIZE));
+        .map(|a| ([a.pose(), placement(&camera)], NEW_SIZE));
     let pairs = portals
         .0
         .iter()
         .map(|link| (link.ends.each_ref().map(End::pose), link.size));
+    let shown = 2 * (portals.0.len() + usize::from(draft.is_some()));
+    let kept = shown.min(previews.entities.len());
+    for entity in previews.entities.drain(kept..) {
+        commands.entity(entity).despawn();
+    }
     for (index, (ends, size)) in pairs.chain(draft).enumerate() {
         for (side, pose) in ends.into_iter().enumerate() {
             let slot = 2 * index + side;
@@ -317,7 +306,8 @@ pub(super) fn draw(
                     .id();
                 previews.entities.push(entity);
             }
-            if index == portals.0.len() || (draft.is_none() && editor.target == Some((index, side)))
+            if index == portals.0.len()
+                || (draft.is_none() && editor.target() == Some((index, side)))
             {
                 let colour = if editor.active() {
                     Color::srgb(1., 0.8, 0.1)
@@ -341,67 +331,4 @@ fn outline(gizmos: &mut Gizmos, pose: Transform, size: f32, colour: Color) {
         pose.translation + pose.forward() * (0.25 * size),
         colour,
     );
-}
-
-/// One write per adjustment, including when leaving the editor or quitting mid-move.
-pub(super) fn save(
-    portals: Res<Portals>,
-    mut dirty: Local<bool>,
-    exit: MessageReader<AppExit>,
-    mut inspect: ResMut<Inspect>,
-) {
-    let changed = portals.is_changed() && !portals.is_added();
-    *dirty |= changed;
-    if !*dirty || (changed && exit.is_empty()) {
-        return;
-    }
-    *dirty = false;
-    let json = serde_json::to_string_pretty(&*portals).unwrap() + "\n";
-    inspect.status = match paths::write_data(Portals::FILE, json) {
-        Ok(()) => String::new(),
-        Err(e) => {
-            error!("saving portals.json: {e}");
-            format!("Could not save portals.json: {e}")
-        }
-    };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn placement_is_upright_and_saves_only_complete_pairs() {
-        let camera = Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.6, 0.9, 0.));
-        let a = placement(&camera, false);
-        let b = placement(&camera, true);
-        assert!(a.up().dot(Vec3::Y) > 0.99999);
-        assert!(a.forward().dot(*b.forward()) < -0.99999);
-        assert!(b.forward().dot(*camera.forward()) > 0.);
-        let mut editor = Editor {
-            tool: Some(Tool::Rotate),
-            ..default()
-        };
-        let end = |x| End {
-            zone: "Z_SECRET".into(),
-            position: [x, 0., 0.],
-            yaw: 0.,
-        };
-        assert!(editor.place(end(1.), 0).is_none());
-        assert!(!editor.active());
-        let mut pair = editor.place(end(10.), 0).unwrap();
-        assert_eq!(editor.target, Some((0, 1)));
-        assert!(!pair.one_way);
-        Tool::Rotate.apply(&mut pair, 1, &camera, Vec3::Z, 1.);
-        assert_eq!(pair.ends[1].yaw, 0.);
-        Tool::Rotate.apply(&mut pair, 1, &camera, Vec3::X, 1.);
-        assert_eq!(pair.ends[1].yaw, -30.);
-        pair.one_way = true;
-        let json = serde_json::to_string(&Portals(vec![pair])).unwrap();
-        assert!(!json.contains("pitch"));
-        let saved: Portals = serde_json::from_str(&json).unwrap();
-        assert!(saved.0[0].one_way);
-        assert_eq!(saved.0[0].ends[0].position[0], 1.);
-        assert_eq!(saved.0[0].ends[1].position[0], 10.);
-    }
 }

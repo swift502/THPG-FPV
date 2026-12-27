@@ -1,6 +1,6 @@
 //! The HUD: frame rate readout, free camera label and the lighting bake progress bar, each on a translucent black
 //! box. The pause menu's Debug section turns the readout and the bar on. Timed runs (`THPG_FPS_LOG`)
-//! log frame time and percentiles even when the readout is hidden.
+//! log frame time, percentiles and bake progress.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
@@ -27,10 +27,7 @@ pub fn plugin(app: &mut App) {
                 bake_progress,
             ),
         );
-    if let Some(seconds) = std::env::var("THPG_FPS_LOG")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-    {
+    if let Some(seconds) = crate::env::parse("THPG_FPS_LOG") {
         app.insert_resource(Benchmark {
             seconds,
             ..default()
@@ -40,14 +37,19 @@ pub fn plugin(app: &mut App) {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Benchmark {
+pub struct Benchmark {
     seconds: f32,
     last: u32,
     frames: Vec<f32>,
 }
 
 /// THPG_FPS_LOG records real frame intervals in one-second windows, including stalls.
-fn log_frames(time: Res<Time<Real>>, mut log: ResMut<Benchmark>, mut exit: MessageWriter<AppExit>) {
+fn log_frames(
+    progress: Res<GiProgress>,
+    time: Res<Time<Real>>,
+    mut log: ResMut<Benchmark>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let t = time.elapsed_secs();
     if time.delta().is_zero() {
         return;
@@ -63,13 +65,16 @@ fn log_frames(time: Res<Time<Real>>, mut log: ResMut<Benchmark>, mut exit: Messa
     let mean = frames.iter().sum::<f32>() / n as f32;
     // A console write can block for over a frame on Windows. Keep it out
     // of the measured interval and flush the final summary before exit.
-    let summary = format!(
+    let mut summary = format!(
         "fps {:.1} frame {mean:.2} ms p95 {:.2} ms p99 {:.2} ms max {:.2} ms ({n} frames)",
         1000.0 / mean,
         frames[n * 95 / 100],
         frames[n * 99 / 100],
         frames[n - 1]
     );
+    if let Some(p) = progress.fraction {
+        summary.push_str(&format!(" GI {:.2}%", p * 100.0));
+    }
     frames.clear();
     let write = bevy::tasks::IoTaskPool::get().spawn(async move { info!("{summary}") });
     if t >= log.seconds {
@@ -229,7 +234,7 @@ fn bake_progress(
     if !progress.is_changed() && !settings.is_changed() {
         return;
     }
-    let Some(p) = progress.0.filter(|_| settings.bake) else {
+    let Some(p) = progress.fraction.filter(|_| settings.bake) else {
         **bar = Visibility::Hidden;
         return;
     };

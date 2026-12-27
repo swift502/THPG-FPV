@@ -25,7 +25,7 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 
 /// Stamped into `assets\VERSION` by a full conversion. Bump it whenever the converter's output changes: the
 /// launcher then asks to set up the map again.
-pub const MAP_VERSION: &str = "26";
+pub const MAP_VERSION: &str = "45";
 
 /// The libfpv release the app is built and tested against; setup installs exactly this one. To upgrade, try the
 /// new release in a dev build (`--install-libfpv --latest`, which prints its hashes), test it, then update the
@@ -81,13 +81,8 @@ pub fn libfpv_version() -> Option<String> {
         .map(|v| v.trim().to_owned())
 }
 
-/// The game folder from `config.ini` (`[launcher] game`). An older home folder's `game_path.txt` moves there.
+/// The game folder from `config.ini` (`[launcher] game`).
 pub fn remembered_game() -> Option<PathBuf> {
-    let old = paths::home().join("game_path.txt");
-    if let Ok(text) = std::fs::read_to_string(&old) {
-        remember_game(Path::new(text.trim()));
-        let _ = std::fs::remove_file(old);
-    }
     crate::config::get("launcher", "game")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())

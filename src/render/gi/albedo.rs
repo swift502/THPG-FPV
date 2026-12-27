@@ -1,86 +1,92 @@
-//! Surface colours for the bake: one albedo per mesh, its material's tint times its colour texture's mean.
+//! The bake's view of a material: one albedo and one emitted colour per mesh, from its tints and its textures' mean
+//! colours.
 
 use bevy::{
-    asset::LoadState, ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
+    asset::LoadState, platform::collections::HashMap, prelude::*,
     render::render_resource::TextureFormat,
 };
 
-use crate::render::layers::{BlendLayered, BlendStandard, LayeredMaterial};
+use crate::render::layers::Layers;
 
 /// Albedo of meshes without a readable material or texture.
 const FALLBACK: f32 = 0.4;
 /// Brightest albedo: nothing reflects all light.
 const MAX: f32 = 0.9;
 
-/// Mean colours of the textures already read (`None`: unreadable).
-pub(super) type TextureCache = HashMap<AssetId<Image>, Option<Vec3>>;
+/// Mean colours of the textures read so far (`None`: unreadable).
+#[derive(Default)]
+pub(super) struct TextureMeans(HashMap<AssetId<Image>, Option<Vec3>>);
 
-/// A mesh's material, of whichever type it has.
-type MeshMaterials = (
-    Option<&'static MeshMaterial3d<StandardMaterial>>,
-    Option<&'static MeshMaterial3d<LayeredMaterial>>,
-    Option<&'static MeshMaterial3d<BlendLayered>>,
-    Option<&'static MeshMaterial3d<BlendStandard>>,
-);
-
-#[derive(SystemParam)]
-pub(super) struct Materials<'w, 's> {
-    server: Res<'w, AssetServer>,
-    query: Query<'w, 's, MeshMaterials>,
-    standard: Res<'w, Assets<StandardMaterial>>,
-    layered: Res<'w, Assets<LayeredMaterial>>,
-    blend_layered: Res<'w, Assets<BlendLayered>>,
-    blend_standard: Res<'w, Assets<BlendStandard>>,
-}
-
-impl Materials<'_, '_> {
-    /// Wait for textures still loading. Never cache a temporary fallback for the whole bake.
-    pub fn albedo(
-        &self,
+impl TextureMeans {
+    /// A texture's mean linear colour, white without one. `None` while it loads.
+    pub fn mean(
+        &mut self,
+        texture: Option<&Handle<Image>>,
         images: &Assets<Image>,
-        entity: Entity,
-        cache: &mut TextureCache,
+        server: &AssetServer,
     ) -> Option<Vec3> {
-        let Some((base, texture)) = self.material(entity) else {
-            return Some(Vec3::splat(FALLBACK));
+        let Some(texture) = texture else {
+            return Some(Vec3::ONE);
         };
-        let tint = Vec3::from_slice(&base.base_color.to_linear().to_f32_array_no_alpha());
-        if let Some(t) = texture
-            && !images.contains(t.id())
+        if !images.contains(texture)
             && matches!(
-                self.server.get_load_state(t),
+                server.get_load_state(texture),
                 Some(LoadState::NotLoaded | LoadState::Loading)
             )
         {
             return None;
         }
-        let texture = texture.and_then(|t| {
-            *cache
-                .entry(t.id())
-                .or_insert_with(|| images.get(t).and_then(image_average))
-        });
-        Some((tint * texture.unwrap_or(Vec3::splat(FALLBACK))).min(Vec3::splat(MAX)))
+        let mean = self
+            .0
+            .entry(texture.id())
+            .or_insert_with(|| images.get(texture).and_then(image_average));
+        Some(mean.unwrap_or(Vec3::splat(FALLBACK)))
     }
+}
 
-    /// The mesh's base material and the texture carrying its colour.
-    fn material(&self, entity: Entity) -> Option<(&StandardMaterial, Option<&Handle<Image>>)> {
-        let (standard, layered, blend_layered, blend_standard) = self.query.get(entity).ok()?;
-        let layered = layered.and_then(|m| self.layered.get(&m.0)).or_else(|| {
-            blend_layered
-                .and_then(|m| self.blend_layered.get(&m.0))
-                .map(|m| &m.base)
-        });
-        if let Some(m) = layered {
-            let texture = m.extension.albedo_texture();
-            return Some((&m.base, texture.or(m.base.base_color_texture.as_ref())));
-        }
-        let m = standard.and_then(|m| self.standard.get(&m.0)).or_else(|| {
-            blend_standard
-                .and_then(|m| self.blend_standard.get(&m.0))
-                .map(|m| &m.base)
-        })?;
-        Some((m, m.base_color_texture.as_ref()))
-    }
+fn texture<'a>(
+    base: &'a StandardMaterial,
+    layers: Option<&'a Layers>,
+) -> Option<&'a Handle<Image>> {
+    layers
+        .and_then(Layers::albedo_texture)
+        .or(base.base_color_texture.as_ref())
+}
+
+fn rgb(colour: LinearRgba) -> Vec3 {
+    Vec3::from_array(colour.to_f32_array_no_alpha())
+}
+
+/// The base texture's mean colour, tinted.
+pub(super) fn base_colour(
+    base: &StandardMaterial,
+    layers: Option<&Layers>,
+    mean: &mut impl FnMut(Option<&Handle<Image>>) -> Option<Vec3>,
+) -> Option<Vec3> {
+    Some(rgb(base.base_color.to_linear()) * mean(texture(base, layers))?)
+}
+
+/// What a surface with this [`base_colour`] reflects.
+pub(super) fn albedo(colour: Vec3, base: &StandardMaterial, layers: Option<&Layers>) -> Vec3 {
+    let colour = if texture(base, layers).is_none() {
+        colour * FALLBACK
+    } else {
+        colour
+    };
+    colour.min(Vec3::splat(MAX))
+}
+
+/// The light of a material tagged emissive: its own colour (see `emission`).
+pub(super) fn tagged_emission(colour: Vec3, layers: Option<&Layers>) -> Vec3 {
+    colour * layers.map_or(Vec3::ONE, Layers::albedo_tint)
+}
+
+/// The light a material emits untagged.
+pub(super) fn native_emission(
+    base: &StandardMaterial,
+    mean: &mut impl FnMut(Option<&Handle<Image>>) -> Option<Vec3>,
+) -> Option<Vec3> {
+    Some(rgb(base.emissive) * mean(base.emissive_texture.as_ref())?)
 }
 
 /// Mean linear colour of an 8-bit RGBA image, from about 4096 of its pixels.

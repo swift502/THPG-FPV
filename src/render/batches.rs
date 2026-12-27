@@ -1,5 +1,11 @@
 //! Draw grouping in the active 3D views, sampled once a second in a profiling run.
 
+use std::{
+    any::TypeId,
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+
 use bevy::{
     core_pipeline::{
         core_3d::{AlphaMask3d, Opaque3d, Transparent3d},
@@ -13,11 +19,6 @@ use bevy::{
         render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases},
     },
 };
-use std::{
-    any::TypeId,
-    collections::HashSet,
-    time::{Duration, Instant},
-};
 
 pub fn plugin(app: &mut App) {
     app.sub_app_mut(RenderApp).add_systems(
@@ -28,6 +29,7 @@ pub fn plugin(app: &mut App) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn log_batches(
     opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
     mask: Res<ViewBinnedRenderPhases<AlphaMask3d>>,

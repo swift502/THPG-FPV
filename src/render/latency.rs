@@ -2,7 +2,8 @@
 //! Uncapped, use spare time measured at render handoff to sample input late.
 //! libfpv keeps polling the radio and advancing the drone while we wait.
 
-use super::camera::DisplaySettings;
+use std::time::{Duration, Instant};
+
 use bevy::{
     prelude::*,
     render::{
@@ -14,19 +15,71 @@ use bevy::{
     window::{OnMonitor, PrimaryMonitor, PrimaryWindow},
 };
 use spin_sleep::SpinSleeper;
-use std::time::{Duration, Instant};
 
-// Allow winit to collect events before First, then run input systems before
-// reading libfpv. These offsets are inside the frame period. Missed slots
-// run immediately, so the waits disappear under load.
+use super::camera::DisplaySettings;
+
+pub fn plugin(app: &mut App) {
+    if app.get_sub_app(RenderExtractApp).is_none() {
+        return;
+    }
+
+    app.init_resource::<Clock>()
+        .init_resource::<Limit>()
+        .add_systems(First, begin_update.before(TimeSystems))
+        .add_systems(Last, update_limit);
+    let now = Instant::now();
+    app.insert_resource(Handoff {
+        waiting: now,
+        ready: now,
+    });
+
+    let render = app.sub_app_mut(RenderApp);
+    render
+        .init_resource::<Clock>()
+        .add_systems(ExtractSchedule, copy_clock)
+        .add_systems(RenderGraph, pace_present.in_set(RenderGraphSystems::Finish));
+    // Preserve Bevy's normal main-thread work and render synchronization.
+    let mut extract = render.take_extract().expect("Bevy render extraction");
+    render.set_extract(move |main, sub| {
+        main.resource_mut::<Handoff>().ready = Instant::now();
+        extract(main, sub);
+    });
+
+    let sync = app.sub_app_mut(RenderExtractApp);
+    let mut handoff = sync.take_extract().expect("Bevy pipelined rendering");
+    let mut offset_us = 0.0;
+    sync.set_extract(move |main, sub| {
+        main.resource_mut::<Handoff>().waiting = Instant::now();
+        handoff(main, sub);
+
+        let period = main.resource::<Limit>().0;
+        let mut clock = main.resource_mut::<Clock>();
+        clock.schedule(Instant::now(), period);
+        if let Some(update) = clock.update {
+            offset_us = 0.0;
+            sleep_until(update - EVENTS);
+        } else {
+            let frame = main.resource::<Handoff>();
+            offset_us = next_offset(offset_us, frame.slack());
+            SpinSleeper::new(700_000)
+                .sleep_until(frame.ready + Duration::from_micros(offset_us as u64));
+        }
+    });
+}
+
+/// Before an update: winit collects its events.
 const EVENTS: Duration = Duration::from_micros(300);
+/// After it: the input systems run, then libfpv's pose is read. Both are inside the frame period, and a missed slot
+/// runs at once, so the waits disappear under load.
 const POSE: Duration = Duration::from_micros(750);
+
 fn sleep_until(target: Instant) {
     SpinSleeper::new(1_400_000)
         .with_spin_strategy(spin_sleep::SpinStrategy::SpinLoopHint)
         .sleep_until(target);
 }
 
+/// When the capped frames' updates start.
 #[derive(Resource, Default, Clone, Copy)]
 pub struct Clock {
     update: Option<Instant>,
@@ -59,8 +112,8 @@ impl Clock {
     }
 }
 
-// Bevy's automatic clock samples the end of the previous render. Use real
-// elapsed time at the update itself so render jitter doesn't move the camera.
+/// Bevy's automatic clock samples the end of the previous render. This uses the real time of the update itself, so
+/// render jitter doesn't move the camera.
 fn begin_update(clock: Res<Clock>, mut time: ResMut<TimeUpdateStrategy>) {
     if let Some(update) = clock.update {
         sleep_until(update);
@@ -70,12 +123,11 @@ fn begin_update(clock: Res<Clock>, mut time: ResMut<TimeUpdateStrategy>) {
     }
 }
 
+/// The frame period, zero without a cap.
 #[derive(Resource, Default)]
 struct Limit(Duration);
 
-// Windows reports whole Hz through winit. On the primary monitor, prefer
-// the compositor's fractional rate for close multiples (e.g. 2 x 59.95 Hz).
-// This avoids a slow beat against scanout without blocking on vblank.
+/// The compositor's refresh rate (the primary monitor's). winit only has whole Hz.
 #[cfg(windows)]
 fn refresh_hz() -> Option<f64> {
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
@@ -89,6 +141,8 @@ fn refresh_hz() -> Option<f64> {
     Some(f64::from(ratio.uiNumerator) / f64::from(ratio.uiDenominator))
 }
 
+/// A frame cap's period. A cap close to a multiple of the refresh rate (e.g. 120 at 59.95 Hz) follows it, which avoids
+/// a slow beat against scanout without blocking on vblank.
 fn period(cap: u32, refresh: Option<f64>) -> Duration {
     if cap == 0 {
         return Duration::ZERO;
@@ -175,53 +229,4 @@ fn next_offset(offset_us: f64, slack: Duration) -> f64 {
         ((us - 600.0) * 0.1).min(200.0)
     };
     (offset_us + adjustment).clamp(0.0, 16_000.0)
-}
-
-pub fn plugin(app: &mut App) {
-    if app.get_sub_app(RenderExtractApp).is_none() {
-        return;
-    }
-
-    app.init_resource::<Clock>()
-        .init_resource::<Limit>()
-        .add_systems(First, begin_update.before(TimeSystems))
-        .add_systems(Last, update_limit);
-    let now = Instant::now();
-    app.insert_resource(Handoff {
-        waiting: now,
-        ready: now,
-    });
-
-    let render = app.sub_app_mut(RenderApp);
-    render
-        .init_resource::<Clock>()
-        .add_systems(ExtractSchedule, copy_clock)
-        .add_systems(RenderGraph, pace_present.in_set(RenderGraphSystems::Finish));
-    // Preserve Bevy's normal main-thread work and render synchronization.
-    let mut extract = render.take_extract().expect("Bevy render extraction");
-    render.set_extract(move |main, sub| {
-        main.resource_mut::<Handoff>().ready = Instant::now();
-        extract(main, sub);
-    });
-
-    let sync = app.sub_app_mut(RenderExtractApp);
-    let mut handoff = sync.take_extract().expect("Bevy pipelined rendering");
-    let mut offset_us = 0.0;
-    sync.set_extract(move |main, sub| {
-        main.resource_mut::<Handoff>().waiting = Instant::now();
-        handoff(main, sub);
-
-        let period = main.resource::<Limit>().0;
-        let mut clock = main.resource_mut::<Clock>();
-        clock.schedule(Instant::now(), period);
-        if let Some(update) = clock.update {
-            offset_us = 0.0;
-            sleep_until(update - EVENTS);
-        } else {
-            let frame = main.resource::<Handoff>();
-            offset_us = next_offset(offset_us, frame.slack());
-            SpinSleeper::new(700_000)
-                .sleep_until(frame.ready + Duration::from_micros(offset_us as u64));
-        }
-    });
 }

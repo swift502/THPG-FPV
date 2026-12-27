@@ -4,18 +4,20 @@
 //! `config.ini`, see `config`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
 //! Converts every world segment (zone with a LOD shell) and the zones that are part of one (replacing `assets/` when
 //! done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
-//! and `textures/`. See AGENTS.md "Conversion".
+//! and `textures/`, and the environmental sounds in `assets/sounds/`. See AGENTS.md "Conversion".
 
 mod export;
 mod foliage;
 mod gltf;
 mod havok;
+mod lists;
 mod normals;
 mod pak;
 mod qb;
 mod recipes;
 mod rules;
 mod scene;
+mod sounds;
 mod textures;
 
 use std::{
@@ -235,6 +237,7 @@ pub fn convert(
         data_dir,
         out: opts.out.clone(),
     };
+    sounds::export(&shared.data_dir, &shared.out)?;
     let done = AtomicUsize::new(0);
     let run = |zone: &String, parent: Option<&ZoneEntry>| -> Result<ZoneEntry, String> {
         let t = Instant::now();

@@ -30,8 +30,6 @@ import bevy_pbr::ssr::raymarch::{
 };
 @if(ENVIRONMENT_MAP)
 import bevy_pbr::light_probe::environment_map;
-@if(IRRADIANCE_VOLUME)
-import bevy_pbr::light_probe::irradiance_volume;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -116,14 +114,7 @@ fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness
     // The camera's cubemap is the only reflection probe.
     var ranges: clustered_forward::ClusterableObjectIndexRanges;
     let env = environment_map::environment_map_light(&input, &ranges, true);
-    var sky = 1.0;
-    var bounce = vec3(0.0);
-@if(IRRADIANCE_VOLUME) {
-    let r = irradiance_volume::irradiance_volume_light(P, R);
-    sky = saturate(r.a);
-    bounce = r.rgb * F0 * (1.0 - sky);
-}
-    out = (env.specular * sky + bounce) * view.exposure;
+    out = env.specular * view.exposure;
 }
     return out;
 }
@@ -136,6 +127,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pbr = pbr_input_from_standard_material(in, is_front);
     let P = in.world_position.xyz;
     let V = pbr.V;
+    // the sheets are seen from both sides, and Bevy leaves a back face's normal pointing away under a normal map
+    if dot(pbr.world_normal, V) < 0.0 {
+        pbr.world_normal = -pbr.world_normal;
+        pbr.N = -pbr.N;
+    }
     let t = globals.time;
 
     var uv = vec2(0.0);

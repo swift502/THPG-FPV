@@ -31,7 +31,8 @@ pub use ffi::Material;
 pub use input::{OverlayInput, forward_input, overlay_key_name, overlay_released};
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(init())
+    app.add_plugins((drone::plugin, audio::plugin, video::plugin))
+        .insert_resource(init())
         .init_resource::<OverlayInput>()
         .add_systems(Startup, draw::setup)
         .add_systems(PreUpdate, forward_input.after(InputSystems))
@@ -122,7 +123,7 @@ fn init() -> Fpv {
     if !check("init", result) {
         return Fpv { ready: false };
     }
-    if std::env::var("THPG_OVERLAY").is_ok() {
+    if crate::env::flag("THPG_OVERLAY") {
         unsafe { (api.overlay_set_open)(1) };
     }
     Fpv { ready: true }

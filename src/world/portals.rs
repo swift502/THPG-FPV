@@ -1,12 +1,13 @@
 //! Upright, invisible squares. Each pair goes from A to B and optionally back.
 //! libfpv handles two-way links. Other crossings use the same square test as the free camera.
 
+use std::f32::consts::PI;
+
 use bevy::{
     camera_controller::free_camera::{FreeCameraState, run_freecamera_controller},
     prelude::*,
 };
-use serde::Deserialize;
-use std::f32::consts::PI;
+use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
@@ -17,18 +18,20 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-#[derive(Resource, Deserialize)]
-#[cfg_attr(feature = "dev", derive(serde::Serialize))]
+/// `portals.json`.
+#[derive(Resource, Serialize, Deserialize)]
 pub struct Portals(pub Vec<Link>);
 
-#[derive(Deserialize)]
-#[cfg_attr(feature = "dev", derive(serde::Serialize))]
+#[derive(Serialize, Deserialize)]
 pub struct Link {
     pub size: f32,
     #[serde(default)]
     pub one_way: bool,
     pub ends: [End; 2],
 }
+
+/// `FPV_MAX_PORTAL_LINKS` in libfpv.h.
+const MAX_NATIVE: usize = 16;
 
 impl Link {
     fn directions(&self) -> impl Iterator<Item = (&End, &End, f32)> {
@@ -38,15 +41,14 @@ impl Link {
             .take(if self.one_way { 1 } else { 2 })
     }
 
-    // FPV_MAX_PORTAL_LINKS in libfpv.h. Never register a return path for a one-way link.
+    /// Whether libfpv takes the link at `index`: it has no one-way links, whose way back must not exist.
     fn native(&self, index: usize) -> bool {
-        !self.one_way && index < 16
+        !self.one_way && index < MAX_NATIVE
     }
 }
 
 /// Local -Z points out. Yaw is in degrees around world Y.
-#[derive(Deserialize)]
-#[cfg_attr(feature = "dev", derive(serde::Serialize))]
+#[derive(Serialize, Deserialize)]
 pub struct End {
     pub zone: String,
     pub position: [f32; 3],
@@ -61,14 +63,15 @@ impl End {
 }
 
 impl Portals {
-    pub const FILE: &str = "portals.json";
+    const FILE: &str = "portals.json";
 
     fn load() -> Self {
-        const DEFAULT: &str = include_str!("../../data/portals.json");
-        serde_json::from_str(&paths::read_data(Self::FILE, DEFAULT)).unwrap_or_else(|e| {
-            error!("portals.json: {e}");
-            serde_json::from_str(DEFAULT).unwrap()
-        })
+        paths::read_json(Self::FILE, include_bytes!("../../data/portals.json"))
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn save(&self) -> std::io::Result<()> {
+        paths::write_json(Self::FILE, self)
     }
 
     pub fn directions(&self) -> impl Iterator<Item = (&End, &End, f32)> {

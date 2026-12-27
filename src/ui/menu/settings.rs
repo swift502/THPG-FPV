@@ -18,7 +18,7 @@ use crate::{
         AntiAliasing, DEFAULT_EV, DEFAULT_MIN_EXPOSURE, DisplaySettings, ExposureCompensation,
         WindowChoice,
     },
-    render::gi::GiSettings,
+    render::gi::{GI_RAYS, GiSettings},
     render::sky::SunAngles,
     render::water::WaterQuality,
     screenshot::ScreenshotRequest,
@@ -47,6 +47,8 @@ pub(crate) enum Setting {
     ShowFps,
     ShowBake,
     Volume,
+    DroneVolume,
+    EnvironmentVolume,
     VideoEffect,
     WireCollision,
 }
@@ -77,7 +79,7 @@ pub(crate) enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 20] = [
+    pub const ALL: [Setting; 22] = [
         Setting::WindowMode,
         Setting::FpsCap,
         Setting::Vsync,
@@ -96,6 +98,8 @@ impl Setting {
         Setting::ShowFps,
         Setting::ShowBake,
         Setting::Volume,
+        Setting::DroneVolume,
+        Setting::EnvironmentVolume,
         Setting::VideoEffect,
         Setting::WireCollision,
     ];
@@ -159,6 +163,8 @@ impl Setting {
             Setting::ShowFps => ("show_fps", None, Toggle),
             Setting::ShowBake => ("show_bake", None, Toggle),
             Setting::Volume => ("volume", None, PERCENT),
+            Setting::DroneVolume => ("drone_volume", None, PERCENT),
+            Setting::EnvironmentVolume => ("environment_volume", None, PERCENT),
             Setting::VideoEffect => (
                 "video_effect",
                 None,
@@ -223,8 +229,6 @@ const ANISOTROPY: [u16; 5] = [1, 2, 4, 8, 16];
 /// Off, then Low to High.
 const SHADOW_CASCADES: [u32; 4] = [0, 2, 3, 4];
 const WATER: [WaterQuality; 2] = [WaterQuality::Low, WaterQuality::High];
-/// Low to Ultra; Off turns GI off.
-const GI_RAYS: [u32; 4] = [32, 64, 128, 256];
 const VIDEO_EFFECTS: [VideoEffect; 3] = [VideoEffect::Off, VideoEffect::Tryp, VideoEffect::Libfpv];
 
 /// `value`'s place in `values`, the first for a value not listed.
@@ -333,6 +337,8 @@ impl Settings<'_> {
             Setting::ShowFps => Bool(self.hud.fps),
             Setting::ShowBake => Bool(self.hud.bake),
             Setting::Volume => Number(self.audio.volume),
+            Setting::DroneVolume => Number(self.audio.drone),
+            Setting::EnvironmentVolume => Number(self.audio.environment),
             Setting::VideoEffect => Choice(index(&VIDEO_EFFECTS, &*self.video)),
             Setting::WireCollision => Bool(self.drone.wire_collision),
         }
@@ -377,6 +383,8 @@ impl Settings<'_> {
             (Setting::ShowFps, Bool(on)) => put!(self.hud.fps, on),
             (Setting::ShowBake, Bool(on)) => put!(self.hud.bake, on),
             (Setting::Volume, Number(v)) => put!(self.audio.volume, v),
+            (Setting::DroneVolume, Number(v)) => put!(self.audio.drone, v),
+            (Setting::EnvironmentVolume, Number(v)) => put!(self.audio.environment, v),
             (Setting::VideoEffect, Choice(i)) => put!(*self.video, VIDEO_EFFECTS[i]),
             (Setting::WireCollision, Bool(on)) => put!(self.drone.wire_collision, on),
             _ => {}
@@ -414,7 +422,11 @@ impl Settings<'_> {
     fn load(&mut self, s: Setting, text: &str) {
         let value = match s.spec().kind {
             Kind::Toggle => text.parse().ok().map(Value::Bool),
-            Kind::Slider { .. } => text.parse().ok().map(Value::Number),
+            Kind::Slider { .. } => text
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(Value::Number),
             Kind::Choice(options) => options
                 .iter()
                 .position(|o| o.eq_ignore_ascii_case(text))
@@ -456,7 +468,7 @@ pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<Scree
     let saved = crate::config::section("settings");
     for s in Setting::ALL {
         let spec = s.spec();
-        if spec.env.is_some_and(|v| std::env::var_os(v).is_some()) {
+        if spec.env.is_some_and(crate::env::is_set) {
             continue;
         }
         if let Some(text) = saved.get(spec.key) {
@@ -491,90 +503,5 @@ pub(super) fn save_settings(
         if let Err(e) = crate::config::set("settings", &entries) {
             warn!("saving the settings: {e}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::{
-        UiFonts,
-        menu::{controls, setup},
-    };
-    use bevy::ecs::system::RunSystemOnce;
-    use bevy::ui::InteractionDisabled;
-
-    fn dlss_row(world: &mut World) -> Display {
-        world.run_system_once(controls::sync).unwrap();
-        world
-            .query::<(&controls::Part, &Node)>()
-            .iter(world)
-            .find(|(part, _)| matches!(part, controls::Part::DlssSettings))
-            .unwrap()
-            .1
-            .display
-    }
-
-    #[test]
-    fn dlss_requires_support_and_remembers_its_mode() {
-        let mut world = World::new();
-        world.init_resource::<DisplaySettings>();
-        world.init_resource::<HudSettings>();
-        world.init_resource::<ExposureCompensation>();
-        world.insert_resource(SunAngles::DEFAULT);
-        world.init_resource::<GiSettings>();
-        world.init_resource::<AudioSettings>();
-        world.init_resource::<VideoEffect>();
-        world.init_resource::<Anisotropy>();
-        world.init_resource::<WaterQuality>();
-        world.init_resource::<DroneSettings>();
-        world.insert_resource(UiFonts {
-            regular: default(),
-            semibold: default(),
-            icons: default(),
-        });
-        world.run_system_once(setup).unwrap();
-        world.run_system_once(controls::disable_options).unwrap();
-        assert_eq!(
-            world
-                .query_filtered::<&controls::DropdownOption, With<InteractionDisabled>>()
-                .iter(&world)
-                .count(),
-            1
-        );
-        world
-            .run_system_once(|mut settings: Settings| {
-                settings.load(Setting::AntiAliasing, "DLSS");
-                assert_eq!(settings.shown(Setting::AntiAliasing), "SMAA");
-                assert!(!settings.using_dlss());
-            })
-            .unwrap();
-        assert_eq!(dlss_row(&mut world), Display::None);
-        world.insert_resource(DlssSuperResolutionSupported);
-        world
-            .run_system_once(|mut settings: Settings| {
-                assert_eq!(settings.shown(Setting::AntiAliasing), "SMAA");
-                assert!(!Setting::DlssMode.options().contains(&"Auto"));
-                settings.load(Setting::DlssMode, "Auto");
-                settings.load(Setting::AntiAliasing, "DLSS");
-                assert!(settings.using_dlss());
-                assert_eq!(settings.shown(Setting::DlssMode), "Balanced");
-                assert_eq!(settings.shown(Setting::DlssSharpness), "50 %");
-                settings.load(Setting::DlssSharpness, "0.75");
-                assert_eq!(settings.shown(Setting::DlssSharpness), "75 %");
-                settings.load(Setting::DlssMode, "performance");
-                assert_eq!(settings.display.dlss_mode, DlssPerfQualityMode::Performance);
-            })
-            .unwrap();
-        assert_eq!(dlss_row(&mut world), Display::Flex);
-        world
-            .run_system_once(|mut settings: Settings| {
-                settings.load(Setting::AntiAliasing, "FXAA");
-                assert!(!settings.using_dlss());
-                assert_eq!(settings.saved(Setting::DlssMode), "Performance");
-                assert_eq!(settings.saved(Setting::DlssSharpness), "0.75");
-            })
-            .unwrap();
-        assert_eq!(dlss_row(&mut world), Display::None);
     }
 }

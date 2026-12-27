@@ -22,6 +22,7 @@ use self::{
     controls::{dropdown, slider, toggle},
     settings::{Setting, Settings},
 };
+use crate::fpv::drone::CamMode;
 use crate::ui::{
     BUTTON_BORDER, BUTTON_HOVER, CARD, CONTROL, DIVIDER, HoverBg, MUTED, PANEL, PANEL_BORDER,
     ROW_PAD, SELECTED, TEXT, UiFonts, heading, icon, row, text,
@@ -71,7 +72,7 @@ pub enum MenuState {
     Open,
 }
 
-/// Run condition for the app's key bindings: off while the menu is open, a report note is typed
+/// Run condition for the app's key bindings: off while the menu is open, a report note or radius is typed
 /// or libfpv's overlay has the input.
 pub fn controls_active(
     menu: Res<State<MenuState>>,
@@ -81,11 +82,13 @@ pub fn controls_active(
     *menu.get() == MenuState::Closed && !typing.active() && crate::fpv::overlay_released(overlay)
 }
 
-/// Whether a report note is being typed. Report mode is only in dev builds; otherwise this is always false.
+/// Whether a report note or a water sound's radius is being typed. Both are dev tools; otherwise always false.
 #[derive(SystemParam)]
 pub struct Typing<'w> {
     #[cfg(feature = "dev")]
     note: Res<'w, crate::inspect::Note>,
+    #[cfg(feature = "dev")]
+    radius: Res<'w, crate::inspect::RadiusEntry>,
     #[cfg(not(feature = "dev"))]
     _none: std::marker::PhantomData<&'w ()>,
 }
@@ -94,7 +97,7 @@ impl Typing<'_> {
     pub fn active(&self) -> bool {
         #[cfg(feature = "dev")]
         {
-            self.note.typing()
+            self.note.typing() || self.radius.typing()
         }
         #[cfg(not(feature = "dev"))]
         {
@@ -164,6 +167,8 @@ enum Action {
     /// Closes the menu and opens libfpv's overlay.
     OpenOverlay,
     ResetSun,
+    /// Closes the menu and goes to spawn selection.
+    ChooseSpawn,
 }
 
 /// Shows libfpv's overlay key (players can rebind it in the overlay) after the label.
@@ -228,13 +233,16 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
 fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Drone");
     button_row(p, f, Action::OpenOverlay, "Drone settings", "Open");
+    button_row(p, f, Action::ChooseSpawn, "Spawn point", "Choose");
     toggle(p, f, Setting::WireCollision, "Wire collision");
     heading(p, f, "World");
     slider(p, f, Setting::SunAzimuth, "Sun azimuth");
     slider(p, f, Setting::SunElevation, "Sun elevation");
     button_row(p, f, Action::ResetSun, "Sun position", "Reset");
     heading(p, f, "Audio");
-    slider(p, f, Setting::Volume, "Volume");
+    slider(p, f, Setting::Volume, "Overall volume");
+    slider(p, f, Setting::DroneVolume, "Drone volume");
+    slider(p, f, Setting::EnvironmentVolume, "Environment volume");
     heading(p, f, "Other");
     toggle(p, f, Setting::ShowFps, "Show FPS");
     toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
@@ -256,7 +264,7 @@ fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Quality");
     dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
     p.spawn((
-        controls::Part::DlssSettings,
+        controls::DlssRows,
         Node {
             display: Display::None,
             flex_direction: FlexDirection::Column,
@@ -277,22 +285,20 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Drone");
     shortcut(p, f, "Respawn", "R");
     shortcut(p, f, "Free camera toggle", "Space");
+    shortcut(p, f, "Spawn selection", "M");
+    shortcut(
+        p,
+        f,
+        "Previous / next zone (spawn selection)",
+        "Left / Right",
+    );
+    shortcut(p, f, "Spawn (spawn selection)", "Enter");
     heading(p, f, "Free camera");
     shortcut(p, f, "Fly", "W A S D");
     shortcut(p, f, "Down / up", "Q / E");
     shortcut(p, f, "Faster", "Shift");
     shortcut(p, f, "Look around", "Mouse");
     shortcut(p, f, "Speed up / slow down", "Mouse wheel");
-    #[cfg(feature = "dev")]
-    {
-        heading(p, f, "Debug");
-        shortcut(p, f, "Report surface (free camera)", "X");
-        shortcut(p, f, "Report view (free camera)", "F");
-        shortcut(p, f, "Tagging mode (free camera)", "C");
-        shortcut(p, f, "Rebuilt normals (free camera)", "V");
-        shortcut(p, f, "Zone mode (free camera)", "Z");
-        shortcut(p, f, "Portal editor (free camera)", "B");
-    }
 }
 
 fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
@@ -536,6 +542,7 @@ fn on_activate(
     tabs: Query<&TabButton>,
     mut tab: ResMut<MenuTab>,
     mut next: ResMut<NextState<MenuState>>,
+    mut camera: ResMut<NextState<CamMode>>,
     mut settings: Settings,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -557,6 +564,10 @@ fn on_activate(
             }
         }
         Action::ResetSun => settings.reset_sun(),
+        Action::ChooseSpawn => {
+            next.set(MenuState::Closed);
+            camera.set(CamMode::Spawn);
+        }
     }
 }
 

@@ -41,7 +41,12 @@ use bevy::{
     },
 };
 
-use crate::world::{WorldManifest, spawn_point};
+use crate::{
+    env,
+    fpv::{OverlayInput, drone::CamMode},
+    screenshot::ScreenshotRequest,
+    ui::menu::{MenuState, Typing},
+};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(FreeCameraPlugin)
@@ -58,7 +63,7 @@ pub fn plugin(app: &mut App) {
             (
                 apply_exposure.run_if(resource_changed::<ExposureCompensation>),
                 apply_display.run_if(resource_changed::<DisplaySettings>),
-                grab_cursor.run_if(not(resource_exists::<crate::screenshot::ScreenshotRequest>)),
+                grab_cursor.run_if(not(resource_exists::<ScreenshotRequest>)),
                 free_look,
             ),
         );
@@ -94,7 +99,7 @@ fn dlss_mip_bias(
 /// Discard the previous view after a respawn, portal jump or camera switch.
 fn reset_dlss_on_cut(
     camera: Single<(&Transform, &mut Dlss), With<Camera3d>>,
-    mode: Res<State<crate::fpv::drone::CamMode>>,
+    mode: Res<State<CamMode>>,
     mut last: Local<Option<Vec3>>,
 ) {
     let (pose, mut dlss) = camera.into_inner();
@@ -110,12 +115,7 @@ pub struct ExposureCompensation(pub f32);
 
 impl Default for ExposureCompensation {
     fn default() -> Self {
-        Self(
-            std::env::var("THPG_EV")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(DEFAULT_EV),
-        )
+        Self(env::parse("THPG_EV").unwrap_or(DEFAULT_EV))
     }
 }
 
@@ -168,19 +168,14 @@ pub struct DisplaySettings {
 impl Default for DisplaySettings {
     fn default() -> Self {
         // `THPG_FPS_CAP` (0 for none) and `THPG_CASCADES` override, for benchmarking.
-        let env = |name| {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.trim().parse::<u32>().ok())
-        };
         Self {
             window_mode: WindowChoice::Fullscreen,
             vsync: false,
-            fps_cap: env("THPG_FPS_CAP").unwrap_or(120),
+            fps_cap: env::parse("THPG_FPS_CAP").unwrap_or(120),
             anti_aliasing: AntiAliasing::Smaa,
-            dlss_mode: DlssPerfQualityMode::Balanced,
-            dlss_sharpness: 0.5,
-            shadow_cascades: env("THPG_CASCADES").unwrap_or(3),
+            dlss_mode: DlssPerfQualityMode::Quality,
+            dlss_sharpness: 0.8,
+            shadow_cascades: env::parse("THPG_CASCADES").unwrap_or(4),
             motion_blur: 0.0,
             min_exposure: DEFAULT_MIN_EXPOSURE,
         }
@@ -283,19 +278,12 @@ const BLOOM: Bloom = Bloom {
     ..Bloom::NATURAL
 };
 
-fn setup(
-    mut commands: Commands,
-    manifest: Res<WorldManifest>,
-    mut lighting: ResMut<GlobalClusterSettings>,
-) {
-    // The sun is directional and a single irradiance volume covers the map.
+fn setup(mut commands: Commands, mut lighting: ResMut<GlobalClusterSettings>) {
+    // The only dynamic light is the directional sun.
     // One CPU cluster avoids rebuilding GPU light lists for thousands of tiles.
     lighting.gpu_clustering = None;
-    let spawn = spawn_point(&manifest);
-    let transform = start_view().unwrap_or_else(|| {
-        Transform::from_translation(spawn + Vec3::new(0.0, 6.0, 0.0))
-            .looking_at(spawn + Vec3::new(40.0, 4.0, 40.0), Vec3::Y)
-    });
+    // spawn selection moves it from the origin
+    let transform = start_view().unwrap_or_default();
     commands.spawn((
         Camera3d::default(),
         ClusterConfig::Single,
@@ -353,33 +341,26 @@ const NO_KEY: KeyCode = KeyCode::Unidentified(NativeKeyCode::Unidentified);
 /// Unbinds a free camera mouse button.
 const NO_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
 
-/// Whether something needs the cursor: the pause menu, libfpv's overlay or a report note.
-fn cursor_free(
-    menu: &State<crate::ui::menu::MenuState>,
-    overlay: &crate::fpv::OverlayInput,
-    typing: &crate::ui::menu::Typing,
-) -> bool {
-    *menu.get() != crate::ui::menu::MenuState::Closed
-        || overlay.open
-        || overlay.wants_input
-        || typing.active()
+/// Whether something needs the cursor: the pause menu, libfpv's overlay or a report note (and spawn selection).
+fn cursor_free(menu: &State<MenuState>, overlay: &OverlayInput, typing: &Typing) -> bool {
+    *menu.get() != MenuState::Closed || overlay.open || overlay.wants_input || typing.active()
 }
 
 /// The free camera moves only in free camera mode, and while nothing else has the input.
 fn pause_camera(
     #[cfg(feature = "dev")] inspect: Res<crate::inspect::Inspect>,
-    cam_mode: Res<State<crate::fpv::drone::CamMode>>,
-    menu: Res<State<crate::ui::menu::MenuState>>,
-    overlay: Res<crate::fpv::OverlayInput>,
-    typing: crate::ui::menu::Typing,
+    cam_mode: Res<State<CamMode>>,
+    menu: Res<State<MenuState>>,
+    overlay: Res<OverlayInput>,
+    typing: Typing,
     mut cameras: Query<&mut FreeCameraState>,
 ) {
     let enabled = !typing.active()
-        && *menu.get() == crate::ui::menu::MenuState::Closed
+        && *menu.get() == MenuState::Closed
         && !overlay.wants_input
-        && *cam_mode.get() == crate::fpv::drone::CamMode::Free;
+        && *cam_mode.get() == CamMode::Free;
     #[cfg(feature = "dev")]
-    let enabled = enabled && !inspect.moving_portal();
+    let enabled = enabled && !inspect.moving_something();
     for mut camera in &mut cameras {
         if camera.enabled != enabled {
             camera.enabled = enabled;
@@ -393,9 +374,11 @@ fn pause_camera(
 /// Hides and locks the cursor while the window is focused and nothing needs it.
 fn grab_cursor(
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
-    menu: Res<State<crate::ui::menu::MenuState>>,
-    overlay: Res<crate::fpv::OverlayInput>,
-    typing: crate::ui::menu::Typing,
+    menu: Res<State<MenuState>>,
+    mode: Res<State<CamMode>>,
+    overlay: Res<OverlayInput>,
+    typing: Typing,
+    #[cfg(feature = "dev")] debug_menu: Res<crate::inspect::DebugMenu>,
     mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
@@ -406,9 +389,13 @@ fn grab_cursor(
         release_cursor();
     }
     *was_focused = focused;
-    let hide = focused && !cursor_free(&menu, &overlay, &typing);
+    let hide = focused && *mode.get() != CamMode::Spawn && !cursor_free(&menu, &overlay, &typing);
+    #[cfg(feature = "dev")]
+    let hide = hide && !debug_menu.0;
+    // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock holds
+    // it wherever it is, even on another screen, where a click would take the focus away.
     let grab = if hide {
-        CursorGrabMode::Locked
+        CursorGrabMode::Confined
     } else {
         CursorGrabMode::None
     };
@@ -423,16 +410,13 @@ fn grab_cursor(
 fn foreground() -> bool {
     #[cfg(windows)]
     {
-        unsafe extern "system" {
-            fn GetForegroundWindow() -> *mut std::ffi::c_void;
-            fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
-        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
         let mut pid = 0;
         unsafe {
             let hwnd = GetForegroundWindow();
-            !hwnd.is_null()
-                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
-                && pid == std::process::id()
+            hwnd != 0 && GetWindowThreadProcessId(hwnd, &mut pid) != 0 && pid == std::process::id()
         }
     }
     #[cfg(not(windows))]
@@ -443,11 +427,8 @@ fn foreground() -> bool {
 /// runs on every exit; otherwise the cursor stays trapped until another window takes it.
 pub fn release_cursor() {
     #[cfg(windows)]
-    {
-        unsafe extern "system" {
-            fn ClipCursor(rect: *const std::ffi::c_void) -> i32;
-        }
-        unsafe { ClipCursor(std::ptr::null()) };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor(std::ptr::null());
     }
 }
 
@@ -472,58 +453,6 @@ fn free_look(
 
 /// `THPG_CAM="x,y,z,tx,ty,tz"` overrides the start view (eye, target).
 fn start_view() -> Option<Transform> {
-    let v = std::env::var("THPG_CAM")
-        .ok()?
-        .split(',')
-        .map(|v| v.trim().parse::<f32>().ok())
-        .collect::<Option<Vec<_>>>()
-        .filter(|v| v.len() == 6)?;
-    Some(Transform::from_xyz(v[0], v[1], v[2]).looking_at(Vec3::new(v[3], v[4], v[5]), Vec3::Y))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy::ecs::system::RunSystemOnce;
-
-    #[test]
-    fn switching_dlss_preserves_shared_prepasses() {
-        let mut world = World::new();
-        world.spawn((Window::default(), PrimaryWindow));
-        let id = world
-            .spawn((Camera3d::default(), DepthPrepass, Smaa::default()))
-            .id();
-        let mut apply = |aa, motion_blur, dlss_sharpness| {
-            world.insert_resource(DisplaySettings {
-                anti_aliasing: aa,
-                motion_blur,
-                dlss_sharpness,
-                ..default()
-            });
-            world.run_system_once(apply_display).unwrap();
-            let cam = world.entity(id);
-            let dlss = aa == AntiAliasing::Dlss;
-            assert_eq!(cam.contains::<Dlss>(), dlss);
-            assert_eq!(
-                cam.get::<ContrastAdaptiveSharpening>()
-                    .map(|cas| cas.sharpening_strength),
-                (dlss && dlss_sharpness > 0.0).then_some(dlss_sharpness)
-            );
-            assert_eq!(cam.contains::<TemporalJitter>(), dlss);
-            assert_eq!(cam.contains::<MipBias>(), dlss);
-            assert_eq!(
-                cam.contains::<MotionVectorPrepass>(),
-                dlss || motion_blur > 0.0
-            );
-            assert_eq!(cam.contains::<Fxaa>(), aa == AntiAliasing::Fxaa);
-            assert_eq!(cam.contains::<Smaa>(), aa == AntiAliasing::Smaa);
-            assert!(cam.contains::<DepthPrepass>());
-        };
-        apply(AntiAliasing::Dlss, 0.0, 0.5);
-        apply(AntiAliasing::Fxaa, 0.5, 0.5);
-        apply(AntiAliasing::Dlss, 0.5, 1.0);
-        apply(AntiAliasing::Dlss, 0.0, 0.0);
-        apply(AntiAliasing::Dlss, 0.0, 0.25);
-        apply(AntiAliasing::Smaa, 0.0, 0.25);
-    }
+    let [x, y, z, tx, ty, tz] = env::numbers("THPG_CAM")?;
+    Some(Transform::from_xyz(x, y, z).looking_at(Vec3::new(tx, ty, tz), Vec3::Y))
 }

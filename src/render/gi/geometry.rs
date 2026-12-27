@@ -1,196 +1,182 @@
-//! The world's triangles for the bake: each full-detail zone becomes one triangle mesh once its scene has loaded.
-//! LOD shells are kept too, as plain triangles: they aren't traced against, but they draw, so the volume needs
-//! probes around them ([`occupancy`]).
+//! The baked scene: the map's meshes where their scenes placed them (before anything moves), with the colours and
+//! tags of their materials.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
-use bevy::{math::Affine3A, prelude::*, world_serialization::WorldInstanceReady};
-use parry3d::{bounding_volume::Aabb, shape::TriMesh};
-use rayon::prelude::*;
+use bevy::{
+    ecs::system::SystemParam, math::Affine3A, prelude::*, world_serialization::WorldInstanceReady,
+};
 
-use crate::world::{ShadowProxy, ZoneMesh, ZoneName};
+use super::albedo::{self, TextureMeans};
+use crate::world::{
+    MapMaterials, MapSurface, SceneMeshes, ZoneMesh, ZoneName,
+    tags::{Emissive, LowEmissive, NoGiOcclusion, Tagged},
+};
 
-/// A full-detail zone's triangles, and which mesh entity each came from (for its albedo).
-pub(super) struct ZoneGeo {
-    pub name: String,
-    pub mesh: TriMesh,
-    /// Per triangle, its mesh's index in `slots`.
-    pub tri_slot: Vec<u32>,
-    pub slots: Vec<Entity>,
-    pub aabb: Aabb,
+struct Placement {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    material: String,
+    transform: Affine3A,
+    shell: bool,
 }
 
-/// A LOD shell's triangles in world space.
-pub(super) struct Shell {
-    pub triangles: Vec<[Vec3; 3]>,
-    pub aabb: Aabb,
-}
+/// Every loaded scene's placements by LOD shell and zone, so the atlas doesn't depend on the order they load in.
+#[derive(Resource, Default)]
+pub(super) struct Geometry(BTreeMap<(bool, String), Vec<Placement>>);
 
-#[derive(Resource, Default, Clone)]
-pub(super) struct Geometry {
-    pub zones: Vec<Arc<ZoneGeo>>,
-    pub shells: Vec<Arc<Shell>>,
-    /// Bumped as zones and shells arrive.
-    pub version: u32,
-}
-
-impl Geometry {
-    /// Every triangle that draws: full detail and LOD shells.
-    fn triangles(&self) -> impl ParallelIterator<Item = [Vec3; 3]> + '_ {
-        let zones = self.zones.par_iter().flat_map_iter(|z| {
-            let v = z.mesh.vertices();
-            z.mesh
-                .indices()
-                .iter()
-                .map(move |t| t.map(|i| Vec3::from(v[i as usize])))
-        });
-        let shells = self
-            .shells
-            .par_iter()
-            .flat_map_iter(|s| s.triangles.iter().copied());
-        zones.chain(shells)
-    }
-
-    /// The bounds of everything that draws; `None` before anything has loaded.
-    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        let boxes = self
-            .zones
-            .iter()
-            .map(|z| z.aabb)
-            .chain(self.shells.iter().map(|s| s.aabb));
-        boxes.fold(None, |acc, b| {
-            let (lo, hi) = (Vec3::from(b.mins), Vec3::from(b.maxs));
-            Some(acc.map_or((lo, hi), |(a, c): (Vec3, Vec3)| (a.min(lo), c.max(hi))))
-        })
-    }
-}
-
-/// Which bricks of `brick`? probes, on the grid at `min` with `spacing`, hold a probe that lights some surface: one
-/// of the 8 around a point of a triangle, allowing for the shader's quarter-probe bias along the normal. Per brick,
-/// X fastest.
-pub(super) fn occupancy(
-    geometry: &Geometry,
-    min: Vec3,
-    spacing: f32,
-    bricks: UVec3,
-    brick: u32,
-) -> Vec<bool> {
-    let dims = (bricks * brick).as_ivec3();
-    let n = (bricks.x * bricks.y * bricks.z) as usize;
-    geometry
-        .triangles()
-        .fold(
-            || vec![false; n],
-            |mut occupied, [a, b, c]| {
-                // points no further apart than half a probe
-                let edge = (b - a).length().max((c - a).length()).max((c - b).length());
-                let k = (edge / (0.5 * spacing)).ceil().max(1.0) as u32;
-                for i in 0..=k {
-                    for j in 0..=k - i {
-                        let p =
-                            a + (b - a) * (i as f32 / k as f32) + (c - a) * (j as f32 / k as f32);
-                        let f = (p - min) / spacing - 0.5;
-                        let lo = (f - 0.25).floor().as_ivec3().clamp(IVec3::ZERO, dims - 1);
-                        let hi = ((f + 0.25).floor().as_ivec3() + 1).clamp(IVec3::ZERO, dims - 1);
-                        let (lo, hi) = (lo.as_uvec3() / brick, hi.as_uvec3() / brick);
-                        for z in lo.z..=hi.z {
-                            for y in lo.y..=hi.y {
-                                for x in lo.x..=hi.x {
-                                    occupied[(x + bricks.x * (y + bricks.y * z)) as usize] = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                occupied
-            },
-        )
-        .reduce(
-            || vec![false; n],
-            |mut a, b| {
-                a.iter_mut().zip(b).for_each(|(a, b)| *a |= b);
-                a
-            },
-        )
-}
-
-/// Like `drone::gather_collision`: the zone's meshes in world space, shadow proxies left out.
 pub(super) fn gather_geometry(
     ready: On<WorldInstanceReady>,
     zones: Query<(&ZoneMesh, &ZoneName), With<WorldAssetRoot>>,
-    children: Query<&Children>,
-    nodes: Query<(&Transform, Option<&ChildOf>, Option<&Mesh3d>)>,
-    proxies: Query<(), With<ShadowProxy>>,
-    meshes: Res<Assets<Mesh>>,
+    scenes: SceneMeshes,
     mut geometry: ResMut<Geometry>,
 ) {
-    let Ok((&ZoneMesh { lod }, name)) = zones.get(ready.entity) else {
+    let Ok((zone, name)) = zones.get(ready.entity) else {
         return;
     };
-    let (mut vertices, mut indices, mut tri_slot, mut slots) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for entity in children.iter_descendants(ready.entity) {
-        let Ok((_, _, Some(Mesh3d(mesh)))) = nodes.get(entity) else {
-            continue;
-        };
-        if proxies.contains(entity) {
-            continue;
-        }
-        let Some(mesh) = meshes.get(mesh) else {
-            continue;
-        };
-        let (Some(positions), Some(mesh_indices)) = (
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-                .and_then(|a| a.as_float3()),
-            mesh.indices(),
-        ) else {
-            continue;
-        };
-        let mut affine = Affine3A::IDENTITY;
-        let mut node = Some(entity);
-        while let Some(e) = node
-            && let Ok((transform, parent, _)) = nodes.get(e)
-        {
-            affine = transform.compute_affine() * affine;
-            node = parent.map(ChildOf::parent);
-        }
-        let base = vertices.len() as u32;
-        vertices.extend(positions.iter().map(|&p| affine.transform_point3(p.into())));
-        let mesh_indices: Vec<u32> = mesh_indices.iter().map(|i| base + i as u32).collect();
-        let before = indices.len();
-        indices.extend_from_slice(mesh_indices.as_chunks::<3>().0);
-        tri_slot.resize(indices.len(), slots.len() as u32);
-        if indices.len() > before {
-            slots.push(entity);
-        }
+    let placements = scenes
+        .of(ready.entity)
+        .map(|placed| Placement {
+            entity: placed.entity,
+            mesh: placed.mesh.clone(),
+            material: placed.material.to_owned(),
+            transform: placed.transform,
+            shell: placed.shell,
+        })
+        .collect();
+    geometry.0.insert((zone.lod, name.0.clone()), placements);
+}
+
+/// How a surface emits: the `w` of its emission. `lightmap.wgsl` has the same values.
+pub(super) mod emitter {
+    pub const NONE: f32 = 0.0;
+    /// From its front face.
+    pub const FRONT: f32 = 1.0;
+    /// From both faces.
+    pub const BOTH: f32 = 2.0;
+    /// From both faces, and rays pass through.
+    pub const THROUGH: f32 = 3.0;
+    /// Added to the above: at the low strength.
+    pub const LOW: f32 = 4.0;
+}
+
+/// A mesh for the atlas, which owns it.
+pub(super) struct Surface {
+    pub entity: Entity,
+    pub mesh: Mesh,
+    pub transform: Affine3A,
+    pub colour: Vec3,
+    /// Linear colour, and its [`emitter`].
+    pub emission: Vec4,
+    /// Rays hit it.
+    pub caster: bool,
+    /// It has a place in the atlas.
+    pub receiver: bool,
+}
+
+/// What the bake reads of the world.
+#[derive(SystemParam)]
+pub(super) struct RayScene<'w, 's> {
+    geometry: Res<'w, Geometry>,
+    surfaces: Query<'w, 's, &'static MapSurface>,
+    materials: MapMaterials<'w>,
+    emissive: Res<'w, Tagged<Emissive>>,
+    low_emissive: Res<'w, Tagged<LowEmissive>>,
+    no_occlusion: Res<'w, Tagged<NoGiOcclusion>>,
+    server: Res<'w, AssetServer>,
+}
+
+impl RayScene<'_, '_> {
+    pub fn is_empty(&self) -> bool {
+        self.geometry.0.is_empty()
     }
-    if indices.is_empty() {
-        return;
+
+    /// A zone loaded, or a tag that decides which triangles are in the scene changed.
+    pub fn is_changed(&self) -> bool {
+        self.geometry.is_changed()
+            || self.emissive.is_changed()
+            || self.low_emissive.is_changed()
+            || self.no_occlusion.is_changed()
     }
-    if lod {
-        let triangles: Vec<[Vec3; 3]> = indices
-            .iter()
-            .map(|t| t.map(|i| vertices[i as usize]))
-            .collect();
-        let aabb = Aabb::from_points(vertices.iter().copied());
-        geometry.shells.push(Arc::new(Shell { triangles, aabb }));
-        geometry.version += 1;
-        return;
-    }
-    match TriMesh::new(vertices, indices) {
-        Ok(mesh) => {
-            let aabb = mesh.local_aabb();
-            geometry.zones.push(Arc::new(ZoneGeo {
-                name: name.0.clone(),
-                mesh,
-                tri_slot,
-                slots,
-                aabb,
-            }));
-            // Coincident surfaces must break ray hit ties the same way regardless of load order.
-            geometry.zones.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-            geometry.version += 1;
+
+    /// The surfaces, casters first. `None` while a texture is still loading.
+    pub fn snapshot(
+        &self,
+        meshes: &Assets<Mesh>,
+        images: &Assets<Image>,
+        textures: &mut TextureMeans,
+    ) -> Option<Vec<Surface>> {
+        let mut ready = Vec::new();
+        for ((lod, _), placements) in &self.geometry.0 {
+            for placement in placements {
+                let Some(mesh) = meshes.get(&placement.mesh) else {
+                    continue;
+                };
+                if mesh.indices().is_none() || mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_none() {
+                    continue;
+                }
+                // water has its own shaders, and no surface
+                let Ok(surface) = self.surfaces.get(placement.entity) else {
+                    continue;
+                };
+                let (base, layers) = self.materials.get(surface)?;
+                let mut mean =
+                    |texture: Option<&Handle<Image>>| textures.mean(texture, images, &self.server);
+                let colour = albedo::base_colour(base, layers, &mut mean)?;
+                let high = self.emissive.contains(&placement.material);
+                let low = !high && self.low_emissive.contains(&placement.material);
+                let light = if high || low {
+                    albedo::tagged_emission(colour, layers)
+                } else {
+                    albedo::native_emission(base, &mut mean)?
+                };
+                let open = !placement.shell
+                    && (self.no_occlusion.contains(&placement.material)
+                        || base.diffuse_transmission != 0.0
+                        || matches!(
+                            base.alpha_mode,
+                            AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied
+                        ));
+                let emitter = if *lod || placement.shell || light.max_element() <= 0.0 {
+                    emitter::NONE
+                } else if open {
+                    emitter::THROUGH
+                } else if base.cull_mode.is_none() {
+                    emitter::BOTH
+                } else {
+                    emitter::FRONT
+                };
+                let emits = emitter != emitter::NONE;
+                let emission = if emits {
+                    light.extend(emitter + if low { emitter::LOW } else { 0.0 })
+                } else {
+                    Vec4::ZERO
+                };
+                let caster = !lod && (!open || emits);
+                ready.push((
+                    placement,
+                    mesh,
+                    albedo::albedo(colour, base, layers),
+                    emission,
+                    caster,
+                ));
+            }
         }
-        Err(e) => warn!("GI geometry: {e:?}"),
+        ready.sort_by_key(|(.., caster)| !caster);
+        // the meshes are copied only once every texture is there
+        Some(
+            ready
+                .into_iter()
+                .map(|(placement, mesh, colour, emission, caster)| Surface {
+                    entity: placement.entity,
+                    mesh: mesh.clone(),
+                    transform: placement.transform,
+                    colour,
+                    emission,
+                    caster,
+                    receiver: !placement.shell,
+                })
+                .collect(),
+        )
     }
 }

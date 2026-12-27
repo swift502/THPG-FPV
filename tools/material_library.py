@@ -103,8 +103,8 @@ class Library:
 
     def uv_inputs(self, shader):
         """The vertex UV inputs (In.UVk, attribute 9 + k) the main vertex program reads, in order. Meshes store only
-        these, packed: mesh UV set i is In.UV[uv_inputs[i]]. The vertex programs pass them through unchanged, In.UV2N
-        to tcN.xy and In.UV2N+1 to tcN.zw, which is what fragment programs (and recipes) index."""
+        these, packed: mesh UV set i is In.UV[uv_inputs[i]]. Which fragment register an input reaches is up to the
+        vertex program (uv_routes)."""
         passes = self.shaders[shader][1]
         if not passes or not passes[0]:
             return []
