@@ -46,7 +46,6 @@ use crate::{
     fpv::{OverlayInput, drone::CamMode},
     screenshot::ScreenshotRequest,
     ui::menu::{MenuState, Typing},
-    world::{WorldManifest, spawn_point},
 };
 
 pub fn plugin(app: &mut App) {
@@ -279,19 +278,12 @@ const BLOOM: Bloom = Bloom {
     ..Bloom::NATURAL
 };
 
-fn setup(
-    mut commands: Commands,
-    manifest: Res<WorldManifest>,
-    mut lighting: ResMut<GlobalClusterSettings>,
-) {
+fn setup(mut commands: Commands, mut lighting: ResMut<GlobalClusterSettings>) {
     // The only dynamic light is the directional sun.
     // One CPU cluster avoids rebuilding GPU light lists for thousands of tiles.
     lighting.gpu_clustering = None;
-    let spawn = spawn_point(&manifest);
-    let transform = start_view().unwrap_or_else(|| {
-        Transform::from_translation(spawn + Vec3::new(0.0, 6.0, 0.0))
-            .looking_at(spawn + Vec3::new(40.0, 4.0, 40.0), Vec3::Y)
-    });
+    // spawn selection moves it from the origin
+    let transform = start_view().unwrap_or_default();
     commands.spawn((
         Camera3d::default(),
         ClusterConfig::Single,
@@ -349,7 +341,7 @@ const NO_KEY: KeyCode = KeyCode::Unidentified(NativeKeyCode::Unidentified);
 /// Unbinds a free camera mouse button.
 const NO_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
 
-/// Whether something needs the cursor: the pause menu, libfpv's overlay or a report note.
+/// Whether something needs the cursor: the pause menu, libfpv's overlay or a report note (and spawn selection).
 fn cursor_free(menu: &State<MenuState>, overlay: &OverlayInput, typing: &Typing) -> bool {
     *menu.get() != MenuState::Closed || overlay.open || overlay.wants_input || typing.active()
 }
@@ -383,6 +375,7 @@ fn pause_camera(
 fn grab_cursor(
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     menu: Res<State<MenuState>>,
+    mode: Res<State<CamMode>>,
     overlay: Res<OverlayInput>,
     typing: Typing,
     mut was_focused: Local<bool>,
@@ -395,7 +388,7 @@ fn grab_cursor(
         release_cursor();
     }
     *was_focused = focused;
-    let hide = focused && !cursor_free(&menu, &overlay, &typing);
+    let hide = focused && *mode.get() != CamMode::Spawn && !cursor_free(&menu, &overlay, &typing);
     // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock holds
     // it wherever it is, even on another screen, where a click would take the focus away.
     let grab = if hide {

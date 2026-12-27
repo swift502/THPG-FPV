@@ -22,6 +22,7 @@ use self::{
     controls::{dropdown, slider, toggle},
     settings::{Setting, Settings},
 };
+use crate::fpv::drone::CamMode;
 use crate::ui::{
     BUTTON_BORDER, BUTTON_HOVER, CARD, CONTROL, DIVIDER, HoverBg, MUTED, PANEL, PANEL_BORDER,
     ROW_PAD, SELECTED, TEXT, UiFonts, heading, icon, row, text,
@@ -166,6 +167,8 @@ enum Action {
     /// Closes the menu and opens libfpv's overlay.
     OpenOverlay,
     ResetSun,
+    /// Closes the menu and goes to spawn selection.
+    ChooseSpawn,
 }
 
 /// Shows libfpv's overlay key (players can rebind it in the overlay) after the label.
@@ -230,6 +233,7 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
 fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Drone");
     button_row(p, f, Action::OpenOverlay, "Drone settings", "Open");
+    button_row(p, f, Action::ChooseSpawn, "Spawn point", "Choose");
     toggle(p, f, Setting::WireCollision, "Wire collision");
     heading(p, f, "World");
     slider(p, f, Setting::SunAzimuth, "Sun azimuth");
@@ -281,6 +285,13 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     heading(p, f, "Drone");
     shortcut(p, f, "Respawn", "R");
     shortcut(p, f, "Free camera toggle", "Space");
+    shortcut(p, f, "Spawn selection", "M");
+    shortcut(
+        p,
+        f,
+        "Previous / next zone (spawn selection)",
+        "Left / Right",
+    );
     heading(p, f, "Free camera");
     shortcut(p, f, "Fly", "W A S D");
     shortcut(p, f, "Down / up", "Q / E");
@@ -292,12 +303,13 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
         heading(p, f, "Debug");
         shortcut(p, f, "Report surface or view (free camera)", "R");
         shortcut(p, f, "Tagging mode (free camera)", "T");
-        shortcut(p, f, "Rebuilt normals (free camera)", "M");
+        shortcut(p, f, "Rebuilt normals (free camera)", "V");
         shortcut(p, f, "Zone mode (free camera)", "Z");
         shortcut(p, f, "Portal editor (free camera)", "P");
         shortcut(p, f, "Light editor (free camera)", "L");
         shortcut(p, f, "Sound boxes (free camera)", "B");
         shortcut(p, f, "Water sounds (free camera)", "N");
+        shortcut(p, f, "Spawn points (free camera)", "G");
     }
 }
 
@@ -542,6 +554,7 @@ fn on_activate(
     tabs: Query<&TabButton>,
     mut tab: ResMut<MenuTab>,
     mut next: ResMut<NextState<MenuState>>,
+    mut camera: ResMut<NextState<CamMode>>,
     mut settings: Settings,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -563,6 +576,10 @@ fn on_activate(
             }
         }
         Action::ResetSun => settings.reset_sun(),
+        Action::ChooseSpawn => {
+            next.set(MenuState::Closed);
+            camera.set(CamMode::Spawn);
+        }
     }
 }
 

@@ -8,6 +8,7 @@
 pub mod ambience;
 pub mod lights;
 pub mod portals;
+pub mod spawns;
 pub mod tags;
 pub mod water_sounds;
 pub mod wind;
@@ -37,6 +38,7 @@ use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 pub fn plugin(app: &mut App) {
     app.insert_resource(load_manifest())
         .insert_resource(lights::Lights::load())
+        .insert_resource(spawns::Spawns::load())
         .add_plugins((
             portals::plugin,
             tags::plugin,
@@ -66,7 +68,6 @@ pub struct WorldManifest {
 
 #[derive(Deserialize)]
 pub struct ZoneEntry {
-    pub spawn: [f32; 3],
     pub glb: String,
     pub lod_glb: Option<String>,
     /// The world segment this zone is part of: it draws as that segment does,
@@ -88,14 +89,6 @@ fn load_manifest() -> WorldManifest {
             path.display()
         )
     })
-}
-
-/// Where the camera starts: the start zone's restart point.
-pub fn spawn_point(manifest: &WorldManifest) -> Vec3 {
-    manifest
-        .zones
-        .get(&manifest.start_zone)
-        .map_or(Vec3::ZERO, |z| Vec3::from(z.spawn))
 }
 
 /// Shows the map unlit, to check textures without lighting: `THPG_UNLIT=1`.

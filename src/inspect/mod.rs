@@ -4,18 +4,20 @@
 //! The drone turns inspection off.
 //! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion, no sway), see [`tagging`];
-//! - rebuilt normals (M): meshes with normals rebuilt from geometry are purple;
+//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
 //! - portal editor (P): create and edit upright portal pairs, see [`portals`];
 //! - light editor (L): lamps for the baked lighting, see [`lights`];
 //! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`];
 //! - sound box editor (B): boxes with their own ambient loop, see [`sounds`];
-//! - water sound editor (N): points where water is heard, see [`water`].
+//! - water sound editor (N): points where water is heard, see [`water`];
+//! - spawn editor (G): each segment's spawn point and view, see [`spawns`].
 
 mod lights;
 mod portals;
 mod report;
 mod select;
 mod sounds;
+mod spawns;
 mod tagging;
 mod water;
 mod zones;
@@ -35,7 +37,7 @@ use crate::{
     render::gi::{GiSuppressed, LightsHeld},
     world::{
         self, ShadowProxy, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights,
-        portals::Portals, water_sounds::WaterSounds,
+        portals::Portals, spawns::Spawns, water_sounds::WaterSounds,
     },
 };
 
@@ -49,6 +51,9 @@ pub fn plugin(app: &mut App) {
         .init_gizmo_group::<InspectGizmos>()
         .add_systems(Startup, (setup, zones::spawn_panel))
         .add_systems(OnEnter(CamMode::Drone), |mut i: ResMut<Inspect>| {
+            i.set_mode(None)
+        })
+        .add_systems(OnEnter(CamMode::Spawn), |mut i: ResMut<Inspect>| {
             i.set_mode(None)
         })
         .add_systems(
@@ -85,6 +90,12 @@ pub fn plugin(app: &mut App) {
                     .run_if(crate::ui::menu::controls_active.or_else(water_typing))
                     .run_if(in_mode(Mode::Water)),
                 water::draw.after(water::edit),
+                spawns::edit
+                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(in_mode(Mode::Spawns)),
+                spawns::draw
+                    .after(spawns::edit)
+                    .run_if(in_mode(Mode::Spawns)),
                 (pick, probe)
                     .chain()
                     .in_set(Probe)
@@ -113,6 +124,7 @@ pub fn plugin(app: &mut App) {
                 select::save_edits(Lights::save),
                 select::save_edits(SoundBoxes::save),
                 select::save_edits(WaterSounds::save),
+                select::save_edits(Spawns::save),
             )
                 .before(crate::fpv::terminate),
         )
@@ -134,10 +146,11 @@ enum Mode {
     Zones,
     Sounds,
     Water,
+    Spawns,
 }
 
 impl Mode {
-    const ALL: [Mode; 8] = [
+    const ALL: [Mode; 9] = [
         Mode::Report,
         Mode::Tagging,
         Mode::Normals,
@@ -146,18 +159,20 @@ impl Mode {
         Mode::Zones,
         Mode::Sounds,
         Mode::Water,
+        Mode::Spawns,
     ];
 
     fn key(self) -> KeyCode {
         match self {
             Mode::Report => KeyCode::KeyR,
             Mode::Tagging => KeyCode::KeyT,
-            Mode::Normals => KeyCode::KeyM,
+            Mode::Normals => KeyCode::KeyV,
             Mode::Portals => KeyCode::KeyP,
             Mode::Lights => KeyCode::KeyL,
             Mode::Zones => KeyCode::KeyZ,
             Mode::Sounds => KeyCode::KeyB,
             Mode::Water => KeyCode::KeyN,
+            Mode::Spawns => KeyCode::KeyG,
         }
     }
 
@@ -170,7 +185,7 @@ impl Mode {
             Mode::Tagging => {
                 "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T close"
             }
-            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  M close",
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
             Mode::Portals => {
                 "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   P Close"
             }
@@ -184,6 +199,9 @@ impl Mode {
             }
             Mode::Water => {
                 "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Select   N Close"
+            }
+            Mode::Spawns => {
+                "SPAWNS   1 Place spawn point   2 Set view to camera   3 Remove from zone   G Close"
             }
         }
     }

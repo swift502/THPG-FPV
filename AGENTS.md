@@ -85,6 +85,7 @@ src/                  Bevy app
     ambience.rs       the ambient loop where the camera is, crossfaded: a sound box's (data/sound_boxes.json), else its segment's (data/ambience.json)
     tags.rs           material tags, `Tagged<T>`: no collision, wire, emissive, no GI occlusion, no sway (data/*.json)
     portals.rs        paired portals (data/portals.json) and free camera travel
+    spawns.rs         each segment's spawn point and selection view (data/spawns.json)
     lights.rs         hand-placed lamps (data/lights.json), which exist only in the baked lightmap
     zones.rs          which zone the camera is in (32 m cell grid, data/zone_cells.bin, hand-edited) and how every zone draws from there (data/zone_display.json: off / LOD / full / both; off also stops collision, except behind a nearby portal)
   render/             rendering
@@ -105,10 +106,11 @@ src/                  Bevy app
     video.rs          libfpv's video feed (lens, analog / digital link effects, OSD in the signal), a port of its fpv_video_gl3.h; the TRYP Digital look
     audio.rs          libfpv's sound as an endless Bevy audio source
   ui/                 mod.rs: theme colours, fonts, icons and shared widgets (menu, launcher, HUD)
+    spawn.rs          spawn selection, the start screen
     hud.rs            FPS readout, free camera label, GI bake progress bar
     window_icon.rs    window icon (title bar, taskbar) from the exe's icon resource
     menu/             Esc pause menu (tabs General, Display, Graphics, Shortcuts); settings.rs: each setting's key, override and control; controls.rs: toggles, sliders, dropdowns
-  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); tagging.rs: tagging mode (T) and rebuilt normals (M); portals.rs: portal editor (P); lights.rs: light editor (L); zones.rs: zone mode (Z); sounds.rs: sound box editor (B); water.rs: water sound editor (N); select.rs: what the editors share
+  inspect/            surface inspection in free camera (`dev` feature only): crosshair, target, outlines. One mode at a time (`Mode`): report.rs: surface and view reports (R, `THPG_REPORT=1`); tagging.rs: tagging mode (T) and rebuilt normals (V); portals.rs: portal editor (P); lights.rs: light editor (L); zones.rs: zone mode (Z); sounds.rs: sound box editor (B); water.rs: water sound editor (N); spawns.rs: spawn editor (G); select.rs: what the editors share
   convert/            map converter (--convert, no Bevy): game files -> assets/
     mod.rs            entry point, zone list, world.json; zones convert in parallel
     pak.rs            PAK archives, QB checksums
@@ -125,7 +127,7 @@ src/                  Bevy app
     export/cloth.rs   flags and banners: their motion in the breeze
     foliage.rs        foliage normals and wind sway: each plant's cards get an ellipsoid's normals and a sway distance
     normals.rs        rebuilds normals with 60° smoothing for the objects in data/rebuilt_normals.json
-data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, emissive_low.json, no_gi_occlusion.json, no_sway.json, portals.json, lights.json, sound_boxes.json, water_sounds.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, moved_objects.json, opened_doors.json, special_shaders.json, rebuilt_normals.json, cloth.json. Read by the app, edited by hand: ambience.json. Generated: shader_recipes.json
+data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, emissive_low.json, no_gi_occlusion.json, no_sway.json, portals.json, lights.json, sound_boxes.json, water_sounds.json, spawns.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, moved_objects.json, opened_doors.json, special_shaders.json, rebuilt_normals.json, cloth.json. Read by the app, edited by hand: ambience.json. Generated: shader_recipes.json
                       icon.ico: the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
 tools/                Python: shader recipe extraction from the game's material library and RPCS3 shader logs -> data/shader_recipes.json
 patches/              vendored crates, see Patched crates
@@ -141,15 +143,23 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 
 | Key | Action |
 | --- | --- |
-| Space | switch drone / free camera (the app starts in drone mode) |
+| Space | switch drone / free camera; from spawn selection, the free camera |
 | R | respawn the drone at its launch point |
-| R, T, M, P, L, Z, B, N | free camera, dev builds: reports, tagging, rebuilt normals (purple), portal editor, light editor, zone mode, sound boxes, water sounds. Each turns its mode on / off or switches from another; the drone turns it off |
+| M | spawn selection, from the drone or the free camera |
+| Left, Right | spawn selection: previous / next segment |
+| R, T, V, P, L, Z, B, N, G | free camera, dev builds: reports, tagging, rebuilt normals (purple), portal editor, light editor, zone mode, sound boxes, water sounds, spawn points. Each turns its mode on / off or switches from another; the drone turns it off |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
 | W A S D, Q / E, Shift | free camera: fly, down / up, faster |
 | Mouse, mouse wheel | free camera: look around, speed up / slow down |
 | Esc | pause menu; pauses the simulation, other bindings are off (`menu::controls_active`) |
 
-These are all; the menu's Shortcuts tab lists them, the modes only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (R in free camera, where it doesn't respawn; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (T), see Drone, the light editor (L), see Lights, and zone mode (Z), see Zone mode.
+These are all; the menu's Shortcuts tab lists them, the modes only in dev builds, under Debug. Everything else (exposure, sun, window mode) is in the menu. Report mode (R in free camera, where it doesn't respawn; `THPG_REPORT=1` starts in it, in free camera) has its own keys, see Reports; so do tagging mode (T), see Drone, the light editor (L), see Lights, zone mode (Z), see Zone mode, and the spawn editor (G), see Spawns.
+
+### Spawns
+
+The app starts in spawn selection (`ui/spawn.rs`, `CamMode::Spawn`): the camera shows a segment from its view point, with a bar at the bottom (previous / next segment, its name, Spawn). Spawn flies the drone from the segment's spawn point; R respawns there. M, or the pause menu's Spawn point button, returns to it. Only segments with both a spawn point and a view are offered; with none, an error is logged and the free camera opens at 0, 0, 0. There is no built-in fallback position. `THPG_CAM` / report mode start in the free camera.
+
+They're saved to `data/spawns.json` (per segment: `spawn` position and yaw, `view` position, yaw and pitch; degrees). G in free camera (dev builds; `inspect/spawns.rs`), for the segment the camera is in: 1 places the spawn point just above the surface under the crosshair, facing the camera's way, 2 saves the camera as the view, 3 removes both.
 
 ### Drone
 
@@ -158,7 +168,7 @@ libfpv runs Betaflight on a simulated quad (its own physics thread at 1000 Hz). 
 - `fpv/ffi.rs` declares the C structs with size and offset asserts against `libfpv.h` (ABI 1). Coordinates use libfpv's preset 0 (X right, Y up, -Z forward), the same as Bevy, so poses and rotations pass straight through.
 - World collision is libfpv's static surfaces: the render meshes per zone, minus materials tagged no collision (foliage, grass) and, with the menu's Wire collision off (the default), wires (hard to see, unfair to hit), loaded on a thread a second after the zones settle. Tagging mode (T) toggles the targeted material's tags and draws tagged materials in their colour: 1 no collision (red), 2 wire (green), 3 steps through high emissive (blue, `emissive.json`), low emissive (cyan, `emissive_low.json`) and neither, 4 no GI occlusion (yellow), 5 no sway (orange, live); each emissive level has its own strength (`render/gi/mod.rs`); both levels look as bright as the low one, the level only changes what goes into the lightmap. Collision reloads on a change of the first two, the lightmap on the others. Each world segment is its own material (segment index + 1), switched to no-collision while `world/zones.rs` has it off.
 - `drone::tick` calls `fpv_drone_tick` with real time each frame and puts the camera at the frame's camera pose. The simulation pauses in free camera and in the menu.
-- Our key bindings (Esc, Space, R) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
+- Our key bindings (Esc, Space, R, M) aren't forwarded to libfpv; other keys are, and everything while its overlay wants input. Esc closes the overlay before it opens our menu.
 - The OSD and video feed are libfpv's (`fpv/video.rs`); the menu's Video effect picks Off, TRYP Digital (default) or libfpv; F8's camera effects apply only in libfpv mode, its OSD style in all.
 
 ### Rendering
@@ -186,7 +196,7 @@ Water sounds (`world/water_sounds.rs`) are points with a loop from `sounds\water
 
 ## Reports
 
-The user flags problems in the app: in report mode (dev builds only; R in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) report the surface under the crosshair and 3 the view, each with a typed description; 4 hides or shows GI until the mode closes. Each report appends a line to `thpg_fpv\reports\reports.jsonl` (camera, EV, sun, unlit, whether GI was shown; surface reports add zone, object node checksum, material key, point, UV, LOD) and saves `reports\<id>.png` (UI and outlines hidden). With `gi` false, `--screenshot` (also without GI) reproduces it; with `gi` true, `lighting_cache` is a copy of the bake in `reports\lighting\`, for `--screenshot out.png --gi <lighting_cache>` (it needs the same `lights.json`). Tab steps to the next surface along the ray. Tagging (T) and rebuilt normals (M) share the crosshair, readout and Tab (`src/inspect/mod.rs`).
+The user flags problems in the app: in report mode (dev builds only; R in free camera, or `THPG_REPORT=1`), 1 (texture / material) or 2 (object) report the surface under the crosshair and 3 the view, each with a typed description; 4 hides or shows GI until the mode closes. Each report appends a line to `thpg_fpv\reports\reports.jsonl` (camera, EV, sun, unlit, whether GI was shown; surface reports add zone, object node checksum, material key, point, UV, LOD) and saves `reports\<id>.png` (UI and outlines hidden). With `gi` false, `--screenshot` (also without GI) reproduces it; with `gi` true, `lighting_cache` is a copy of the bake in `reports\lighting\`, for `--screenshot out.png --gi <lighting_cache>` (it needs the same `lights.json`). Tab steps to the next surface along the ray. Tagging (T) and rebuilt normals (V) share the crosshair, readout and Tab (`src/inspect/mod.rs`).
 
 When asked to look at reports, read the latest lines and their screenshots. To reproduce one, run `--screenshot` with its lighting: `THPG_CAM` from `camera`, `THPG_EV` from `ev` (comma to dot), `THPG_SUN` from `sun`, `THPG_UNLIT=1` if `unlit`. Compare before and after a fix.
 
@@ -245,7 +255,7 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
   - 3: alpha blend.
   - A non-zero alpha-test reference (top byte of `+0xE8`) becomes glTF MASK. Except flat see-through tints (the glass of the Monuments display cases): their uniform alpha passes the test everywhere, so they blend.
   - Alpha blends with a low reference (up to `BLEND_TEST_MAX`) stay BLEND but write depth, as in the game: the test drops clear pixels, so a self-overlapping blended mesh (the Slums brick shells over glass) still draws in order. The converter marks them with the glTF extras `depth_write`; the app's blend wrapper (`Unbindless`) turns depth writes on, and the layered shader discards clear pixels.
-- **Rebuilt normals** (`normals.rs`): `data/rebuilt_normals.json` lists affected prop masters and static (owner, material) pairs. The converter rebuilds their normals in local space, weighting by corner angle and smoothing across shared edges up to 60° (including UV and material seams). It splits vertices at creases and preserves triangle order. Foliage keeps its crown normals. M in free camera highlights the marked primitives (`extras.rebuilt_normals`) in purple.
+- **Rebuilt normals** (`normals.rs`): `data/rebuilt_normals.json` lists affected prop masters and static (owner, material) pairs. The converter rebuilds their normals in local space, weighting by corner angle and smoothing across shared edges up to 60° (including UV and material seams). It splits vertices at creases and preserves triangle order. Foliage keeps its crown normals. V in free camera highlights the marked primitives (`extras.rebuilt_normals`) in purple.
 - **Texture addressing:** `+0xEA` holds one byte per texture slot (up to the slot count, zero after): bit 0 clamps U, bit 1 clamps V, bit 2 is probably W; 0 wraps. Decals (USA on the museum plane) clamp; road paint and crosswalks wrap, sometimes on one axis only. Plain materials get matching glTF samplers; the layered shader clamps half a texel inside the edge, since its samplers repeat. Neither the GCM texture header nor `MATERIALLIBRARY.BIN.PS3`'s per-shader sampler states carry this (the library's states clamp only a few units, unrelated to the decals).
 - **Cut-out masks:** many alpha-test and alpha-blend shaders take alpha from a separate greyscale layer, not from the diffuse.
   - The mask is the last layer before the world-map and env slots. Materials without a world map keep the slot filled, usually with a 32×32 white texture, so the per-shader world-slot count comes from the zone's other materials.

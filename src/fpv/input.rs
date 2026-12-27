@@ -30,7 +30,7 @@ pub fn overlay_released(overlay: Res<OverlayInput>) -> bool {
 }
 
 /// Our own keys, kept from libfpv while it doesn't have the keyboard.
-const OWN_KEYS: [KeyCode; 3] = [K::Escape, K::Space, K::KeyR];
+const OWN_KEYS: [KeyCode; 4] = [K::Escape, K::Space, K::KeyR, K::KeyM];
 
 /// `fpv_key`: letters and digits by physical position, as uppercase ASCII; F1-F12 from 273.
 const LETTERS: [KeyCode; 26] = [

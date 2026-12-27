@@ -3,6 +3,7 @@
 
 mod hud;
 pub mod menu;
+mod spawn;
 pub mod window_icon;
 
 use bevy::{
@@ -12,7 +13,12 @@ use bevy::{
 
 /// The game's UI. The launcher adds the pieces it uses itself.
 pub fn plugin(app: &mut App) {
-    app.add_plugins((hud::plugin, menu::plugin, window_icon::plugin));
+    app.add_plugins((
+        hud::plugin,
+        menu::plugin,
+        spawn::plugin,
+        window_icon::plugin,
+    ));
 }
 
 pub const PANEL: Color = Color::srgb_u8(0x1e, 0x17, 0x14);
@@ -44,6 +50,8 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E711}";
     pub const CHEVRON_DOWN: &str = "\u{E70D}";
     pub const CHECK: &str = "\u{E73E}";
+    pub const CHEVRON_LEFT: &str = "\u{E76B}";
+    pub const CHEVRON_RIGHT: &str = "\u{E76C}";
     pub const MORE: &str = "\u{E712}";
     pub const MINIMIZE: &str = "\u{E921}";
     pub const CHROME_CLOSE: &str = "\u{E8BB}";

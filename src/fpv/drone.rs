@@ -1,12 +1,13 @@
 //! The FPV drone, flown by libfpv (`fpv`): real Betaflight on a simulated quad, with the
-//! player's radio, gamepad or keyboard, set up in libfpv's overlay (F8). Space switches between
-//! the free camera and the drone; R respawns it at its launch point.
+//! player's radio, gamepad or keyboard, set up in libfpv's overlay (F8). The app starts in spawn selection
+//! (`ui::spawn`), and M returns to it. Space switches between the free camera and the drone; R respawns it at its
+//! launch point.
 //!
 //! The world collides as static triangles: every full-detail zone's meshes, minus tunnel shells, the
 //! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wire`] ones, handed to libfpv
 //! on a worker thread whenever they change (loading takes about a second per million triangles). Each world
 //! segment has its own material, switched off while [`crate::world::zones`] has the segment off. The drone launches
-//! from the ground under the camera, and the camera rides on it with libfpv's FPV camera. Portal exits are centred
+//! from the chosen spawn point, or else from the ground under the camera, and the camera rides on it with libfpv's FPV camera. Portal exits are centred
 //! after each pass.
 
 use std::{
@@ -38,11 +39,12 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Launch>()
         .init_resource::<Sim>()
         .init_resource::<DroneSettings>()
-        .add_systems(Startup, start_in_drone)
+        .add_systems(Startup, start_mode)
         .add_systems(PostUpdate, set_portals)
         .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), enter_drone)
         .add_systems(OnEnter(CamMode::Free), enter_free)
+        .add_systems(OnEnter(CamMode::Spawn), forget_spawn)
         .add_systems(
             Update,
             (
@@ -62,12 +64,15 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// Space toggles.
+/// Space toggles between the free camera and the drone, and leaves spawn selection for the free camera. M goes to
+/// spawn selection from either.
 #[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CamMode {
     #[default]
     Free,
     Drone,
+    /// Choosing where the drone spawns (`ui::spawn`).
+    Spawn,
 }
 
 /// A world change waits this long for more before collision reloads, seconds.
@@ -342,16 +347,16 @@ fn ground_below(collision: &Collision, zones: &ZoneCollision, origin: Vec3) -> O
 
 // --- camera modes
 
-/// Queued rather than the state's default, so entering runs once the camera exists. Report mode
+/// Spawn selection. Queued rather than the state's default, so entering runs once the camera exists. Report mode
 /// (`THPG_REPORT=1`, dev builds) and a given start view (`THPG_CAM`, e.g. reproducing a report) start in free camera
 /// instead.
-fn start_in_drone(mut next: ResMut<NextState<CamMode>>) {
+fn start_mode(mut next: ResMut<NextState<CamMode>>) {
     #[cfg(feature = "dev")]
     if crate::inspect::starts_in_report() {
         return;
     }
     if !crate::env::is_set("THPG_CAM") {
-        next.set(CamMode::Drone);
+        next.set(CamMode::Spawn);
     }
 }
 
@@ -360,10 +365,12 @@ fn toggle_mode(
     mode: Res<State<CamMode>>,
     mut next: ResMut<NextState<CamMode>>,
 ) {
-    if keys.just_pressed(KeyCode::Space) {
+    if keys.just_pressed(KeyCode::KeyM) && *mode.get() != CamMode::Spawn {
+        next.set(CamMode::Spawn);
+    } else if keys.just_pressed(KeyCode::Space) {
         next.set(match mode.get() {
             CamMode::Free => CamMode::Drone,
-            CamMode::Drone => CamMode::Free,
+            CamMode::Drone | CamMode::Spawn => CamMode::Free,
         });
     }
 }
@@ -373,10 +380,17 @@ fn enter_drone(mut free: Single<&mut FreeCameraState, With<Camera3d>>, mut launc
     launch.pending = true;
 }
 
+/// A spawn chosen but not yet launched from is dropped on leaving the drone.
+fn forget_spawn(mut launch: ResMut<Launch>) {
+    launch.chosen = None;
+}
+
 /// The free camera continues from the drone's view, levelled, at its default field of view.
 fn enter_free(
     camera: Single<(&mut Transform, &mut FreeCameraState, &mut Projection), With<Camera3d>>,
+    mut launch: ResMut<Launch>,
 ) {
+    launch.chosen = None;
     let (mut transform, mut free, mut projection) = camera.into_inner();
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
@@ -471,16 +485,25 @@ impl Sim {
 
 /// Where the drone last took off; R respawns it there.
 #[derive(Resource, Default)]
-struct Launch {
+pub struct Launch {
     pose: Option<Pose>,
-    /// Launch from the camera as soon as the world collides.
+    /// Launch as soon as the world collides.
     pending: bool,
+    /// Where the next launch is, instead of under the camera.
+    chosen: Option<Pose>,
     /// Real time until which a respawned drone is pinned at its launch pose.
     hold_until: f64,
 }
 
-/// Puts the drone on the ground under the camera, facing the same way, with a fresh battery and
-/// props. Creates it the first time.
+impl Launch {
+    /// The next launch is from `position`, facing `yaw` (radians).
+    pub fn at(&mut self, position: Vec3, yaw: f32) {
+        self.chosen = Some((position, Quat::from_rotation_y(yaw)));
+    }
+}
+
+/// Puts the drone at the chosen spawn, else on the ground under the camera, facing the same way, with a fresh battery
+/// and props. Creates it the first time.
 fn launch(
     fpv: Res<Fpv>,
     collision: Res<Collision>,
@@ -499,10 +522,13 @@ fn launch(
         return;
     };
     launch.pending = false;
-    let (yaw, _, _) = camera.rotation.to_euler(EulerRot::YXZ);
-    let position =
-        ground_below(&collision, &zones, camera.translation).unwrap_or(camera.translation);
-    let pose = (position, Quat::from_rotation_y(yaw));
+    let pose = launch.chosen.take().unwrap_or_else(|| {
+        let (yaw, _, _) = camera.rotation.to_euler(EulerRot::YXZ);
+        let position =
+            ground_below(&collision, &zones, camera.translation).unwrap_or(camera.translation);
+        (position, Quat::from_rotation_y(yaw))
+    });
+    let position = pose.0;
     launch.pose = Some(pose);
     sim.show_from = None;
     sim.shown = false;
