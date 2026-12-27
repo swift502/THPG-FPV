@@ -1,5 +1,4 @@
-//! The light editor: place point and spot lights, move, flip and delete them. The nearest one is selected and Tab
-//! cycles. A new light goes where the crosshair hits. Lighting is rebaked when the mode closes.
+//! The light editor: place point and spot lights, move, flip and delete them. The nearest one is selected. A new light goes where the crosshair hits. Lighting is rebaked when the mode closes.
 
 use bevy::{
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
@@ -59,12 +58,9 @@ pub(super) fn select(
             return;
         }
     }
-    let cycle = keys.just_pressed(KeyCode::Tab);
-    if !editor.moving || cycle {
+    if !editor.moving {
         let positions = lights.0.iter().map(|l| l.position.into());
-        editor
-            .selection
-            .update(positions, camera.translation, cycle);
+        editor.selection.update(positions, camera.translation);
     }
     let Some(index) = editor.selection.target else {
         return;

@@ -1,34 +1,22 @@
-//! What the portal and light editors share: picking the nearest thing (Tab steps to the others), moving it, and
-//! saving after an edit.
+//! What the portal and light editors share: picking the nearest thing, moving it, and saving after an edit.
 
 use bevy::prelude::*;
 
 #[derive(Default)]
 pub(super) struct Selection {
     pub target: Option<usize>,
-    /// Tab chose it, so it stays instead of following the camera.
-    pinned: bool,
 }
 
 impl Selection {
-    /// Targets the nearest of `positions`, or with `cycle` the next one out.
-    pub fn update(&mut self, positions: impl Iterator<Item = Vec3>, eye: Vec3, cycle: bool) {
-        let mut nearby: Vec<_> = positions
+    /// Targets the nearest of `positions`.
+    pub fn update(&mut self, positions: impl Iterator<Item = Vec3>, eye: Vec3) {
+        self.target = positions
             .enumerate()
             .map(|(i, p)| (eye.distance_squared(p), i))
-            .collect();
-        nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let current = nearby.iter().position(|&(_, i)| Some(i) == self.target);
-        if cycle && let Some(at) = current {
-            self.target = Some(nearby[(at + 1) % nearby.len()].1);
-            self.pinned = true;
-        } else if !self.pinned || current.is_none() {
-            self.target = nearby.first().map(|&(_, i)| i);
-            self.pinned = false;
-        }
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, i)| i);
     }
 
-    /// Back to following the camera.
     pub fn clear(&mut self) {
         *self = Self::default();
     }

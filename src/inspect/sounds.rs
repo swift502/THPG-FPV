@@ -1,6 +1,6 @@
 //! The sound box editor: boxes where another ambient loop plays (`world::ambience`). 1 sets one
 //! corner of a new box at the camera, 1 again the opposite one. 2 gives the selected box the next
-//! loop, 3 deletes it. The box around the camera (else the nearest) is selected and Tab cycles.
+//! loop, 3 deletes it. The box around the camera (else the nearest) is selected.
 
 use bevy::{prelude::*, shape::Aabb3d};
 
@@ -42,7 +42,6 @@ pub(super) fn edit(
 ) {
     let eye = camera.translation;
     let editor = &mut inspect.sounds;
-    let cycle = keys.just_pressed(KeyCode::Tab);
     // the box around the camera before a nearer centre
     let around = boxes.at(eye);
     editor.selection.update(
@@ -52,7 +51,6 @@ pub(super) fn edit(
             .enumerate()
             .map(|(i, b)| if Some(i) == around { eye } else { b.centre() }),
         eye,
-        cycle,
     );
     if keys.just_pressed(KeyCode::Digit1) {
         match editor.corner.take() {

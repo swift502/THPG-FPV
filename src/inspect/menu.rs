@@ -1,19 +1,14 @@
-//! The debug menu (F): every inspection mode as a button, with its key if it has one. It opens only with no mode on; a
+//! The debug menu (Tab): every inspection mode as a button, with its key if it has one. It opens only with no mode on; a
 //! click turns one on and closes the menu.
 
-use bevy::{
-    input_focus::InputFocus,
-    picking::hover::Hovered,
-    prelude::*,
-    ui_widgets::{Activate, Button as WButton},
-};
+use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
 
 use super::{Inspect, Mode};
-use crate::ui::{BUTTON_HOVER, CONTROL, HoverBg, MUTED, PANEL, PANEL_BORDER, TEXT, UiFonts, text};
+use crate::ui::{LINE, PANEL, Skin, UiFonts, button, caption, eyebrow, keycap, shadow};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<DebugMenu>()
-        .add_systems(Update, (rebuild, hover))
+        .add_systems(Update, rebuild)
         .add_observer(on_activate);
 }
 
@@ -66,60 +61,53 @@ fn rebuild(
                 Node {
                     width: px(280.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(2.0),
-                    padding: UiRect::all(px(10.0)),
+                    row_gap: px(4.0),
+                    padding: UiRect::axes(px(18.0), px(16.0)),
                     border: UiRect::all(px(1.0)),
                     border_radius: BorderRadius::all(px(8.0)),
                     ..default()
                 },
                 BackgroundColor(PANEL),
-                BorderColor::all(PANEL_BORDER),
+                BorderColor::all(LINE),
+                shadow(8.0, 32.0),
             ))
             .with_children(|panel| {
-                panel.spawn((
-                    Node {
-                        margin: UiRect::new(px(8.0), px(8.0), px(2.0), px(6.0)),
+                panel
+                    .spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        margin: UiRect::bottom(px(8.0)),
                         ..default()
-                    },
-                    children![text("Debug  (F closes)", &f.semibold, 13.0, MUTED)],
-                ));
+                    })
+                    .with_children(|head| {
+                        head.spawn(eyebrow(&f, "Debug"));
+                        keycap(head, &f, "Tab", None, 6.0, ());
+                    });
                 // those with a key first, each group by name
                 let mut modes = Mode::ALL;
                 modes.sort_by_key(|m| (m.key().is_none(), m.name()));
                 for mode in modes {
-                    let label = match mode.key_name() {
-                        Some(key) => format!("{} ({key})", mode.name()),
-                        None => mode.name().to_owned(),
-                    };
-                    panel.spawn((
-                        WButton,
-                        Entry(mode),
-                        Hovered::default(),
-                        HoverBg {
-                            normal: CONTROL,
-                            hover: BUTTON_HOVER,
-                        },
-                        Node {
-                            padding: UiRect::axes(px(12.0), px(7.0)),
-                            border_radius: BorderRadius::all(px(6.0)),
+                    let skin = Skin::PLAIN;
+                    panel
+                        .spawn((Entry(mode), button(skin, 34.0, 12.0)))
+                        .insert(Node {
+                            height: px(34.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::horizontal(px(12.0)),
+                            border: UiRect::all(px(1.0)),
+                            border_radius: BorderRadius::all(px(3.0)),
                             ..default()
-                        },
-                        BackgroundColor(CONTROL),
-                        children![text(label, &f.regular, 14.0, TEXT)],
-                    ));
+                        })
+                        .with_children(|b| {
+                            b.spawn(caption(&f, mode.name(), 12.0, skin, 0.12));
+                            if let Some(key) = mode.key_name() {
+                                keycap(b, &f, key, Some(skin), 3.0, ());
+                            }
+                        });
                 }
             });
         });
-}
-
-fn hover(mut buttons: Query<(&HoverBg, &Hovered, &mut BackgroundColor), With<Entry>>) {
-    for (colors, hovered, mut bg) in &mut buttons {
-        bg.set_if_neq(BackgroundColor(if hovered.0 {
-            colors.hover
-        } else {
-            colors.normal
-        }));
-    }
 }
 
 fn on_activate(

@@ -1,5 +1,6 @@
-//! Escape pause menu: a popup with General, Display, Graphics and Shortcuts tabs. While it is open, game time is paused and
-//! the other key bindings are off (see [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
+//! Escape pause menu: a panel with General, Audio, Display, Graphics and Controls tabs, a close button, and along the
+//! bottom Drone settings, Respawn, Spawn points and Quit. While it is open, game time is paused and the other key bindings are
+//! off (see [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
 //!
 //! `settings` describes the settings and keeps them in `config.ini`; `controls` holds the widgets bound to them.
 
@@ -15,17 +16,18 @@ use bevy::{
     input_focus::{InputFocus, InputFocusSystems},
     picking::hover::Hovered,
     prelude::*,
+    text::FontWeight,
     ui_widgets::{Activate, Button as WButton},
 };
 
 use self::{
-    controls::{dropdown, slider, toggle},
+    controls::{choice, slider, toggle},
     settings::{Setting, Settings},
 };
-use crate::fpv::drone::CamMode;
+use crate::fpv::drone::{CamMode, Launch};
 use crate::ui::{
-    BUTTON_BORDER, BUTTON_HOVER, CARD, CONTROL, DIVIDER, HoverBg, MUTED, PANEL, PANEL_BORDER,
-    ROW_PAD, SELECTED, TEXT, UiFonts, heading, icon, row, text,
+    ACCENT, BEAN, FOAM, LATTE, LINE, MILK, PANEL, ROAST, Skin, UiFonts, button, caption, eyebrow,
+    icon, keycap, label, shadow, text, wordmark,
 };
 
 pub(crate) use settings::load_settings;
@@ -49,16 +51,10 @@ pub fn plugin(app: &mut App) {
                 .run_if(not_typing),
         )
         .add_systems(OnEnter(MenuState::Open), (open, show_overlay_key))
-        .add_systems(OnExit(MenuState::Open), (close, controls::fold_dropdowns))
+        .add_systems(OnExit(MenuState::Open), close)
         .add_systems(
             Update,
-            (
-                controls::close_dropdowns,
-                show_tab,
-                controls::sync,
-                hover,
-                scroll,
-            )
+            (show_tab, controls::sync, paint_tabs, scroll)
                 .chain()
                 .run_if(in_state(MenuState::Open)),
         )
@@ -115,34 +111,28 @@ pub fn not_typing(typing: Typing) -> bool {
 enum MenuTab {
     #[default]
     General,
+    Audio,
     Display,
     Graphics,
-    Shortcuts,
+    Controls,
 }
 
 impl MenuTab {
-    const ALL: [MenuTab; 4] = [
+    const ALL: [MenuTab; 5] = [
         MenuTab::General,
+        MenuTab::Audio,
         MenuTab::Display,
         MenuTab::Graphics,
-        MenuTab::Shortcuts,
+        MenuTab::Controls,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            MenuTab::General => "General",
-            MenuTab::Display => "Display",
-            MenuTab::Graphics => "Graphics",
-            MenuTab::Shortcuts => "Shortcuts",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            MenuTab::General => icon::SETTINGS,
-            MenuTab::Display => icon::DISPLAY,
-            MenuTab::Graphics => icon::GRAPHICS,
-            MenuTab::Shortcuts => icon::KEYBOARD,
+            MenuTab::General => "GENERAL",
+            MenuTab::Audio => "AUDIO",
+            MenuTab::Display => "DISPLAY",
+            MenuTab::Graphics => "GRAPHICS",
+            MenuTab::Controls => "CONTROLS",
         }
     }
 }
@@ -167,13 +157,15 @@ enum Action {
     /// Closes the menu and opens libfpv's overlay.
     OpenOverlay,
     ResetSun,
+    /// Closes the menu and puts the drone back at its launch point.
+    Respawn,
     /// Closes the menu and goes to spawn selection.
     ChooseSpawn,
 }
 
-/// Shows libfpv's overlay key (players can rebind it in the overlay) after the label.
+/// The keycap showing libfpv's overlay key (players can rebind it in the overlay).
 #[derive(Component)]
-struct OverlayKeyLabel(&'static str);
+struct OverlayKey;
 
 fn setup(mut commands: Commands, f: Res<UiFonts>) {
     commands
@@ -188,317 +180,353 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.54)),
             GlobalZIndex(50),
         ))
         .with_children(|root| {
             root.spawn((
                 Node {
-                    width: px(860.0),
-                    height: px(680.0),
+                    width: px(820.0),
+                    height: px(612.0),
                     max_height: percent(95.0),
+                    flex_direction: FlexDirection::Column,
                     border: UiRect::all(px(1.0)),
                     border_radius: BorderRadius::all(px(8.0)),
-                    overflow: Overflow::clip(),
                     ..default()
                 },
                 BackgroundColor(PANEL),
-                BorderColor::all(PANEL_BORDER),
-                BoxShadow::new(
-                    Color::srgba(0.0, 0.0, 0.0, 0.6),
-                    px(0.0),
-                    px(8.0),
-                    px(0.0),
-                    px(32.0),
-                ),
+                BorderColor::all(LINE),
+                shadow(8.0, 32.0),
             ))
             .with_children(|panel| {
-                sidebar(panel, &f);
-                panel
-                    .spawn(Node {
-                        flex_grow: 1.0,
-                        flex_direction: FlexDirection::Column,
-                        ..default()
-                    })
-                    .with_children(|content| {
-                        page(content, &f, MenuTab::General, general_page);
-                        page(content, &f, MenuTab::Display, display_page);
-                        page(content, &f, MenuTab::Graphics, graphics_page);
-                        page(content, &f, MenuTab::Shortcuts, shortcuts_page);
-                    });
+                header(panel, &f);
+                tabs(panel, &f);
+                page(panel, &f, MenuTab::General, general_page);
+                page(panel, &f, MenuTab::Audio, audio_page);
+                page(panel, &f, MenuTab::Display, display_page);
+                page(panel, &f, MenuTab::Graphics, graphics_page);
+                page(panel, &f, MenuTab::Controls, controls_page);
+                footer(panel, &f);
             });
         });
 }
 
+/// The wordmark, and the close button in the corner.
+fn header(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
+    panel
+        .spawn(Node {
+            min_height: px(58.0),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            padding: UiRect::new(px(30.0), px(30.0), px(26.0), px(0.0)),
+            ..default()
+        })
+        .with_children(|h| wordmark(h, f, 22.0));
+    panel.spawn((
+        WButton,
+        Action::Resume,
+        Hovered::default(),
+        Skin::flat(Color::NONE, BEAN),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(10.0),
+            right: px(10.0),
+            width: px(40.0),
+            height: px(40.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(3.0)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        children![text(icon::CLOSE, &f.icons, 16.0, LATTE)],
+    ));
+}
+
+fn tabs(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
+    panel
+        .spawn((
+            Node {
+                flex_shrink: 0.0,
+                column_gap: px(4.0),
+                margin: UiRect::new(px(30.0), px(30.0), px(14.0), px(0.0)),
+                border: UiRect::bottom(px(1.0)),
+                ..default()
+            },
+            BorderColor::all(LINE),
+        ))
+        .with_children(|bar| {
+            for tab in MenuTab::ALL {
+                bar.spawn((
+                    WButton,
+                    TabButton(tab),
+                    Hovered::default(),
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0.0),
+                        height: px(38.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::bottom(px(3.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
+                    children![label(f, tab.label(), 13.0, FOAM, FontWeight::NORMAL, 0.14)],
+                ));
+            }
+        });
+}
+
+fn footer(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
+    panel
+        .spawn((
+            Node {
+                flex_shrink: 0.0,
+                column_gap: px(8.0),
+                padding: UiRect::new(px(30.0), px(30.0), px(14.0), px(26.0)),
+                border: UiRect::top(px(1.0)),
+                ..default()
+            },
+            BorderColor::all(LINE),
+        ))
+        .with_children(|bar| {
+            let skin = Skin::PRIMARY;
+            bar.spawn((Action::OpenOverlay, button(skin, 36.0, 16.0)))
+                .with_children(|b| {
+                    b.spawn(caption(f, "Drone settings", 13.0, skin, 0.12));
+                    keycap(b, f, "F8", Some(skin), 3.0, OverlayKey);
+                });
+            let skin = Skin::PLAIN;
+            bar.spawn((Action::Respawn, button(skin, 36.0, 16.0)))
+                .with_children(|b| {
+                    b.spawn(caption(f, "Respawn", 13.0, skin, 0.12));
+                    keycap(b, f, "R", Some(skin), 3.0, ());
+                });
+            bar.spawn((Action::ChooseSpawn, button(skin, 36.0, 16.0)))
+                .with_children(|b| {
+                    b.spawn(caption(f, "Spawn points", 13.0, skin, 0.12));
+                    keycap(b, f, "M", Some(skin), 3.0, ());
+                });
+            bar.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            bar.spawn((Action::Quit, button(skin, 36.0, 16.0)))
+                .with_children(|b| {
+                    b.spawn(caption(f, "Quit", 13.0, skin, 0.12));
+                });
+        });
+}
+
 fn general_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    heading(p, f, "Drone");
-    button_row(p, f, Action::OpenOverlay, "Drone settings", "Open");
-    button_row(p, f, Action::ChooseSpawn, "Spawn point", "Choose");
+    section(p, f, "Drone", None);
     toggle(p, f, Setting::WireCollision, "Wire collision");
-    heading(p, f, "World");
-    slider(p, f, Setting::SunAzimuth, "Sun azimuth");
-    slider(p, f, Setting::SunElevation, "Sun elevation");
-    button_row(p, f, Action::ResetSun, "Sun position", "Reset");
-    heading(p, f, "Audio");
-    slider(p, f, Setting::Volume, "Overall volume");
-    slider(p, f, Setting::DroneVolume, "Drone volume");
-    slider(p, f, Setting::EnvironmentVolume, "Environment volume");
-    heading(p, f, "Other");
+    section(p, f, "Sun", Some((Action::ResetSun, "Reset")));
+    slider(p, f, Setting::SunAzimuth, "Azimuth");
+    slider(p, f, Setting::SunElevation, "Elevation");
+    section(p, f, "HUD", None);
     toggle(p, f, Setting::ShowFps, "Show FPS");
-    toggle(p, f, Setting::ShowBake, "Show lighting bake progress");
+    toggle(p, f, Setting::ShowBake, "Lighting bake progress");
+}
+
+fn audio_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
+    section(p, f, "Volume", None);
+    slider(p, f, Setting::Volume, "Overall");
+    slider(p, f, Setting::DroneVolume, "Drone");
+    slider(p, f, Setting::EnvironmentVolume, "Environment");
 }
 
 fn display_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    heading(p, f, "Window");
-    dropdown(p, f, Setting::WindowMode, "Window mode");
+    section(p, f, "Window", None);
+    choice(p, f, Setting::WindowMode, "Window mode");
     toggle(p, f, Setting::Vsync, "VSync");
-    dropdown(p, f, Setting::FpsCap, "Frame rate cap");
-    heading(p, f, "Image");
-    dropdown(p, f, Setting::VideoEffect, "Video effect");
+    choice(p, f, Setting::FpsCap, "Frame rate cap");
+    section(p, f, "Image", None);
+    choice(p, f, Setting::VideoEffect, "Video effect");
     slider(p, f, Setting::Exposure, "Exposure");
     slider(p, f, Setting::MinExposure, "Darkness exposure");
     slider(p, f, Setting::MotionBlur, "Motion blur");
 }
 
 fn graphics_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    heading(p, f, "Quality");
-    dropdown(p, f, Setting::AntiAliasing, "Anti-aliasing");
+    section(p, f, "Anti-aliasing", None);
+    choice(p, f, Setting::AntiAliasing, "Method");
     p.spawn((
         controls::DlssRows,
         Node {
             display: Display::None,
             flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
             ..default()
         },
     ))
     .with_children(|group| {
-        dropdown(group, f, Setting::DlssMode, "DLSS mode");
+        choice(group, f, Setting::DlssMode, "DLSS mode");
         slider(group, f, Setting::DlssSharpness, "DLSS sharpness");
     });
-    dropdown(p, f, Setting::GiRays, "Global illumination");
-    dropdown(p, f, Setting::ShadowCascades, "Shadows");
-    dropdown(p, f, Setting::Water, "Water");
-    dropdown(p, f, Setting::Anisotropy, "Anisotropic filtering");
+    section(p, f, "Quality", None);
+    choice(p, f, Setting::GiRays, "Global illumination");
+    choice(p, f, Setting::ShadowCascades, "Shadows");
+    choice(p, f, Setting::Water, "Water");
+    choice(p, f, Setting::Anisotropy, "Anisotropic filtering");
 }
 
-fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
-    heading(p, f, "Drone");
-    shortcut(p, f, "Respawn", "R");
-    shortcut(p, f, "Free camera toggle", "Space");
-    shortcut(p, f, "Spawn selection", "M");
-    shortcut(
-        p,
-        f,
-        "Previous / next zone (spawn selection)",
-        "Left / Right",
-    );
-    shortcut(p, f, "Spawn (spawn selection)", "Enter");
-    heading(p, f, "Free camera");
-    shortcut(p, f, "Fly", "W A S D");
-    shortcut(p, f, "Down / up", "Q / E");
-    shortcut(p, f, "Faster", "Shift");
-    shortcut(p, f, "Look around", "Mouse");
-    shortcut(p, f, "Speed up / slow down", "Mouse wheel");
+/// The key bindings, the drone's and the free camera's side by side.
+fn controls_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
+    let drone: &[(&str, &[&str])] = &[
+        ("Free camera", &["Space"]),
+        ("Respawn", &["R"]),
+        ("Spawn points", &["M"]),
+    ];
+    let free: &[(&str, &[&str])] = &[
+        ("Fly", &["W", "A", "S", "D"]),
+        ("Down / up", &["Q", "E"]),
+        ("Speed up", &["Shift"]),
+        ("Speed up / slow down", &["Mouse wheel"]),
+    ];
+    p.spawn(Node {
+        flex_shrink: 0.0,
+        column_gap: px(48.0),
+        ..default()
+    })
+    .with_children(|columns| {
+        for (title, bindings) in [("Drone", drone), ("Free camera", free)] {
+            columns
+                .spawn(Node {
+                    flex_grow: 1.0,
+                    flex_basis: px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|column| {
+                    section(column, f, title, None);
+                    for &(name, keys) in bindings {
+                        setting_row(column, f, name, Val::Auto, 4.0, |c| {
+                            for key in keys {
+                                keycap(c, f, key, None, 6.0, ());
+                            }
+                        });
+                    }
+                });
+        }
+    });
 }
 
-fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
-    panel
-        .spawn((
+/// A heading with a line after it, and maybe a small button at the end.
+fn section(
+    page: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    title: &str,
+    action: Option<(Action, &str)>,
+) {
+    page.spawn(Node {
+        height: px(40.0),
+        flex_shrink: 0.0,
+        margin: UiRect::top(px(8.0)),
+        align_items: AlignItems::Center,
+        column_gap: px(12.0),
+        ..default()
+    })
+    .with_children(|s| {
+        s.spawn(eyebrow(f, title));
+        s.spawn((
             Node {
-                width: px(220.0),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(10.0)),
-                row_gap: px(2.0),
-                border: UiRect::right(px(1.0)),
+                flex_grow: 1.0,
+                height: px(1.0),
                 ..default()
             },
-            BorderColor::all(DIVIDER),
-        ))
-        .with_children(|side| {
-            side.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::axes(px(12.0), px(10.0)),
-                    margin: UiRect::bottom(px(10.0)),
-                    border_radius: BorderRadius::all(px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(CARD),
-                children![
-                    text("THPG FPV", &f.semibold, 14.0, TEXT),
-                    text("Paused", &f.regular, 12.0, MUTED),
-                ],
-            ));
-            for tab in MenuTab::ALL {
-                side.spawn((
-                    WButton,
-                    TabButton(tab),
-                    Hovered::default(),
-                    nav_item(f, tab.icon(), tab.label()),
-                ));
-            }
-            side.spawn(Node {
-                flex_grow: 1.0,
-                ..default()
-            });
-            side.spawn((
-                WButton,
-                Action::Quit,
-                Hovered::default(),
-                HoverBg {
-                    normal: Color::NONE,
-                    hover: SELECTED,
-                },
-                nav_item(f, icon::QUIT, "Quit"),
-            ));
-        });
+            BackgroundColor(LINE),
+        ));
+        if let Some((action, name)) = action {
+            let skin = Skin::PLAIN;
+            s.spawn((action, button(skin, 24.0, 10.0)))
+                .with_children(|b| {
+                    b.spawn(caption(f, name, 11.0, skin, 0.12));
+                });
+        }
+    });
 }
 
-/// A sidebar entry: an icon and a label.
-fn nav_item(f: &UiFonts, icon: &str, label: &str) -> impl Bundle {
-    (
+/// A setting: its name on the left, its control on the right.
+fn row(
+    page: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    name: &str,
+    control: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    setting_row(page, f, name, px(420.0), 14.0, control);
+}
+
+/// A row lit under the pointer, `control` in a box `width` wide with `gap` between its parts.
+fn setting_row(
+    page: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    name: &str,
+    width: Val,
+    gap: f32,
+    control: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    page.spawn((
+        Hovered::default(),
+        Skin::flat(Color::NONE, ROAST),
         Node {
+            height: px(42.0),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
-            column_gap: px(12.0),
-            padding: UiRect::axes(px(12.0), px(8.0)),
-            border_radius: BorderRadius::all(px(6.0)),
+            column_gap: px(16.0),
+            padding: UiRect::horizontal(px(10.0)),
+            margin: UiRect::horizontal(px(-10.0)),
+            border_radius: BorderRadius::all(px(10.0)),
             ..default()
         },
         BackgroundColor(Color::NONE),
-        children![
-            text(icon, &f.icons, 14.0, TEXT),
-            text(label, &f.regular, 14.0, TEXT),
-        ],
-    )
+    ))
+    .with_children(|r| {
+        r.spawn(label(f, name, 15.0, MILK, FontWeight::SEMIBOLD, 0.0));
+        r.spawn(Node {
+            width,
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::FlexEnd,
+            align_items: AlignItems::Center,
+            column_gap: px(gap),
+            ..default()
+        })
+        .with_children(control);
+    });
 }
 
-/// A tab's content: its title with the close button, then the rows `build` adds.
+/// A tab's content.
 fn page(
-    content: &mut ChildSpawnerCommands,
+    panel: &mut ChildSpawnerCommands,
     f: &UiFonts,
     tab: MenuTab,
     build: fn(&mut ChildSpawnerCommands, &UiFonts),
 ) {
-    content
+    // the settings scroll (mouse wheel) when they don't fit
+    panel
         .spawn((
             Page(tab),
+            PageBody,
             Node {
                 flex_grow: 1.0,
+                flex_basis: px(0.0),
                 min_height: px(0.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::new(px(28.0), px(20.0), px(18.0), px(18.0)),
+                padding: UiRect::new(px(30.0), px(22.0), px(4.0), px(12.0)),
+                margin: UiRect::right(px(8.0)),
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
         ))
-        .with_children(|page| {
-            page.spawn((
-                Node {
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    margin: UiRect::bottom(px(4.0)),
-                    ..default()
-                },
-                children![
-                    text(tab.label(), &f.semibold, 20.0, TEXT),
-                    (
-                        WButton,
-                        Action::Resume,
-                        Hovered::default(),
-                        HoverBg {
-                            normal: Color::NONE,
-                            hover: SELECTED,
-                        },
-                        Node {
-                            width: px(28.0),
-                            height: px(28.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border_radius: BorderRadius::all(px(6.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::NONE),
-                        children![text(icon::CLOSE, &f.icons, 12.0, TEXT)],
-                    ),
-                ],
-            ));
-            // the settings scroll (mouse wheel) when they don't fit
-            page.spawn((
-                PageBody,
-                Node {
-                    flex_grow: 1.0,
-                    flex_basis: px(0.0),
-                    min_height: px(0.0),
-                    flex_direction: FlexDirection::Column,
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-            ))
-            .with_children(|body| build(body, f));
-        });
+        .with_children(|body| build(body, f));
 }
 
-/// A label and a button doing `action`.
-fn button_row(
-    page: &mut ChildSpawnerCommands,
-    f: &UiFonts,
-    action: Action,
-    label: &'static str,
-    caption: &str,
-) {
-    page.spawn(Node {
-        justify_content: JustifyContent::SpaceBetween,
-        align_items: AlignItems::Center,
-        padding: UiRect::vertical(px(ROW_PAD)),
-        ..default()
-    })
-    .with_children(|r| {
-        let mut l = r.spawn(text(label, &f.semibold, 14.0, TEXT));
-        if action == Action::OpenOverlay {
-            l.insert(OverlayKeyLabel(label));
-        }
-        r.spawn((
-            WButton,
-            action,
-            Hovered::default(),
-            HoverBg {
-                normal: CONTROL,
-                hover: BUTTON_HOVER,
-            },
-            Node {
-                padding: UiRect::axes(px(14.0), px(6.0)),
-                border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(6.0)),
-                ..default()
-            },
-            BackgroundColor(CONTROL),
-            BorderColor::all(BUTTON_BORDER),
-            children![text(caption, &f.regular, 13.0, TEXT)],
-        ));
-    });
-}
-
-/// A shortcut: its action on the left, its keys on the right.
-fn shortcut(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str, keys: &str) {
-    row(page, f, label, |c| {
-        c.spawn((
-            Node {
-                padding: UiRect::axes(px(8.0), px(3.0)),
-                border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(4.0)),
-                ..default()
-            },
-            BackgroundColor(CONTROL),
-            BorderColor::all(BUTTON_BORDER),
-            children![text(keys, &f.regular, 13.0, TEXT)],
-        ));
-    });
-}
-
-fn show_overlay_key(mut labels: Query<(&OverlayKeyLabel, &mut Text)>) {
+fn show_overlay_key(mut labels: Query<&mut Text, With<OverlayKey>>) {
     let key = crate::fpv::overlay_key_name();
-    for (label, mut text) in &mut labels {
-        text.0 = format!("{} ({key})", label.0);
+    for mut text in &mut labels {
+        text.0 = key.to_string();
     }
 }
 
@@ -544,6 +572,7 @@ fn on_activate(
     mut next: ResMut<NextState<MenuState>>,
     mut camera: ResMut<NextState<CamMode>>,
     mut settings: Settings,
+    mut launch: ResMut<Launch>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if let Ok(t) = tabs.get(activate.entity) {
@@ -564,6 +593,12 @@ fn on_activate(
             }
         }
         Action::ResetSun => settings.reset_sun(),
+        Action::Respawn => {
+            next.set(MenuState::Closed);
+            if launch.again() {
+                camera.set_if_different(CamMode::Drone);
+            }
+        }
         Action::ChooseSpawn => {
             next.set(MenuState::Closed);
             camera.set(CamMode::Spawn);
@@ -585,22 +620,27 @@ fn show_tab(tab: Res<MenuTab>, mut pages: Query<(&Page, &mut Node)>) {
     }
 }
 
-/// Tabs and buttons light up under the pointer; the open tab stays lit.
-fn hover(
+/// The open tab is underlined; the others light up under the pointer.
+fn paint_tabs(
     tab: Res<MenuTab>,
-    mut tabs: Query<(&TabButton, &Hovered, &mut BackgroundColor), Without<HoverBg>>,
-    mut buttons: Query<(&HoverBg, &Hovered, &mut BackgroundColor)>,
+    mut tabs: Query<(
+        &TabButton,
+        &Hovered,
+        &Children,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
+    mut captions: Query<&mut TextColor>,
 ) {
-    for (button, hovered, mut bg) in &mut tabs {
-        let lit = button.0 == *tab || hovered.0;
-        bg.set_if_neq(BackgroundColor(if lit { SELECTED } else { Color::NONE }));
-    }
-    for (colors, hovered, mut bg) in &mut buttons {
-        bg.set_if_neq(BackgroundColor(if hovered.0 {
-            colors.hover
-        } else {
-            colors.normal
-        }));
+    for (button, hovered, children, mut bg, mut border) in &mut tabs {
+        let open = button.0 == *tab;
+        bg.set_if_neq(BackgroundColor(if hovered.0 { ROAST } else { Color::NONE }));
+        border.set_if_neq(BorderColor::all(if open { ACCENT } else { Color::NONE }));
+        for &child in children {
+            if let Ok(mut color) = captions.get_mut(child) {
+                color.set_if_neq(TextColor(if open || hovered.0 { MILK } else { FOAM }));
+            }
+        }
     }
 }
 

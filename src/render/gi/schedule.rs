@@ -6,7 +6,10 @@
 use std::path::Path;
 use std::{
     path::PathBuf,
-    sync::{Arc, OnceLock, atomic::Ordering},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
     time::Instant,
 };
@@ -82,6 +85,8 @@ struct Baked {
 struct Job {
     bake: Baked,
     control: Arc<Control>,
+    /// Reading the saved bake; cleared if it turns out not to match.
+    loading: Arc<AtomicBool>,
     thread: JoinHandle<Result<Finished, String>>,
 }
 
@@ -130,6 +135,7 @@ pub(super) fn schedule(
     let now = time.elapsed_secs_f64();
     progress.set_if_neq(GiProgress {
         fraction: if active { baker.progress() } else { None },
+        loading: baker.loading(),
     });
     if scene.is_changed() {
         baker.layout = Layout::None;
@@ -174,6 +180,18 @@ impl Baker {
             (None, Layout::Building(_) | Layout::Uploading(..)) => Some(0.0),
             _ => None,
         }
+    }
+
+    /// Whether the progress is that of loading a saved bake rather than of baking.
+    fn loading(&self) -> bool {
+        match &self.job {
+            Some(job) => job.loading.load(Ordering::Relaxed),
+            None => !self.outdated_cache && self.cache_path().is_file(),
+        }
+    }
+
+    fn cache_path(&self) -> PathBuf {
+        self.replay.clone().unwrap_or_else(cache::path)
     }
 
     /// Changed inputs need another bake.
@@ -280,14 +298,16 @@ impl Baker {
     /// Loads the saved bake on a thread, or bakes if none matches.
     fn start(&mut self, bake: Baked, gpu: Gpu) {
         let control = Arc::new(Control::default());
-        let replay = self.replay.clone();
+        let replay = self.replay.is_some();
+        let path = self.cache_path();
+        let loading = Arc::new(AtomicBool::new(path.is_file()));
         let (atlas, inputs) = (bake.atlas.clone(), bake.inputs.clone());
         let thread = std::thread::spawn({
             let control = control.clone();
+            let loading = loading.clone();
             move || {
                 let start = Instant::now();
                 let key = cache::key(&inputs.key(&atlas));
-                let path = replay.clone().unwrap_or_else(cache::path);
                 if let Some(pixels) = cache::load(&path, &key, atlas.bytes()) {
                     info!(
                         "GI lightmap loaded in {:.2} s",
@@ -295,7 +315,8 @@ impl Baker {
                     );
                     return Ok(Finished { pixels, save: None });
                 }
-                if replay.is_some() {
+                loading.store(false, Ordering::Relaxed);
+                if replay {
                     return Err("Incompatible report lightmap, capturing without GI".into());
                 }
                 let pixels = gpu.bake(&atlas, &inputs, &control)?;
@@ -309,6 +330,7 @@ impl Baker {
         self.job = Some(Job {
             bake,
             control,
+            loading,
             thread,
         });
     }

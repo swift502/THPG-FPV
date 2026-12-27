@@ -1,4 +1,4 @@
-//! P selects the nearest end. Tab cycles, 1–3 edit, 4 places each end, 5 toggles one-way travel and 6 deletes the pair.
+//! The nearest end is selected. 1–3 edit, 4 places each end, 5 toggles one-way travel and 6 deletes the pair.
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -102,14 +102,11 @@ pub(super) fn select(
     if editor.entrance.is_some() {
         return;
     }
-    let cycle = keys.just_pressed(KeyCode::Tab);
-    if !editor.active() || cycle {
+    if !editor.active() {
         let ends = portals.0.iter().flat_map(|link| &link.ends);
-        editor.selection.update(
-            ends.map(|end| end.position.into()),
-            camera.translation,
-            cycle,
-        );
+        editor
+            .selection
+            .update(ends.map(|end| end.position.into()), camera.translation);
     }
     let Some((index, _)) = editor.target() else {
         return;

@@ -244,21 +244,10 @@ pub(crate) enum Value {
 }
 
 impl Value {
-    pub fn on(self) -> bool {
-        self == Value::Bool(true)
-    }
-
     pub fn number(self) -> f32 {
         match self {
             Value::Number(v) => v,
             _ => 0.0,
-        }
-    }
-
-    pub fn choice(self) -> usize {
-        match self {
-            Value::Choice(i) => i,
-            _ => 0,
         }
     }
 }
@@ -452,6 +441,10 @@ impl Settings<'_> {
 }
 
 pub(crate) fn load_settings(mut settings: Settings, screenshot: Option<Res<ScreenshotRequest>>) {
+    // DLSS is the default; without it, SMAA.
+    if settings.dlss.is_none() && settings.using_dlss() {
+        settings.display.anti_aliasing = AntiAliasing::Smaa;
+    }
     // AA overrides also work for report reproductions, which skip config.ini.
     for s in [
         Setting::AntiAliasing,

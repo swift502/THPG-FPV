@@ -1,6 +1,6 @@
 //! The water sound editor: points where a water loop is heard (`world::water_sounds`). 1 places one at the
 //! camera, 2 gives the selected one the next loop, 3 deletes it, 4 types its radius (Enter sets it, Esc cancels).
-//! The nearest one is selected and Tab cycles.
+//! The nearest one is selected.
 
 use bevy::{
     input::{
@@ -109,9 +109,8 @@ pub(super) fn edit(
     let editor = &mut inspect.water;
     // the keys are the radius's while it is typed, and so is the selection
     if !entry.typing() {
-        let cycle = keys.just_pressed(KeyCode::Tab);
         let positions = sounds.0.iter().map(|w| w.position.into());
-        editor.selection.update(positions, eye, cycle);
+        editor.selection.update(positions, eye);
         if keys.just_pressed(KeyCode::Digit1) {
             match loops().into_iter().next() {
                 Some(sound) => {

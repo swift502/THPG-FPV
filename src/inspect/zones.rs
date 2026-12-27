@@ -197,7 +197,7 @@ pub(super) fn show_panel(
     let here = current.0.map(|h| &segments.names[h]);
     let mode = |s: usize| here.map(|h| display.mode(h, &segments.names[s]));
     let mut header = match here {
-        None => format!("ZONES  no cell grid\nEnter: cell to {name}  Z / F close"),
+        None => format!("ZONES  no cell grid\nEnter: cell to {name}  Z / Tab close"),
         Some(here) => {
             let count = |m| {
                 (0..segments.names.len())
@@ -208,7 +208,7 @@ pub(super) fn show_panel(
                     .count()
             };
             format!(
-                "ZONES  in {}\n{} off  {} LOD  {} full\ncell {} {} {}\nUp/Down zone  Left/Right mode  Z / F close\nEnter: cell to {name}",
+                "ZONES  in {}\n{} off  {} LOD  {} full\ncell {} {} {}\nUp/Down zone  Left/Right mode  Z / Tab close\nEnter: cell to {name}",
                 here.trim_start_matches("Z_"),
                 count(ZoneMode::Off),
                 count(ZoneMode::Lod),

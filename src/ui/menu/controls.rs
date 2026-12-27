@@ -1,32 +1,34 @@
-//! The controls bound to a [`Setting`]: toggles, sliders and dropdowns. They are `bevy::ui_widgets` (headless:
-//! their state lives in the app's resources); [`sync`] redraws them from the settings every frame the menu is
-//! open, so keyboard shortcuts and the menu stay in step.
+//! The controls bound to a [`Setting`]: segmented choices (also used for on / off) and sliders. Sliders are
+//! `bevy::ui_widgets` (headless); all state lives in the app's resources, and [`sync`] redraws the controls from the
+//! settings every frame the menu is open, so keyboard shortcuts and the menu stay in step.
 
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
-    ui::{Checked, InteractionDisabled},
+    text::FontWeight,
+    ui::InteractionDisabled,
     ui_widgets::{
-        Activate, Button as WButton, Checkbox, Slider, SliderRange, SliderStep, SliderThumb,
-        SliderValue, TrackClick, ValueChange,
+        Activate, Button as WButton, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
+        TrackClick, ValueChange,
     },
 };
 
-use super::settings::{Kind, Setting, Settings, Value};
-use crate::ui::{
-    ACCENT, BUTTON_HOVER, CONTROL, CONTROL_BORDER, HoverBg, MUTED, PANEL, PANEL_BORDER, SELECTED,
-    SLIDER_W, TEXT, TOGGLE_ON, TRACK, UiFonts, icon, row, text,
+use super::{
+    row,
+    settings::{Kind, Setting, Settings, Value},
 };
+use crate::ui::{ACCENT, BEAN, FOAM, LATTE, LINE, LINE_STRONG, MILK, PANEL, UiFonts, label, text};
 
-const TOGGLE_W: f32 = 40.0;
-const TOGGLE_H: f32 = 20.0;
-const KNOB: f32 = 14.0;
-const THUMB: f32 = 14.0;
-const DROPDOWN_W: f32 = 180.0;
+const SEGMENTS_W: f32 = 140.0;
+const THUMB_W: f32 = 8.0;
 
-/// A widget bound to a setting.
+/// A slider bound to a setting.
 #[derive(Component)]
 pub(super) struct Control(Setting);
+
+/// One option of a choice or toggle: the button setting `.0` to `.1`.
+#[derive(Component)]
+pub(super) struct Segment(Setting, Value);
 
 /// Text showing a setting's value.
 #[derive(Component)]
@@ -36,105 +38,117 @@ pub(super) struct ValueLabel(Setting);
 #[derive(Component)]
 pub(super) struct DlssRows;
 
-/// The moving parts of a setting's toggle or slider.
+/// The moving parts of a slider.
 #[derive(Component)]
 pub(super) enum Part {
-    Knob(Setting),
     Fill(Setting),
     Thumb(Setting),
 }
-
-/// A dropdown: its head and its list of options, open or not.
-#[derive(Component)]
-pub(super) struct Dropdown(Setting);
-
-#[derive(Component)]
-pub(super) struct DropdownList(Setting);
-
-#[derive(Component)]
-pub(super) struct DropdownOption(Setting, usize);
-
-/// An option's text, lit while it is the setting's value.
-#[derive(Component)]
-pub(super) struct OptionText(Setting, usize);
 
 /// GPU support is known by Startup. Disabled options stay visible without hover feedback.
 pub(super) fn disable_options(
     mut commands: Commands,
     settings: Settings,
-    options: Query<(Entity, &DropdownOption)>,
+    segments: Query<(Entity, &Segment)>,
 ) {
-    for (entity, &DropdownOption(s, i)) in &options {
-        if !settings.enabled(s, i) {
-            commands
-                .entity(entity)
-                .insert(InteractionDisabled)
-                .remove::<HoverBg>();
+    for (entity, &Segment(s, value)) in &segments {
+        if let Value::Choice(i) = value
+            && !settings.enabled(s, i)
+        {
+            commands.entity(entity).insert(InteractionDisabled);
         }
     }
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(on_toggle)
-        .add_observer(on_slider)
-        .add_observer(on_dropdown);
+    app.add_observer(on_segment).add_observer(on_slider);
 }
 
-pub(super) fn toggle(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
-    let inset = (TOGGLE_H - KNOB) / 2.0;
-    row(page, f, label, |c| {
-        c.spawn((
-            Checkbox,
-            Control(s),
-            Hovered::default(),
+/// A row of options, one of them lit.
+fn segments(
+    parent: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    s: Setting,
+    width: Val,
+    options: impl Iterator<Item = (Value, &'static str)>,
+) {
+    parent
+        .spawn((
             Node {
-                width: px(TOGGLE_W),
-                height: px(TOGGLE_H),
-                border_radius: BorderRadius::all(px(TOGGLE_H / 2.0)),
+                width,
+                column_gap: px(2.0),
+                padding: UiRect::all(px(2.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(4.0)),
                 ..default()
             },
-            BackgroundColor(CONTROL_BORDER),
-            children![(
-                Part::Knob(s),
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: px(inset),
-                    left: px(inset),
-                    width: px(KNOB),
-                    height: px(KNOB),
-                    border_radius: BorderRadius::all(px(KNOB / 2.0)),
-                    ..default()
-                },
-                BackgroundColor(TEXT),
-            )],
-        ));
+            BorderColor::all(LINE),
+        ))
+        .with_children(|group| {
+            for (value, caption) in options {
+                group.spawn((
+                    WButton,
+                    Segment(s, value),
+                    Hovered::default(),
+                    Node {
+                        flex_grow: 1.0,
+                        height: px(26.0),
+                        padding: UiRect::horizontal(px(4.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border_radius: BorderRadius::all(px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    children![label(
+                        f,
+                        caption.to_uppercase(),
+                        12.0,
+                        FOAM,
+                        FontWeight::NORMAL,
+                        0.06
+                    )],
+                ));
+            }
+        });
+}
+
+pub(super) fn toggle(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, name: &str) {
+    row(page, f, name, |c| {
+        let options = [(Value::Bool(false), "Off"), (Value::Bool(true), "On")];
+        segments(c, f, s, px(SEGMENTS_W), options.into_iter());
     });
 }
 
-pub(super) fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
+pub(super) fn choice(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, name: &str) {
+    row(page, f, name, |c| {
+        let options = s.options().iter().enumerate().map(|(i, &option)| {
+            // long labels, shortened to fit
+            let caption = match option {
+                "Ultra Performance" => "Ultra perf",
+                "Performance" => "Perf",
+                other => other,
+            };
+            (Value::Choice(i), caption)
+        });
+        segments(c, f, s, percent(100.0), options);
+    });
+}
+
+pub(super) fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, name: &str) {
     let Kind::Slider { min, max, step, .. } = s.spec().kind else {
         unreachable!("{s:?} is not a slider");
     };
-    let bar = |left, width: Val| Node {
+    let bar = |width: Val| Node {
         position_type: PositionType::Absolute,
-        top: px(8.0),
-        left,
+        top: px(11.0),
+        left: px(0.0),
         width,
         height: px(4.0),
         border_radius: BorderRadius::all(px(2.0)),
         ..default()
     };
-    row(page, f, label, |c| {
-        c.spawn((
-            ValueLabel(s),
-            text("", &f.regular, 13.0, TEXT),
-            Node {
-                min_width: px(110.0),
-                justify_content: JustifyContent::FlexEnd,
-                ..default()
-            },
-            TextLayout::justify(Justify::Right),
-        ));
+    row(page, f, name, |c| {
         c.spawn((
             Slider {
                 track_click: TrackClick::Snap,
@@ -146,126 +160,68 @@ pub(super) fn slider(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, l
             SliderValue(min),
             Hovered::default(),
             Node {
-                width: px(SLIDER_W),
-                height: px(20.0),
+                flex_grow: 1.0,
+                height: px(26.0),
                 ..default()
             },
-            children![
-                (bar(px(0.0), percent(100.0)), BackgroundColor(TRACK)),
-                (
-                    Part::Fill(s),
-                    bar(px(0.0), px(0.0)),
-                    BackgroundColor(ACCENT)
-                ),
-                (
-                    SliderThumb,
-                    Part::Thumb(s),
+        ))
+        .with_children(|track| {
+            track.spawn((bar(percent(100.0)), BackgroundColor(LINE)));
+            track.spawn((Part::Fill(s), bar(px(0.0)), BackgroundColor(ACCENT)));
+            for i in 0..=4 {
+                let at = i as f32 / 4.0;
+                track.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        top: px((20.0 - THUMB) / 2.0),
-                        left: px(0.0),
-                        width: px(THUMB),
-                        height: px(THUMB),
-                        border: UiRect::all(px(1.0)),
-                        border_radius: BorderRadius::all(px(THUMB / 2.0)),
+                        top: px(19.0),
+                        left: percent(at * 100.0),
+                        margin: UiRect::left(px(-at)),
+                        width: px(1.0),
+                        height: px(4.0),
                         ..default()
                     },
-                    BackgroundColor(CONTROL),
-                    BorderColor::all(CONTROL_BORDER),
-                ),
-            ],
+                    BackgroundColor(LINE_STRONG),
+                ));
+            }
+            // the thumb's travel: the track, less its own width
+            track
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    top: px(4.0),
+                    left: px(0.0),
+                    right: px(THUMB_W),
+                    height: px(18.0),
+                    ..default()
+                })
+                .with_children(|rail| {
+                    rail.spawn((
+                        SliderThumb,
+                        Part::Thumb(s),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: px(THUMB_W),
+                            height: percent(100.0),
+                            border_radius: BorderRadius::all(px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(MILK),
+                    ));
+                });
+        });
+        c.spawn((
+            Node {
+                width: px(80.0),
+                justify_content: JustifyContent::FlexEnd,
+                ..default()
+            },
+            children![(ValueLabel(s), text("", &f.mono, 13.0, LATTE))],
         ));
     });
 }
 
-pub(super) fn dropdown(page: &mut ChildSpawnerCommands, f: &UiFonts, s: Setting, label: &str) {
-    row(page, f, label, |c| {
-        c.spawn((
-            Dropdown(s),
-            Hovered::default(),
-            Node {
-                width: px(DROPDOWN_W),
-                ..default()
-            },
-        ))
-        .with_children(|d| {
-            d.spawn((
-                WButton,
-                Control(s),
-                Hovered::default(),
-                HoverBg {
-                    normal: CONTROL,
-                    hover: BUTTON_HOVER,
-                },
-                Node {
-                    width: percent(100.0),
-                    height: px(32.0),
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::horizontal(px(12.0)),
-                    border: UiRect::all(px(1.0)),
-                    border_radius: BorderRadius::all(px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(CONTROL),
-                BorderColor::all(CONTROL_BORDER),
-                children![
-                    (ValueLabel(s), text("", &f.regular, 13.0, TEXT)),
-                    text(icon::CHEVRON_DOWN, &f.icons, 10.0, MUTED),
-                ],
-            ));
-            d.spawn((
-                DropdownList(s),
-                Node {
-                    display: Display::None,
-                    position_type: PositionType::Absolute,
-                    top: px(36.0),
-                    left: px(0.0),
-                    width: percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(px(4.0)),
-                    border: UiRect::all(px(1.0)),
-                    border_radius: BorderRadius::all(px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(PANEL),
-                BorderColor::all(PANEL_BORDER),
-                BoxShadow::new(
-                    Color::srgba(0.0, 0.0, 0.0, 0.5),
-                    px(0.0),
-                    px(4.0),
-                    px(0.0),
-                    px(12.0),
-                ),
-                GlobalZIndex(100),
-            ))
-            .with_children(|list| {
-                for (i, &option) in s.options().iter().enumerate() {
-                    list.spawn((
-                        WButton,
-                        DropdownOption(s, i),
-                        Hovered::default(),
-                        HoverBg {
-                            normal: Color::NONE,
-                            hover: SELECTED,
-                        },
-                        Node {
-                            padding: UiRect::axes(px(10.0), px(6.0)),
-                            border_radius: BorderRadius::all(px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::NONE),
-                        children![(OptionText(s, i), text(option, &f.regular, 13.0, TEXT))],
-                    ));
-                }
-            });
-        });
-    });
-}
-
-fn on_toggle(change: On<ValueChange<bool>>, controls: Query<&Control>, mut settings: Settings) {
-    if let Ok(control) = controls.get(change.source) {
-        settings.set(control.0, Value::Bool(change.value));
+fn on_segment(activate: On<Activate>, segments: Query<&Segment>, mut settings: Settings) {
+    if let Ok(&Segment(s, value)) = segments.get(activate.entity) {
+        settings.set(s, value);
     }
 }
 
@@ -275,78 +231,51 @@ fn on_slider(change: On<ValueChange<f32>>, controls: Query<&Control>, mut settin
     }
 }
 
-/// An option sets its value and closes the list; a dropdown's head opens its list, closing any other.
-fn on_dropdown(
-    activate: On<Activate>,
-    heads: Query<&Control, With<WButton>>,
-    options: Query<&DropdownOption>,
-    mut lists: Query<(&DropdownList, &mut Node)>,
-    mut settings: Settings,
-) {
-    let open = if let Ok(&DropdownOption(s, i)) = options.get(activate.entity) {
-        settings.set(s, Value::Choice(i));
-        None
-    } else if let Ok(head) = heads.get(activate.entity) {
-        Some(head.0)
-    } else {
-        return;
-    };
-    for (list, mut node) in &mut lists {
-        let display = if Some(list.0) == open && node.display == Display::None {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        node.display = display;
-    }
-}
-
-/// A click outside an open dropdown closes it.
-pub(super) fn close_dropdowns(
-    mouse: Res<ButtonInput<MouseButton>>,
-    dropdowns: Query<(&Dropdown, &Hovered)>,
-    mut lists: Query<(&DropdownList, &mut Node)>,
-) {
-    if !mouse.get_just_pressed().any(|_| true) {
-        return;
-    }
-    for (list, mut node) in &mut lists {
-        let hovered = dropdowns.iter().any(|(d, h)| d.0 == list.0 && h.0);
-        if !hovered && node.display != Display::None {
-            node.display = Display::None;
-        }
-    }
-}
-
-/// Closes every dropdown list.
-pub(super) fn fold_dropdowns(mut lists: Query<&mut Node, With<DropdownList>>) {
-    for mut list in &mut lists {
-        list.display = Display::None;
-    }
-}
-
 /// Redraws the controls from the settings.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub(super) fn sync(
     mut commands: Commands,
     settings: Settings,
-    mut toggles: Query<(Entity, &Control, Has<Checked>, &mut BackgroundColor), With<Checkbox>>,
+    mut segments: Query<(
+        &Segment,
+        &Hovered,
+        Has<InteractionDisabled>,
+        &Children,
+        &mut BackgroundColor,
+    )>,
+    mut captions: Query<(&mut TextColor, &mut TextFont)>,
     sliders: Query<(Entity, &Control, &SliderValue)>,
     mut parts: Query<(&Part, &mut Node), Without<DlssRows>>,
     mut dlss_rows: Query<&mut Node, With<DlssRows>>,
     mut labels: Query<(&ValueLabel, &mut Text)>,
-    mut options: Query<(&OptionText, &mut TextColor)>,
 ) {
-    for (entity, control, checked, mut track) in &mut toggles {
-        let on = settings.get(control.0).on();
-        if on != checked {
-            if on {
-                commands.entity(entity).insert(Checked);
-            } else {
-                commands.entity(entity).remove::<Checked>();
+    for (&Segment(s, value), hovered, disabled, children, mut bg) in &mut segments {
+        let selected = settings.get(s) == value;
+        let hovered = hovered.0 && !disabled;
+        bg.set_if_neq(BackgroundColor(if selected {
+            LATTE
+        } else if hovered {
+            BEAN
+        } else {
+            Color::NONE
+        }));
+        let (color, weight) = if selected {
+            (PANEL, FontWeight::SEMIBOLD)
+        } else if disabled {
+            (LINE_STRONG, FontWeight::NORMAL)
+        } else if hovered {
+            (MILK, FontWeight::NORMAL)
+        } else {
+            (FOAM, FontWeight::NORMAL)
+        };
+        for &child in children {
+            if let Ok((mut text_color, mut font)) = captions.get_mut(child) {
+                text_color.set_if_neq(TextColor(color));
+                if font.weight != weight {
+                    font.weight = weight;
+                }
             }
         }
-        track.set_if_neq(BackgroundColor(if on { TOGGLE_ON } else { CONTROL_BORDER }));
     }
     for (entity, control, value) in &sliders {
         let v = settings.get(control.0).number();
@@ -366,22 +295,14 @@ pub(super) fn sync(
     }
     for (part, mut node) in &mut parts {
         match *part {
-            Part::Knob(s) => {
-                let inset = (TOGGLE_H - KNOB) / 2.0;
-                let on = settings.get(s).on();
-                let left = px(if on { TOGGLE_W - KNOB - inset } else { inset });
-                if node.left != left {
-                    node.left = left;
-                }
-            }
             Part::Fill(s) => {
-                let width = px(thumb_offset(&settings, s) + THUMB / 2.0);
+                let width = percent(position(&settings, s));
                 if node.width != width {
                     node.width = width;
                 }
             }
             Part::Thumb(s) => {
-                let left = px(thumb_offset(&settings, s));
+                let left = percent(position(&settings, s));
                 if node.left != left {
                     node.left = left;
                 }
@@ -394,23 +315,13 @@ pub(super) fn sync(
             text.0 = value;
         }
     }
-    for (&OptionText(s, i), mut color) in &mut options {
-        let selected = settings.get(s).choice() == i;
-        color.set_if_neq(TextColor(if !settings.enabled(s, i) {
-            MUTED
-        } else if selected {
-            ACCENT
-        } else {
-            TEXT
-        }));
-    }
 }
 
-/// How far a slider's thumb sits from the left end.
-fn thumb_offset(settings: &Settings, s: Setting) -> f32 {
+/// Where a slider's value sits in its range, in percent.
+fn position(settings: &Settings, s: Setting) -> f32 {
     let Kind::Slider { min, max, .. } = s.spec().kind else {
         return 0.0;
     };
     let v = settings.get(s).number();
-    ((v - min) / (max - min)).clamp(0.0, 1.0) * (SLIDER_W - THUMB)
+    ((v - min) / (max - min)).clamp(0.0, 1.0) * 100.0
 }

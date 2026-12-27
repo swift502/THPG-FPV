@@ -501,6 +501,13 @@ impl Launch {
     pub fn at(&mut self, position: Vec3, yaw: f32) {
         self.chosen = Some((position, Quat::from_rotation_y(yaw)));
     }
+
+    /// The next launch is from where the drone last took off, if it has: the pause menu's Respawn. Whether it has.
+    pub fn again(&mut self) -> bool {
+        self.chosen = self.pose;
+        self.pending |= self.pose.is_some();
+        self.pose.is_some()
+    }
 }
 
 /// Puts the drone at the chosen spawn, else on the ground under the camera, facing the same way, with a fresh battery

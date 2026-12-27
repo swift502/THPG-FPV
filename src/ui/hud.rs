@@ -1,16 +1,20 @@
-//! The HUD: frame rate readout, free camera label and the lighting bake progress bar, each on a translucent black
-//! box. The pause menu's Debug section turns the readout and the bar on. Timed runs (`THPG_FPS_LOG`)
+//! The HUD, on see-through boxes: the frame rate readout (top right), the lighting bake's progress (bottom right),
+//! and in the free camera its label (top centre) and key guide (bottom left). The pause menu's General tab turns
+//! the readout and the progress on. Timed runs (`THPG_FPS_LOG`)
 //! log frame time, percentiles and bake progress.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
+    text::FontWeight,
 };
 
 use crate::{
     fpv::drone::CamMode,
     render::gi::GiProgress,
-    ui::{SLIDER_W, UiFonts, progress_bar, text},
+    ui::{
+        ACCENT, FOAM, Gauge, HUD, LATTE, LINE, MILK, UiFonts, eyebrow, gauge, keycap, label, text,
+    },
 };
 
 pub fn plugin(app: &mut App) {
@@ -18,7 +22,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<HudSettings>()
         .init_resource::<UiFonts>()
         .add_systems(Startup, setup)
-        .add_systems(OnEnter(CamMode::Free), free_label)
+        .add_systems(OnEnter(CamMode::Free), free_camera)
         .add_systems(
             Update,
             (
@@ -102,9 +106,14 @@ impl Default for HudSettings {
     }
 }
 
-/// The translucent black box behind HUD texts.
-fn hud_box() -> BackgroundColor {
-    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.8))
+/// A see-through box at `node`'s place.
+fn hud_box(mut node: Node) -> impl Bundle {
+    node.position_type = PositionType::Absolute;
+    node.border = UiRect::all(px(1.0));
+    if node.border_radius == BorderRadius::default() {
+        node.border_radius = BorderRadius::all(px(8.0));
+    }
+    (node, BackgroundColor(HUD), BorderColor::all(LINE))
 }
 
 #[derive(Component)]
@@ -114,7 +123,10 @@ struct FpsBox;
 struct FpsText;
 
 #[derive(Component)]
-struct BakeBar;
+struct MsText;
+
+#[derive(Component)]
+struct BakeBox;
 
 #[derive(Component)]
 struct BakeFill;
@@ -122,72 +134,158 @@ struct BakeFill;
 #[derive(Component)]
 struct BakeText;
 
+#[derive(Component)]
+struct BakeTitle;
+
 fn setup(mut commands: Commands, f: Res<UiFonts>) {
-    commands.spawn((
-        FpsBox,
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(10.0),
-            right: px(10.0),
-            padding: UiRect::axes(px(8.0), px(3.0)),
-            border_radius: BorderRadius::all(px(4.0)),
-            ..default()
-        },
-        hud_box(),
-        children![(FpsText, text("", &f.regular, 16.0, Color::WHITE))],
-    ));
-    // bottom centre while the lighting bakes
-    commands.spawn((
-        BakeBar,
-        Visibility::Hidden,
-        Pickable::IGNORE,
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: px(24.0),
-            width: percent(100.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        children![(
-            Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: px(8.0),
-                padding: UiRect::axes(px(12.0), px(8.0)),
-                border_radius: BorderRadius::all(px(4.0)),
+    commands
+        .spawn((
+            FpsBox,
+            hud_box(Node {
+                top: px(16.0),
+                right: px(16.0),
+                column_gap: px(14.0),
+                // digits sit a pixel above the line's middle
+                padding: UiRect::new(px(12.0), px(12.0), px(7.0), px(5.0)),
                 ..default()
-            },
-            hud_box(),
-            children![
-                (BakeText, text("", &f.regular, 13.0, Color::WHITE)),
-                progress_bar(px(SLIDER_W), BakeFill),
-            ],
-        )],
-    ));
+            }),
+        ))
+        .with_children(|b| {
+            for unit in ["FPS", "MS"] {
+                b.spawn(Node {
+                    column_gap: px(7.0),
+                    ..default()
+                })
+                .with_children(|group| {
+                    let mut value = group.spawn(text("", &f.mono, 14.0, MILK));
+                    if unit == "FPS" {
+                        value.insert(FpsText);
+                    } else {
+                        value.insert(MsText);
+                    }
+                    group.spawn(text(unit, &f.mono, 14.0, FOAM));
+                });
+            }
+        });
+    // bottom right while the lighting bakes
+    commands
+        .spawn((
+            BakeBox,
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            hud_box(Node {
+                right: px(16.0),
+                bottom: px(16.0),
+                width: px(244.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(7.0),
+                padding: UiRect::axes(px(18.0), px(16.0)),
+                ..default()
+            }),
+        ))
+        .with_children(|b| {
+            b.spawn(Node {
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|head| {
+                head.spawn((BakeTitle, eyebrow(&f, "Baking lighting")));
+                head.spawn((BakeText, text("", &f.mono, 12.0, FOAM)));
+            });
+            gauge(b, 20, BakeFill);
+        });
 }
 
-/// "Free camera mode", top centre while in the free camera.
-fn free_label(mut commands: Commands, f: Res<UiFonts>) {
-    commands.spawn((
-        DespawnOnExit(CamMode::Free),
-        Pickable::IGNORE,
-        Node {
-            position_type: PositionType::Absolute,
-            // as far from the top as the lighting bake bar is from the bottom
-            top: px(24.0),
-            width: percent(100.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        children![(
+/// The free camera's label and keys, while in it.
+fn free_camera(mut commands: Commands, f: Res<UiFonts>) {
+    commands
+        .spawn((
+            DespawnOnExit(CamMode::Free),
+            Pickable::IGNORE,
             Node {
-                padding: UiRect::axes(px(20.0), px(10.0)),
-                border_radius: BorderRadius::all(px(4.0)),
+                position_type: PositionType::Absolute,
+                top: px(16.0),
+                width: percent(100.0),
+                justify_content: JustifyContent::Center,
                 ..default()
             },
-            hud_box(),
-            children![text("Free camera mode", &f.regular, 22.0, Color::WHITE)],
-        )],
-    ));
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(10.0),
+                    // capitals sit a pixel above the line's middle; the right side allows for letter spacing
+                    padding: UiRect::new(px(16.0), px(14.0), px(8.0), px(6.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(px(20.0)),
+                    ..default()
+                },
+                BackgroundColor(HUD),
+                BorderColor::all(LINE),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    Node {
+                        width: px(8.0),
+                        height: px(8.0),
+                        bottom: px(1.0),
+                        border_radius: BorderRadius::all(px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(ACCENT),
+                ));
+                b.spawn(label(
+                    &f,
+                    "FREE CAMERA",
+                    15.0,
+                    MILK,
+                    FontWeight::NORMAL,
+                    0.12,
+                ));
+            });
+        });
+    commands
+        .spawn((
+            DespawnOnExit(CamMode::Free),
+            Pickable::IGNORE,
+            hud_box(Node {
+                left: px(16.0),
+                bottom: px(16.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6.0),
+                padding: UiRect::axes(px(18.0), px(16.0)),
+                ..default()
+            }),
+        ))
+        .with_children(|guide| {
+            for (keys, action) in [
+                (&["W", "A", "S", "D"][..], "Fly"),
+                (&["Q", "E"], "Down / up"),
+                (&["Shift"], "Speed up"),
+                (&["Space"], "Place drone"),
+            ] {
+                guide
+                    .spawn(Node {
+                        align_items: AlignItems::Center,
+                        column_gap: px(5.0),
+                        ..default()
+                    })
+                    .with_children(|line| {
+                        for key in keys {
+                            keycap(line, &f, key, None, 6.0, ());
+                        }
+                        line.spawn((
+                            Node {
+                                margin: UiRect::left(Val::Auto),
+                                padding: UiRect::left(px(20.0)),
+                                ..default()
+                            },
+                            children![label(&f, action, 13.0, LATTE, FontWeight::NORMAL, 0.0)],
+                        ));
+                    });
+            }
+        });
 }
 
 fn shown(on: bool) -> Visibility {
@@ -206,7 +304,8 @@ fn fps_visibility(settings: Res<HudSettings>, mut fps: Single<&mut Visibility, W
 fn fps(
     diagnostics: Res<DiagnosticsStore>,
     settings: Res<HudSettings>,
-    mut text: Single<&mut Text, With<FpsText>>,
+    mut fps_text: Single<&mut Text, With<FpsText>>,
+    mut ms_text: Single<&mut Text, (With<MsText>, Without<FpsText>)>,
 ) {
     if !settings.fps {
         return;
@@ -221,15 +320,17 @@ fn fps(
         .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
         .and_then(|d| d.smoothed())
         .unwrap_or(0.0);
-    text.0 = format!("{fps:.0} FPS  {ms:.1} ms");
+    fps_text.0 = format!("{fps:.0}");
+    ms_text.0 = format!("{ms:.1}");
 }
 
 fn bake_progress(
     progress: Res<GiProgress>,
     settings: Res<HudSettings>,
-    mut bar: Single<&mut Visibility, With<BakeBar>>,
-    mut fill: Single<&mut Node, With<BakeFill>>,
-    mut label: Single<&mut Text, With<BakeText>>,
+    mut bar: Single<&mut Visibility, With<BakeBox>>,
+    mut fill: Single<(&mut Gauge, &mut Node), With<BakeFill>>,
+    mut label: Single<&mut Text, (With<BakeText>, Without<BakeTitle>)>,
+    mut title: Single<&mut Text, (With<BakeTitle>, Without<BakeText>)>,
 ) {
     if !progress.is_changed() && !settings.is_changed() {
         return;
@@ -239,6 +340,23 @@ fn bake_progress(
         return;
     };
     **bar = Visibility::Inherited;
-    fill.width = percent(p * 100.0);
-    label.0 = format!("Baking lighting  {:.0}%", p * 100.0);
+    // loading has no measure of its progress: just the title
+    let (gauge, node) = &mut *fill;
+    gauge.0 = p;
+    node.display = if progress.loading {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    label.0 = if progress.loading {
+        String::new()
+    } else {
+        format!("{:.0}%", p * 100.0)
+    };
+    title.0 = if progress.loading {
+        "LOADING LIGHTING"
+    } else {
+        "BAKING LIGHTING"
+    }
+    .into();
 }

@@ -1,7 +1,7 @@
-//! The launcher, what the exe shows unless started with `--play`: the game folder, the state of the map and
-//! libfpv, and one button: Build (whichever of the two isn't ready, from scratch, `setup`) until both are, then Play. It is a
+//! The launcher, what the exe shows unless started with `--play`: a checklist of the game folder, libfpv and the
+//! map, and one button: Build (whichever of the two isn't ready, from scratch, `setup`) until both are, then Fly. It is a
 //! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Play,
-//! so files removed meanwhile bring back Build with a message; otherwise Play starts the exe again with `--play`
+//! so files removed meanwhile bring back Build with a message; otherwise Fly starts the exe again with `--play`
 //! and closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and
 //! DWM rounds its corners (Windows 11). The ... button opens a list above it: Create desktop shortcut puts a
 //! `--play` shortcut to this exe on the desktop, Uninstall deletes the map and libfpv (`setup::uninstall`).
@@ -16,6 +16,7 @@ use std::{
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
+    text::FontWeight,
     time::common_conditions::on_timer,
     ui::InteractionDisabled,
     ui_widgets::{Activate, Button as WButton},
@@ -26,9 +27,8 @@ use bevy::{
 use crate::{
     setup::{self, MapState},
     ui::{
-        ACCENT, ACCENT_HOVER, BUTTON_BORDER, BUTTON_HOVER, CLOSE_HOVER, CONTROL, DIVIDER, GOOD,
-        HoverBg, MUTED, PANEL, PANEL_BORDER, SELECTED, TEXT, UiFonts, WARN, heading, icon,
-        progress_bar, row, text,
+        BEAN, CLOSE_HOVER, FOAM, GOOD, Gauge, LINE, LINE_STRONG, MILK, PANEL, Skin, UiFonts, WARN,
+        button, caption, eyebrow, gauge, icon, label, shadow, text, wordmark,
     },
 };
 
@@ -55,7 +55,7 @@ pub fn run() {
                     ..default()
                 }),
         )
-        .add_plugins(crate::ui::window_icon::plugin)
+        .add_plugins((crate::ui::window_icon::plugin, crate::ui::widget_plugin))
         .insert_resource(ClearColor(PANEL))
         // about 60 frames a second, sooner on input, so the launcher doesn't spin without v-sync
         .insert_resource(WinitSettings {
@@ -71,8 +71,7 @@ pub fn run() {
                 (
                     recheck.run_if(on_timer(Duration::from_secs(1))),
                     poll,
-                    (show_items, show_hint, show_message, show_buttons),
-                    hover,
+                    (show_items, show_message, show_buttons),
                 )
                     .chain(),
                 chrome_hover,
@@ -173,8 +172,11 @@ impl Launcher {
     fn describe(&self, item: Item) -> String {
         match item {
             Item::Game => match &self.game {
-                Some(g) => g.display().to_string(),
-                None => "Not selected".into(),
+                _ if self.game.is_some() && !self.game_valid() => {
+                    "Not a THPG game folder (no DATA\\ZONES and PAK)".into()
+                }
+                Some(g) => shorten(&g.display().to_string(), 54),
+                None => "Pick your PS3 game folder (holds PS3_GAME or USRDIR)".into(),
             },
             Item::Map => match self.map {
                 MapState::Ready => "Converted",
@@ -187,7 +189,7 @@ impl Launcher {
                 Some(v) if v != setup::LIBFPV_VERSION => {
                     format!("{v}, needs {}", setup::LIBFPV_VERSION)
                 }
-                Some(v) => v.clone(),
+                Some(v) => format!("Version {v}"),
             },
         }
     }
@@ -209,7 +211,7 @@ impl Launcher {
     }
 }
 
-/// What the launcher checks: each has a row with a description and a check mark or cross.
+/// What the launcher checks: each has a row with a description and whether it is ready.
 #[derive(Clone, Copy)]
 enum Item {
     Game,
@@ -239,10 +241,6 @@ impl Action {
     }
 }
 
-/// Why the game folder won't do.
-#[derive(Component)]
-struct GameHint;
-
 /// Setup's progress or outcome, and its bar.
 #[derive(Component)]
 struct Progress;
@@ -252,9 +250,6 @@ struct ProgressText;
 
 #[derive(Component)]
 struct ProgressBar;
-
-#[derive(Component)]
-struct ProgressFill;
 
 /// A button's caption, dimmed while the button is disabled.
 #[derive(Component)]
@@ -281,79 +276,89 @@ enum Chrome {
     Close,
 }
 
-/// An item's description and status; the game folder's has Browse between them.
-fn item(c: &mut ChildSpawnerCommands, f: &UiFonts, item: Item) {
-    c.spawn((
-        ItemText(item),
-        Node {
-            max_width: px(300.0),
-            ..default()
-        },
-        text("", &f.regular, 13.0, MUTED),
-    ));
-    if let Item::Game = item {
-        c.spawn(button(Action::Browse, f, "Browse"));
+/// `s`, or its start and end around an ellipsis, `max` characters in all.
+fn shorten(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_owned();
     }
-    c.spawn((
-        ItemStatus(item),
-        Node {
-            margin: UiRect::left(px(12.0)),
-            ..default()
-        },
-        text(icon::CLOSE, &f.icons, 12.0, WARN),
-    ));
+    let half = (max - 1) / 2;
+    let start: String = chars[..half].iter().collect();
+    let end: String = chars[chars.len() - half..].iter().collect();
+    format!("{start}…{end}")
 }
 
-fn button(action: Action, f: &UiFonts, caption: &str) -> impl Bundle {
-    let (normal, hover, color) = if action.primary() {
-        (ACCENT, ACCENT_HOVER, PANEL)
-    } else {
-        (CONTROL, BUTTON_HOVER, TEXT)
-    };
-    (
-        WButton,
-        action,
-        Hovered::default(),
-        HoverBg { normal, hover },
+/// A checklist row: its number, name and description, and whether it is ready. The game folder's has Browse.
+fn check(list: &mut ChildSpawnerCommands, f: &UiFonts, number: &str, name: &str, item: Item) {
+    list.spawn((
         Node {
-            padding: UiRect::axes(px(18.0), px(7.0)),
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::all(px(6.0)),
+            height: px(56.0),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            column_gap: px(14.0),
+            border: UiRect::bottom(px(1.0)),
             ..default()
         },
-        BackgroundColor(normal),
-        BorderColor::all(if action.primary() {
-            ACCENT
-        } else {
-            BUTTON_BORDER
-        }),
-        children![(Caption, text(caption, &f.regular, 14.0, color))],
-    )
+        BorderColor::all(LINE),
+    ))
+    .with_children(|r| {
+        r.spawn(text(number, &f.mono, 13.0, FOAM));
+        r.spawn(Node {
+            flex_grow: 1.0,
+            flex_basis: px(0.0),
+            min_width: px(0.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(3.0),
+            overflow: Overflow::clip(),
+            ..default()
+        })
+        .with_children(|what| {
+            what.spawn(label(
+                f,
+                name.to_uppercase(),
+                14.0,
+                MILK,
+                FontWeight::SEMIBOLD,
+                0.12,
+            ));
+            what.spawn((
+                ItemText(item),
+                text("", &f.mono, 12.0, FOAM),
+                TextLayout::no_wrap(),
+            ));
+        });
+        if let Item::Game = item {
+            let skin = Skin::PLAIN;
+            r.spawn((Action::Browse, button(skin, 28.0, 12.0)))
+                .with_children(|b| {
+                    b.spawn((Caption, caption(f, "Browse", 11.0, skin, 0.12)));
+                });
+        }
+        r.spawn((
+            ItemStatus(item),
+            Node {
+                width: px(76.0),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                padding: UiRect::vertical(px(4.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(12.0)),
+                ..default()
+            },
+            BorderColor::all(WARN),
+            children![label(f, "MISSING", 11.0, WARN, FontWeight::NORMAL, 0.12)],
+        ));
+    });
 }
 
 /// The ... button with its list above it.
 fn more_menu(c: &mut ChildSpawnerCommands, f: &UiFonts) {
     c.spawn((MoreMenu, Hovered::default(), Node::default()))
         .with_children(|m| {
-            m.spawn((
-                WButton,
-                Action::More,
-                Hovered::default(),
-                HoverBg {
-                    normal: CONTROL,
-                    hover: BUTTON_HOVER,
-                },
-                Node {
-                    padding: UiRect::axes(px(12.0), px(7.0)),
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(px(1.0)),
-                    border_radius: BorderRadius::all(px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(CONTROL),
-                BorderColor::all(BUTTON_BORDER),
-                children![(Caption, text(icon::MORE, &f.icons, 16.0, TEXT))],
-            ));
+            m.spawn((Action::More, button(Skin::PLAIN, 48.0, 16.0)))
+                .with_children(|b| {
+                    b.spawn((Caption, text(icon::MORE, &f.icons, 16.0, MILK)));
+                });
             m.spawn((
                 MoreList,
                 Node {
@@ -361,45 +366,41 @@ fn more_menu(c: &mut ChildSpawnerCommands, f: &UiFonts) {
                     position_type: PositionType::Absolute,
                     bottom: percent(100.0),
                     left: px(0.0),
-                    margin: UiRect::bottom(px(4.0)),
-                    min_width: px(200.0),
+                    margin: UiRect::bottom(px(6.0)),
+                    min_width: px(230.0),
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::all(px(4.0)),
                     border: UiRect::all(px(1.0)),
-                    border_radius: BorderRadius::all(px(6.0)),
+                    border_radius: BorderRadius::all(px(8.0)),
                     ..default()
                 },
                 BackgroundColor(PANEL),
-                BorderColor::all(PANEL_BORDER),
-                BoxShadow::new(
-                    Color::srgba(0.0, 0.0, 0.0, 0.5),
-                    px(0.0),
-                    px(4.0),
-                    px(0.0),
-                    px(12.0),
-                ),
+                BorderColor::all(LINE_STRONG),
+                shadow(4.0, 12.0),
                 GlobalZIndex(100),
             ))
             .with_children(|list| {
-                for (item, caption, color) in [
+                for (item, name, color) in [
+                    (MoreItem::Shortcut, "Create desktop shortcut", MILK),
                     (MoreItem::Uninstall, "Uninstall", WARN),
-                    (MoreItem::Shortcut, "Create desktop shortcut", TEXT),
                 ] {
                     list.spawn((
                         WButton,
                         item,
                         Hovered::default(),
-                        HoverBg {
-                            normal: Color::NONE,
-                            hover: SELECTED,
-                        },
+                        Skin::flat(Color::NONE, BEAN),
                         Node {
-                            padding: UiRect::axes(px(10.0), px(6.0)),
-                            border_radius: BorderRadius::all(px(4.0)),
+                            height: px(32.0),
+                            align_items: AlignItems::Center,
+                            padding: UiRect::horizontal(px(10.0)),
+                            border_radius: BorderRadius::all(px(6.0)),
                             ..default()
                         },
                         BackgroundColor(Color::NONE),
-                        children![(Caption, text(caption, &f.regular, 13.0, color))],
+                        children![(
+                            Caption,
+                            label(f, name, 14.0, color, FontWeight::NORMAL, 0.0)
+                        )],
                     ));
                 }
             });
@@ -423,7 +424,7 @@ fn chrome_button(chrome: Chrome, f: &UiFonts) -> impl Bundle {
             ..default()
         },
         BackgroundColor(Color::NONE),
-        children![(Caption, text(glyph, &f.icons, 10.0, MUTED))],
+        children![(Caption, text(glyph, &f.icons, 10.0, FOAM))],
     )
 }
 
@@ -464,54 +465,73 @@ fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
             Node {
                 flex_grow: 1.0,
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::new(px(32.0), px(32.0), px(0.0), px(24.0)),
+                padding: UiRect::new(px(32.0), px(32.0), px(0.0), px(28.0)),
                 ..default()
             },
         ))
         .with_children(|page| {
-            page.spawn(text("THPG FPV", &f.semibold, 26.0, TEXT));
-            page.spawn(text(
-                "FPV drone simulator set in the map of Tony Hawk's Proving Ground",
-                &f.regular,
-                13.0,
-                MUTED,
+            wordmark(page, &f, 36.0);
+            page.spawn((
+                Node {
+                    margin: UiRect::top(px(4.0)),
+                    ..default()
+                },
+                children![eyebrow(&f, "Tony Hawk's Proving Ground drone sim")],
             ));
-            heading(page, &f, "Game");
-            row(page, &f, "Game folder", |c| {
-                item(c, &f, Item::Game);
+            page.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    margin: UiRect::top(px(20.0)),
+                    border: UiRect::top(px(1.0)),
+                    ..default()
+                },
+                BorderColor::all(LINE),
+            ))
+            .with_children(|list| {
+                check(list, &f, "01", "Game folder", Item::Game);
+                check(list, &f, "02", "Flight core · libfpv", Item::Libfpv);
+                check(list, &f, "03", "Map", Item::Map);
             });
-            page.spawn((GameHint, text("", &f.regular, 12.0, WARN)));
-            heading(page, &f, "Components");
-            row(page, &f, "Map", |c| item(c, &f, Item::Map));
-            row(page, &f, "libfpv", |c| item(c, &f, Item::Libfpv));
             page.spawn(grow());
             page.spawn((
                 Progress,
                 Node {
+                    min_height: px(52.0),
+                    flex_shrink: 0.0,
                     flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::FlexEnd,
                     row_gap: px(8.0),
-                    padding: UiRect::bottom(px(14.0)),
+                    margin: UiRect::bottom(px(12.0)),
                     ..default()
                 },
-                children![
-                    (ProgressText, text("", &f.regular, 13.0, TEXT)),
-                    (ProgressBar, progress_bar(Val::Auto, ProgressFill)),
-                ],
-            ));
-            page.spawn((
-                Node {
-                    column_gap: px(10.0),
-                    padding: UiRect::top(px(16.0)),
-                    border: UiRect::top(px(1.0)),
-                    ..default()
-                },
-                BorderColor::all(DIVIDER),
             ))
+            .with_children(|progress| {
+                progress.spawn((ProgressText, text("", &f.display, 13.0, MILK)));
+                gauge(progress, 50, ProgressBar);
+            });
+            page.spawn(Node {
+                flex_shrink: 0.0,
+                column_gap: px(10.0),
+                ..default()
+            })
             .with_children(|b| {
                 more_menu(b, &f);
-                b.spawn(grow());
-                b.spawn(button(Action::Build, &f, "Build"));
-                b.spawn(button(Action::Play, &f, "Play"));
+                for (action, name) in [(Action::Build, "Build"), (Action::Play, "Fly")] {
+                    let skin = Skin::PRIMARY;
+                    b.spawn((action, button(skin, 48.0, 16.0)))
+                        .insert(Node {
+                            height: px(48.0),
+                            flex_grow: 1.0,
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(px(1.0)),
+                            border_radius: BorderRadius::all(px(3.0)),
+                            ..default()
+                        })
+                        .with_children(|b| {
+                            b.spawn((Caption, caption(&f, name, 17.0, skin, 0.25)));
+                        });
+                }
             });
         });
 }
@@ -544,8 +564,8 @@ fn chrome_hover(
 ) {
     for (chrome, hovered, children, entity) in &buttons {
         let (bg, color) = match (chrome, hovered.0) {
-            (_, false) => (Color::NONE, MUTED),
-            (Chrome::Minimize, true) => (BUTTON_HOVER, TEXT),
+            (_, false) => (Color::NONE, FOAM),
+            (Chrome::Minimize, true) => (BEAN, MILK),
             (Chrome::Close, true) => (CLOSE_HOVER, Color::WHITE),
         };
         if let Ok(mut b) = bgs.get_mut(entity) {
@@ -690,22 +710,14 @@ fn start_uninstall(shared: Arc<Mutex<Shared>>) {
     });
 }
 
-/// Menu items light up under the pointer; Uninstall dims and stays plain when there's nothing to remove.
+/// Uninstall dims when there's nothing to remove.
 fn more_items(
     mut commands: Commands,
     launcher: Res<Launcher>,
-    mut items: Query<(
-        Entity,
-        &MoreItem,
-        &HoverBg,
-        &Hovered,
-        &Children,
-        Has<InteractionDisabled>,
-        &mut BackgroundColor,
-    )>,
+    items: Query<(Entity, &MoreItem, &Children, Has<InteractionDisabled>)>,
     mut captions: Query<&mut TextColor, With<Caption>>,
 ) {
-    for (entity, item, colors, hovered, children, disabled, mut bg) in &mut items {
+    for (entity, item, children, disabled) in &items {
         let enabled = !launcher.busy
             && match item {
                 MoreItem::Uninstall => launcher.installed,
@@ -716,16 +728,10 @@ fn more_items(
         } else if !enabled && !disabled {
             commands.entity(entity).insert(InteractionDisabled);
         }
-        let color = if enabled && hovered.0 {
-            colors.hover
-        } else {
-            colors.normal
-        };
-        bg.set_if_neq(BackgroundColor(color));
         let caption = match (enabled, item) {
-            (false, _) => MUTED,
+            (false, _) => FOAM,
             (true, MoreItem::Uninstall) => WARN,
-            (true, MoreItem::Shortcut) => TEXT,
+            (true, MoreItem::Shortcut) => MILK,
         };
         for &child in children {
             if let Ok(mut c) = captions.get_mut(child) {
@@ -881,7 +887,7 @@ fn poll(mut launcher: ResMut<Launcher>) {
     launcher.fraction = progress.as_ref().map(|&(fraction, _)| fraction);
     if let Some(result) = shortcut {
         launcher.message = Some(match result {
-            Ok(()) => ("Desktop shortcut created".into(), TEXT),
+            Ok(()) => ("Desktop shortcut created".into(), MILK),
             Err(e) => (format!("Couldn't create the shortcut: {e}"), WARN),
         });
     }
@@ -895,58 +901,52 @@ fn poll(mut launcher: ResMut<Launcher>) {
         launcher.busy = false;
         launcher.recheck();
         launcher.message = Some(match result {
-            Ok(()) => (done.into(), TEXT),
+            Ok(()) => (done.into(), MILK),
             Err(e) => (e, WARN),
         });
     } else if let Some((_, line)) = progress {
-        launcher.message = Some((line, TEXT));
+        launcher.message = Some((line, MILK));
     }
 }
 
 fn show_items(
     launcher: Res<Launcher>,
-    mut texts: Query<(&ItemText, &mut Text)>,
-    mut statuses: Query<(&ItemStatus, &mut Text, &mut TextColor), Without<ItemText>>,
+    mut texts: Query<(&ItemText, &mut Text, &mut TextColor)>,
+    mut statuses: Query<(&ItemStatus, &Children, &mut BorderColor)>,
+    mut words: Query<(&mut Text, &mut TextColor), Without<ItemText>>,
 ) {
-    for (item, mut text) in &mut texts {
-        text.0 = launcher.describe(item.0);
+    for (item, mut text, mut color) in &mut texts {
+        let value = launcher.describe(item.0);
+        if text.0 != value {
+            text.0 = value;
+        }
+        let wrong =
+            matches!(item.0, Item::Game) && launcher.game.is_some() && !launcher.game_valid();
+        color.set_if_neq(TextColor(if wrong { WARN } else { FOAM }));
     }
-    for (item, mut text, mut color) in &mut statuses {
-        let (glyph, c) = if launcher.ok(item.0) {
-            (icon::CHECK, GOOD)
+    for (item, children, mut border) in &mut statuses {
+        let (word, c) = if launcher.ok(item.0) {
+            ("READY", GOOD)
         } else {
-            (icon::CLOSE, WARN)
+            ("MISSING", WARN)
         };
-        if text.0 != glyph {
-            text.0 = glyph.into();
+        border.set_if_neq(BorderColor::all(c));
+        for &child in children {
+            if let Ok((mut text, mut color)) = words.get_mut(child) {
+                if text.0 != word {
+                    text.0 = word.into();
+                }
+                color.set_if_neq(TextColor(c));
+            }
         }
-        color.set_if_neq(TextColor(c));
     }
-}
-
-fn show_hint(launcher: Res<Launcher>, hint: Single<(&mut Text, &mut Node), With<GameHint>>) {
-    let (mut text, mut node) = hint.into_inner();
-    let message = match &launcher.game {
-        _ if launcher.game_valid() => "",
-        Some(_) => "Not a THPG game folder: no DATA folder with ZONES and PAK found in it",
-        None => {
-            "Pick your PS3 copy of Tony Hawk's Proving Ground (the folder holding PS3_GAME or USRDIR)"
-        }
-    };
-    text.0 = message.into();
-    node.display = if message.is_empty() {
-        Display::None
-    } else {
-        Display::Flex
-    };
 }
 
 fn show_message(
     launcher: Res<Launcher>,
     mut progress: Single<&mut Visibility, With<Progress>>,
     message: Single<(&mut Text, &mut TextColor), With<ProgressText>>,
-    mut bar: Single<&mut Node, With<ProgressBar>>,
-    mut fill: Single<&mut Node, (With<ProgressFill>, Without<ProgressBar>)>,
+    bar: Single<(&mut Node, &mut Gauge), With<ProgressBar>>,
 ) {
     let (mut text, mut color) = message.into_inner();
     match &launcher.message {
@@ -957,12 +957,16 @@ fn show_message(
         }
         None => **progress = Visibility::Hidden,
     }
-    bar.display = if launcher.fraction.is_some() {
+    let (mut node, mut gauge) = bar.into_inner();
+    node.display = if launcher.fraction.is_some() {
         Display::Flex
     } else {
         Display::None
     };
-    fill.width = percent(launcher.fraction.unwrap_or(0.0) * 100.0);
+    let fraction = launcher.fraction.unwrap_or(0.0);
+    if gauge.0 != fraction {
+        gauge.0 = fraction;
+    }
 }
 
 /// Build until everything is ready, then Play; captions dim on disabled buttons.
@@ -1001,42 +1005,14 @@ fn show_buttons(
             commands.entity(entity).insert(InteractionDisabled);
         }
         let color = match (enabled, action.primary()) {
-            (false, _) => MUTED,
+            (false, _) => FOAM,
             (true, true) => PANEL,
-            (true, false) => TEXT,
+            (true, false) => MILK,
         };
         for &child in children {
             if let Ok(mut c) = captions.get_mut(child) {
                 c.set_if_neq(TextColor(color));
             }
-        }
-    }
-}
-
-/// Buttons light up under the pointer; disabled ones stay plain.
-fn hover(
-    mut buttons: Query<(
-        &Action,
-        &HoverBg,
-        &Hovered,
-        Has<InteractionDisabled>,
-        &mut BackgroundColor,
-        &mut BorderColor,
-    )>,
-) {
-    for (action, colors, hovered, disabled, mut bg, mut border) in &mut buttons {
-        let color = match (disabled, hovered.0) {
-            (true, _) => CONTROL,
-            (false, true) => colors.hover,
-            (false, false) => colors.normal,
-        };
-        bg.set_if_neq(BackgroundColor(color));
-        if action.primary() {
-            border.set_if_neq(BorderColor::all(if disabled {
-                BUTTON_BORDER
-            } else {
-                color
-            }));
         }
     }
 }

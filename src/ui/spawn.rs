@@ -1,19 +1,22 @@
 //! Spawn selection, where the app starts: the camera shows a segment from its view point, with arrows to the other
-//! segments that have spawn data (`data/spawns.json`), which the Left and Right keys also step through, and a Spawn button (or Enter), which flies the drone from it. Without any
+//! segments that have spawn data (`data/spawns.json`) and a mark for each, which the Left and Right keys also step through, and a Spawn button (or Enter), which flies the drone from it. Without any
 //! spawn data it logs an error and leaves for the free camera at the origin.
 
 use bevy::{
     camera_controller::free_camera::FreeCameraState,
     input::InputSystems,
     input_focus::{InputFocus, InputFocusSystems},
-    picking::hover::Hovered,
     prelude::*,
-    ui_widgets::{Activate, Button as WButton},
+    text::FontWeight,
+    ui_widgets::Activate,
 };
 
 use crate::{
     fpv::drone::{CamMode, Launch},
-    ui::{ACCENT, ACCENT_HOVER, HoverBg, PANEL, PANEL_BORDER, SELECTED, TEXT, UiFonts, icon, text},
+    ui::{
+        ACCENT, HUD, LINE, LINE_STRONG, MILK, Skin, UiFonts, button, caption, eyebrow, icon,
+        keycap, label, shadow, text,
+    },
     world::{WorldManifest, spawns::Spawns},
 };
 
@@ -32,7 +35,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(CamMode::Spawn), unfocus)
         .add_systems(
             Update,
-            (keys.run_if(crate::ui::menu::controls_active), show, hover)
+            (keys.run_if(crate::ui::menu::controls_active), show)
                 .chain()
                 .run_if(in_state(CamMode::Spawn)),
         )
@@ -52,6 +55,10 @@ enum Choice {
 
 #[derive(Component)]
 struct ZoneLabel;
+
+/// The row of marks, one per segment.
+#[derive(Component)]
+struct Pips;
 
 /// The camera gets the free camera's lens, and the bar along the bottom appears.
 fn enter(
@@ -89,8 +96,7 @@ fn enter(
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                // above the lighting bake bar
-                bottom: px(90.0),
+                bottom: px(32.0),
                 width: percent(100.0),
                 justify_content: JustifyContent::Center,
                 ..default()
@@ -99,18 +105,27 @@ fn enter(
         .with_children(|root| {
             root.spawn((
                 Node {
+                    width: px(420.0),
                     flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: px(10.0),
-                    padding: UiRect::all(px(12.0)),
+                    align_items: AlignItems::Stretch,
+                    row_gap: px(14.0),
+                    padding: UiRect::axes(px(18.0), px(16.0)),
                     border: UiRect::all(px(1.0)),
                     border_radius: BorderRadius::all(px(8.0)),
                     ..default()
                 },
-                BackgroundColor(PANEL),
-                BorderColor::all(PANEL_BORDER),
+                BackgroundColor(HUD),
+                BorderColor::all(LINE),
+                shadow(8.0, 32.0),
             ))
             .with_children(|panel| {
+                panel.spawn((
+                    Node {
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    children![eyebrow(&f, "Select spawn point")],
+                ));
                 panel
                     .spawn(Node {
                         align_items: AlignItems::Center,
@@ -119,57 +134,52 @@ fn enter(
                     })
                     .with_children(|row| {
                         row.spawn(arrow(&f, Choice::Previous, icon::CHEVRON_LEFT));
-                        row.spawn((
-                            Node {
-                                width: px(240.0),
-                                justify_content: JustifyContent::Center,
-                                ..default()
-                            },
-                            children![(ZoneLabel, text("", &f.semibold, 22.0, TEXT))],
-                        ));
+                        row.spawn(Node {
+                            flex_grow: 1.0,
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: px(8.0),
+                            ..default()
+                        })
+                        .with_children(|middle| {
+                            middle.spawn((
+                                ZoneLabel,
+                                label(&f, "", 26.0, MILK, FontWeight::SEMIBOLD, 0.12),
+                            ));
+                            middle.spawn((
+                                Pips,
+                                Node {
+                                    column_gap: px(4.0),
+                                    ..default()
+                                },
+                            ));
+                        });
                         row.spawn(arrow(&f, Choice::Next, icon::CHEVRON_RIGHT));
                     });
-                panel.spawn((
-                    WButton,
-                    Choice::Spawn,
-                    Hovered::default(),
-                    HoverBg {
-                        normal: ACCENT,
-                        hover: ACCENT_HOVER,
-                    },
-                    Node {
-                        width: percent(100.0),
-                        justify_content: JustifyContent::Center,
-                        padding: UiRect::vertical(px(8.0)),
-                        border_radius: BorderRadius::all(px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(ACCENT),
-                    children![text("Spawn", &f.semibold, 16.0, PANEL)],
-                ));
+                let skin = Skin::PRIMARY;
+                panel
+                    .spawn((Choice::Spawn, button(skin, 48.0, 16.0)))
+                    .with_children(|b| {
+                        b.spawn(caption(&f, "Spawn", 17.0, skin, 0.25));
+                        keycap(b, &f, "Enter", Some(skin), 3.0, ());
+                    });
             });
         });
 }
 
 fn arrow(f: &UiFonts, choice: Choice, glyph: &str) -> impl Bundle {
     (
-        WButton,
         choice,
-        Hovered::default(),
-        HoverBg {
-            normal: Color::NONE,
-            hover: SELECTED,
-        },
-        Node {
-            width: px(40.0),
-            height: px(40.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            border_radius: BorderRadius::all(px(6.0)),
-            ..default()
-        },
-        BackgroundColor(Color::NONE),
-        children![text(glyph, &f.icons, 16.0, TEXT)],
+        button(Skin::PLAIN, 48.0, 0.0),
+        // square: `button` sets the height
+        children![(
+            Node {
+                width: px(46.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            children![text(glyph, &f.icons, 14.0, MILK)],
+        )],
     )
 }
 
@@ -181,6 +191,8 @@ fn show(
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mut shown: Local<Option<Entity>>,
     labels: Query<Entity, With<ZoneLabel>>,
+    pips: Query<Entity, With<Pips>>,
+    mut commands: Commands,
 ) {
     // the label spawns a frame after the selection is set
     let entity = labels.iter().next();
@@ -197,10 +209,30 @@ fn show(
             .trim_start_matches("Z_")
             .replace('_', " ")
             .to_lowercase();
-        if let Some(first) = name.get_mut(..1) {
-            first.make_ascii_uppercase();
-        }
+        name.make_ascii_uppercase();
         text.0 = name;
+    }
+    for row in &pips {
+        commands
+            .entity(row)
+            .despawn_related::<Children>()
+            .with_children(|row| {
+                for zone in spawns.zones() {
+                    row.spawn((
+                        Node {
+                            width: px(22.0),
+                            height: px(3.0),
+                            border_radius: BorderRadius::all(px(1.5)),
+                            ..default()
+                        },
+                        BackgroundColor(if zone == selected.0 {
+                            ACCENT
+                        } else {
+                            LINE_STRONG
+                        }),
+                    ));
+                }
+            });
     }
 }
 
@@ -258,16 +290,6 @@ fn on_activate(
         Choice::Previous => selected.step(&spawns, false),
         Choice::Next => selected.step(&spawns, true),
         Choice::Spawn => selected.spawn(&spawns, &mut launch, &mut mode),
-    }
-}
-
-fn hover(mut buttons: Query<(&HoverBg, &Hovered, &mut BackgroundColor), With<Choice>>) {
-    for (colors, hovered, mut bg) in &mut buttons {
-        bg.set_if_neq(BackgroundColor(if hovered.0 {
-            colors.hover
-        } else {
-            colors.normal
-        }));
     }
 }
 

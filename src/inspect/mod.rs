@@ -1,7 +1,6 @@
 //! Surface inspection in free camera (dev builds only, the `dev` feature): a crosshair, and a readout of the surface
-//! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
-//! through transparent and cut-out ones. F opens the debug menu (see [`menu`]), which lists the modes, and closes the
-//! active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
+//! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab opens the debug menu (see [`menu`]), which
+//! lists the modes, and closes the active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
 //! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion, no sway), see [`tagging`];
 //! - rebuilt normals: meshes with normals rebuilt from geometry are purple;
@@ -94,8 +93,7 @@ pub fn plugin(app: &mut App) {
                 spawns::draw
                     .after(spawns::edit)
                     .run_if(in_mode(Mode::Spawns)),
-                (pick, probe)
-                    .chain()
+                probe
                     .in_set(Probe)
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(inspects_surface),
@@ -196,28 +194,28 @@ impl Mode {
     fn header(self) -> &'static str {
         match self {
             Mode::Report => {
-                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R / F close"
+                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R / Tab close"
             }
             Mode::Tagging => {
-                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T / F close"
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T / Tab close"
             }
-            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  F close",
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  Tab close",
             Mode::Portals => {
-                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   F Close"
+                "PORTALS   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   Tab Close"
             }
             Mode::Lights => {
-                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Select   F Close"
+                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Close"
             }
             // its panel has its own
             Mode::Zones => "",
             Mode::Sounds => {
-                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   F Close"
+                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Close"
             }
             Mode::Water => {
-                "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Select   F Close"
+                "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Close"
             }
             Mode::Spawns => {
-                "SPAWNS   1 Place spawn point   2 Set view to camera   3 Remove from zone   F Close"
+                "SPAWNS   1 Place spawn point   2 Set view to camera   3 Remove from zone   Tab Close"
             }
         }
     }
@@ -262,8 +260,6 @@ pub struct Inspect {
     /// Report mode's 4: the lightmap is hidden until the mode closes.
     hide_gi: bool,
     target: Option<Target>,
-    /// Which of the surfaces along the crosshair ray is targeted (Tab steps through them, front to back).
-    pick: usize,
     /// The last action's outcome, shown under the readout.
     status: String,
 }
@@ -278,7 +274,6 @@ impl Default for Inspect {
             water: default(),
             hide_gi: false,
             target: None,
-            pick: 0,
             status: String::new(),
         }
     }
@@ -306,9 +301,6 @@ struct Target {
     /// The mesh primitive hit, and the glTF node (scene object) it belongs to.
     entity: Entity,
     node: Entity,
-    /// Its position among the surfaces along the ray, and their count.
-    index: usize,
-    hits: usize,
     zone: String,
     lod: bool,
     object: String,
@@ -395,13 +387,14 @@ fn setup(
     ));
 }
 
-/// F closes the active mode, or with none opens or closes the debug menu. A mode's key turns it on, or off when it's the current one.
+/// Tab closes the active mode, or with none opens or closes the debug menu. A mode's key turns it on, or off when it's
+/// the current one.
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mut inspect: ResMut<Inspect>,
     mut menu: ResMut<DebugMenu>,
 ) {
-    if keys.just_pressed(KeyCode::KeyF) {
+    if keys.just_pressed(KeyCode::Tab) {
         if inspect.mode.is_some() {
             inspect.set_mode(None);
         } else {
@@ -435,13 +428,6 @@ fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>
     }
 }
 
-/// Tab: target the next surface along the ray (through transparent and cut-out surfaces), wrapping to the front.
-fn pick(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
-    if keys.just_pressed(KeyCode::Tab) {
-        inspect.pick += 1;
-    }
-}
-
 /// Finds the target and writes the readout.
 fn probe(
     mut inspect: ResMut<Inspect>,
@@ -464,14 +450,9 @@ fn probe(
     let settings = MeshRayCastSettings::default()
         // Hidden zones stay extracted for pipeline warmup. Pick only shown geometry.
         .with_visibility(RayCastVisibility::Visible)
-        .with_filter(&filter)
-        .never_early_exit();
+        .with_filter(&filter);
     let hits = ray_cast.cast_ray(ray, &settings);
-    if !hits.is_empty() && inspect.pick >= hits.len() {
-        inspect.pick = 0;
-    }
-    let (index, count) = (inspect.pick, hits.len());
-    inspect.target = hits.get(index).and_then(|(entity, hit)| {
+    inspect.target = hits.first().and_then(|(entity, hit)| {
         let (zone_mesh, material, child_of) = meshes.get(*entity).ok()?;
         // primitive -> glTF node (named by the object's node checksum) -> ... -> zone scene root
         let node = child_of.parent();
@@ -491,8 +472,6 @@ fn probe(
         Some(Target {
             entity: *entity,
             node,
-            index,
-            hits: count,
             zone,
             lod: zone_mesh.lod,
             object,
@@ -506,7 +485,7 @@ fn probe(
     });
     let target = match &inspect.target {
         Some(t) => format!(
-            "{} {}  object {}  material {}{}  [surface {}/{}, Tab: next]\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
+            "{} {}  object {}  material {}{}\npoint {:.1} {:.1} {:.1}  distance {:.1} m",
             t.zone,
             if t.lod { "(LOD)" } else { "" },
             t.object,
@@ -516,8 +495,6 @@ fn probe(
             } else {
                 String::new()
             },
-            t.index + 1,
-            t.hits,
             t.point.x,
             t.point.y,
             t.point.z,

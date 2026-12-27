@@ -83,4 +83,6 @@ pub struct GiSuppressed(pub bool);
 #[derive(Resource, Default, PartialEq)]
 pub struct GiProgress {
     pub fraction: Option<f32>,
+    /// A saved bake is being loaded, as far as is known: its key can only be checked once the atlas is laid out.
+    pub loading: bool,
 }

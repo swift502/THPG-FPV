@@ -1,5 +1,7 @@
-//! The look shared by the pause menu, the launcher and the HUD: the GitHub Copilot app's dark theme, Windows'
-//! Segoe UI fonts with Segoe MDL2 Assets icons, and the pieces every screen builds from.
+//! The look shared by the pause menu, the launcher and the HUD: espresso panels with round corners; sharp tabs,
+//! buttons, option boxes and gauges; Windows' Bahnschrift (condensed capitals for labels), Consolas for numbers and
+//! Segoe MDL2 Assets icons; and the pieces every screen builds from, with a pointing hand cursor over anything
+//! clickable. Alphas are Bevy's (blended in linear light).
 
 mod hud;
 pub mod menu;
@@ -7,8 +9,12 @@ mod spawn;
 pub mod window_icon;
 
 use bevy::{
+    picking::hover::Hovered,
     prelude::*,
-    text::{FontSize, FontSource},
+    text::{FontSize, FontSource, FontWeight, LetterSpacing},
+    ui::InteractionDisabled,
+    ui_widgets::{Button as WButton, Slider},
+    window::{CursorIcon, PrimaryWindow, SystemCursorIcon},
 };
 
 /// The game's UI. The launcher adds the pieces it uses itself.
@@ -18,38 +24,29 @@ pub fn plugin(app: &mut App) {
         menu::plugin,
         spawn::plugin,
         window_icon::plugin,
-    ));
+    ))
+    .add_plugins(widget_plugin);
 }
 
 pub const PANEL: Color = Color::srgb_u8(0x1e, 0x17, 0x14);
-pub const PANEL_BORDER: Color = Color::srgb_u8(0x39, 0x31, 0x2c);
-pub const DIVIDER: Color = Color::srgb_u8(0x2e, 0x27, 0x22);
-pub const SELECTED: Color = Color::srgb_u8(0x28, 0x22, 0x1d);
-pub const CARD: Color = Color::srgb_u8(0x25, 0x1e, 0x1a);
-pub const TEXT: Color = Color::srgb_u8(0xd4, 0xc4, 0xb0);
-pub const MUTED: Color = Color::srgb_u8(0x9b, 0x97, 0x80);
-pub const CONTROL: Color = Color::srgb_u8(0x23, 0x1c, 0x1a);
-pub const CONTROL_BORDER: Color = Color::srgb_u8(0x48, 0x3f, 0x38);
-pub const BUTTON_BORDER: Color = Color::srgb_u8(0x3c, 0x34, 0x2f);
-pub const BUTTON_HOVER: Color = Color::srgb_u8(0x2d, 0x26, 0x22);
-pub const TRACK: Color = Color::srgb_u8(0x35, 0x2d, 0x28);
-pub const ACCENT: Color = Color::srgb_u8(0x86, 0xb1, 0xd0);
-pub const ACCENT_HOVER: Color = Color::srgb_u8(0x9c, 0xc2, 0xde);
-pub const TOGGLE_ON: Color = Color::srgb_u8(0x89, 0xa0, 0xd2);
-pub const GOOD: Color = Color::srgb_u8(0x6e, 0xc0, 0x8a);
-pub const WARN: Color = Color::srgb_u8(0xe0, 0x6c, 0x6c);
+pub const ROAST: Color = Color::srgb_u8(0x25, 0x1e, 0x1a);
+pub const BEAN: Color = Color::srgb_u8(0x2e, 0x26, 0x22);
+pub const LINE: Color = Color::srgb_u8(0x3c, 0x33, 0x2d);
+pub const LINE_STRONG: Color = Color::srgb_u8(0x52, 0x47, 0x40);
+pub const MILK: Color = Color::srgb_u8(0xe6, 0xd8, 0xc5);
+pub const LATTE: Color = Color::srgb_u8(0xc2, 0xac, 0x93);
+pub const FOAM: Color = Color::srgb_u8(0x96, 0x8a, 0x78);
+pub const ACCENT: Color = Color::srgb_u8(0xdb, 0xa5, 0x6b);
+pub const ACCENT_HOVER: Color = Color::srgb_u8(0xe9, 0xb8, 0x81);
+pub const GOOD: Color = Color::srgb_u8(0x9c, 0xc0, 0x8a);
+pub const WARN: Color = Color::srgb_u8(0xe0, 0x7a, 0x6c);
 pub const CLOSE_HOVER: Color = Color::srgb_u8(0xc4, 0x2b, 0x1c);
+/// The see-through boxes over the game.
+pub const HUD: Color = Color::srgba_u8(0x1e, 0x17, 0x14, 237);
 
 /// Segoe MDL2 Assets glyphs.
 pub mod icon {
-    pub const SETTINGS: &str = "\u{E713}";
-    pub const DISPLAY: &str = "\u{E7F4}";
-    pub const GRAPHICS: &str = "\u{E790}";
-    pub const KEYBOARD: &str = "\u{E765}";
-    pub const QUIT: &str = "\u{E7E8}";
     pub const CLOSE: &str = "\u{E711}";
-    pub const CHEVRON_DOWN: &str = "\u{E70D}";
-    pub const CHECK: &str = "\u{E73E}";
     pub const CHEVRON_LEFT: &str = "\u{E76B}";
     pub const CHEVRON_RIGHT: &str = "\u{E76C}";
     pub const MORE: &str = "\u{E712}";
@@ -57,17 +54,11 @@ pub mod icon {
     pub const CHROME_CLOSE: &str = "\u{E8BB}";
 }
 
-/// Vertical padding of a setting row.
-pub const ROW_PAD: f32 = 5.0;
-/// The space above a section heading.
-pub const HEADING_GAP: f32 = 20.0;
-/// A slider's width, also the lighting bake bar's.
-pub const SLIDER_W: f32 = 200.0;
-
 #[derive(Resource)]
 pub struct UiFonts {
-    pub regular: Handle<Font>,
-    pub semibold: Handle<Font>,
+    /// Bahnschrift, a variable font.
+    pub display: Handle<Font>,
+    pub mono: Handle<Font>,
     pub icons: Handle<Font>,
 }
 
@@ -80,8 +71,8 @@ impl FromWorld for UiFonts {
                 .unwrap_or_default()
         };
         Self {
-            regular: load("segoeui.ttf"),
-            semibold: load("seguisb.ttf"),
+            display: load("bahnschrift.ttf"),
+            mono: load("consola.ttf"),
             icons: load("segmdl2.ttf"),
         }
     }
@@ -104,76 +95,264 @@ pub fn text(
     )
 }
 
-/// A section heading.
-pub fn heading(page: &mut ChildSpawnerCommands, f: &UiFonts, label: &str) {
-    page.spawn((
-        Node {
-            margin: UiRect::new(px(0.0), px(0.0), px(HEADING_GAP), px(4.0)),
-            ..default()
-        },
-        children![text(label, &f.semibold, 13.0, MUTED)],
-    ));
-}
-
-/// A row: label on the left, `control` on the right.
-pub fn row(
-    page: &mut ChildSpawnerCommands,
+/// A line of Bahnschrift with `weight`, its letters `spacing` ems apart.
+pub fn label(
     f: &UiFonts,
-    label: &str,
-    control: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    page.spawn(Node {
-        justify_content: JustifyContent::SpaceBetween,
-        align_items: AlignItems::Center,
-        column_gap: px(16.0),
-        padding: UiRect::vertical(px(ROW_PAD)),
-        ..default()
-    })
-    .with_children(|r| {
-        r.spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                flex_shrink: 1.0,
-                ..default()
-            },
-            children![text(label, &f.semibold, 14.0, TEXT)],
-        ));
-        r.spawn(Node {
-            align_items: AlignItems::Center,
-            column_gap: px(12.0),
-            flex_shrink: 0.0,
-            ..default()
-        })
-        .with_children(control);
-    });
-}
-
-/// A thin progress bar `width` wide; `fill` marks the part whose width shows the progress.
-pub fn progress_bar(width: Val, fill: impl Component) -> impl Bundle {
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+    weight: FontWeight,
+    spacing: f32,
+) -> impl Bundle {
     (
-        Node {
-            width,
-            height: px(4.0),
-            border_radius: BorderRadius::all(px(2.0)),
+        Text::new(content),
+        TextFont {
+            font: FontSource::Handle(f.display.clone()),
+            font_size: FontSize::Px(size),
+            weight,
             ..default()
         },
-        BackgroundColor(TRACK),
-        children![(
-            fill,
-            Node {
-                width: percent(0.0),
-                height: percent(100.0),
-                border_radius: BorderRadius::all(px(2.0)),
-                ..default()
-            },
-            BackgroundColor(ACCENT),
-        )],
+        TextColor(color),
+        LetterSpacing::Px(size * spacing),
+        TextLayout::no_wrap(),
     )
 }
 
-/// A button's background, normally and under the pointer.
-#[derive(Component)]
-pub struct HoverBg {
-    pub normal: Color,
+/// A small heading in spaced capitals.
+pub fn eyebrow(f: &UiFonts, content: &str) -> impl Bundle {
+    label(
+        f,
+        content.to_uppercase(),
+        12.0,
+        FOAM,
+        FontWeight::NORMAL,
+        0.18,
+    )
+}
+
+/// The "THPG FPV" wordmark.
+pub fn wordmark(parent: &mut ChildSpawnerCommands, f: &UiFonts, size: f32) {
+    parent
+        .spawn(Node {
+            column_gap: px(size * 0.4),
+            ..default()
+        })
+        .with_children(|w| {
+            w.spawn(label(f, "THPG", size, MILK, FontWeight::BOLD, 0.14));
+            w.spawn(label(f, "FPV", size, ACCENT, FontWeight::BOLD, 0.14));
+        });
+}
+
+/// A button's (or row's) background and border, normally and under the pointer.
+#[derive(Component, Clone, Copy)]
+pub struct Skin {
+    pub bg: Color,
     pub hover: Color,
+    pub border: Color,
+    pub border_hover: Color,
+}
+
+impl Skin {
+    pub const PRIMARY: Self = Self {
+        bg: ACCENT,
+        hover: ACCENT_HOVER,
+        border: ACCENT,
+        border_hover: ACCENT_HOVER,
+    };
+    pub const PLAIN: Self = Self {
+        bg: ROAST,
+        hover: BEAN,
+        border: LINE_STRONG,
+        border_hover: LATTE,
+    };
+
+    /// No border, and a background only under the pointer (or also normally).
+    pub const fn flat(bg: Color, hover: Color) -> Self {
+        Self {
+            bg,
+            hover,
+            border: Color::NONE,
+            border_hover: Color::NONE,
+        }
+    }
+
+    pub fn primary(self) -> bool {
+        self.bg == ACCENT
+    }
+}
+
+/// Buttons light up under the pointer; disabled ones turn plain.
+fn skin(
+    mut nodes: Query<(
+        &Skin,
+        &Hovered,
+        Has<InteractionDisabled>,
+        &mut BackgroundColor,
+        Option<&mut BorderColor>,
+    )>,
+) {
+    for (skin, hovered, disabled, mut bg, border) in &mut nodes {
+        let (fill, edge) = match (disabled, hovered.0) {
+            (true, _) => (
+                if skin.bg == Color::NONE {
+                    Color::NONE
+                } else {
+                    ROAST
+                },
+                if skin.border == Color::NONE {
+                    Color::NONE
+                } else {
+                    LINE
+                },
+            ),
+            (false, true) => (skin.hover, skin.border_hover),
+            (false, false) => (skin.bg, skin.border),
+        };
+        bg.set_if_neq(BackgroundColor(fill));
+        if let Some(mut border) = border {
+            border.set_if_neq(BorderColor::all(edge));
+        }
+    }
+}
+
+/// A button `height` high with a centred row of children. Buttons are sharp.
+pub fn button(skin: Skin, height: f32, padding: f32) -> impl Bundle {
+    (
+        WButton,
+        Hovered::default(),
+        skin,
+        Node {
+            height: px(height),
+            flex_shrink: 0.0,
+            padding: UiRect::horizontal(px(padding)),
+            column_gap: px(10.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(1.0)),
+            border_radius: BorderRadius::all(px(3.0)),
+            ..default()
+        },
+        BackgroundColor(skin.bg),
+        BorderColor::all(skin.border),
+    )
+}
+
+/// A button's caption in spaced capitals.
+pub fn caption(f: &UiFonts, content: &str, size: f32, skin: Skin, spacing: f32) -> impl Bundle {
+    let (color, weight) = if skin.primary() {
+        (PANEL, FontWeight::SEMIBOLD)
+    } else {
+        (MILK, FontWeight::NORMAL)
+    };
+    label(f, content.to_uppercase(), size, color, weight, spacing)
+}
+
+/// A keycap. `on` is the accent button it sits on, if any; `radius` is small inside buttons.
+pub fn keycap(
+    parent: &mut ChildSpawnerCommands,
+    f: &UiFonts,
+    key: &str,
+    on: Option<Skin>,
+    radius: f32,
+    marker: impl Bundle,
+) {
+    let primary = on.is_some_and(Skin::primary);
+    let (bg, border, color) = if primary {
+        (Color::NONE, PANEL, PANEL)
+    } else {
+        (ROAST, LINE_STRONG, MILK)
+    };
+    parent.spawn((
+        Node {
+            min_width: px(22.0),
+            justify_content: JustifyContent::Center,
+            padding: UiRect::axes(px(6.0), px(2.0)),
+            border: UiRect::new(px(1.0), px(1.0), px(1.0), px(3.0)),
+            border_radius: BorderRadius::all(px(radius)),
+            ..default()
+        },
+        BackgroundColor(bg),
+        BorderColor::all(border),
+        children![(text(key, &f.mono, 12.0, color), marker)],
+    ));
+}
+
+/// A row of blocks showing a fraction from 0 to 1, like an OSD battery gauge.
+#[derive(Component)]
+pub struct Gauge(pub f32);
+
+pub fn gauge(parent: &mut ChildSpawnerCommands, blocks: usize, marker: impl Bundle) {
+    parent
+        .spawn((
+            Gauge(0.0),
+            marker,
+            Node {
+                height: px(8.0),
+                flex_shrink: 0.0,
+                column_gap: px(2.0),
+                ..default()
+            },
+        ))
+        .with_children(|g| {
+            for _ in 0..blocks {
+                g.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0.0),
+                        ..default()
+                    },
+                    BackgroundColor(LINE),
+                ));
+            }
+        });
+}
+
+fn paint_gauges(
+    gauges: Query<(&Gauge, &Children), Changed<Gauge>>,
+    mut blocks: Query<&mut BackgroundColor>,
+) {
+    for (gauge, children) in &gauges {
+        let lit = (gauge.0 * children.len() as f32).round() as usize;
+        for (i, child) in children.iter().enumerate() {
+            if let Ok(mut bg) = blocks.get_mut(child) {
+                bg.set_if_neq(BackgroundColor(if i < lit { ACCENT } else { LINE }));
+            }
+        }
+    }
+}
+
+/// The launcher, which doesn't add [`plugin`], runs these itself.
+pub fn widget_plugin(app: &mut App) {
+    app.add_systems(Update, (skin, paint_gauges, pointer_cursor));
+}
+
+/// A pointing hand over anything clickable, as in a browser.
+fn pointer_cursor(
+    mut commands: Commands,
+    clickable: Query<(&Hovered, Has<InteractionDisabled>), Or<(With<WButton>, With<Slider>)>>,
+    window: Single<(Entity, Option<&CursorIcon>), With<PrimaryWindow>>,
+) {
+    let over = clickable
+        .iter()
+        .any(|(hovered, disabled)| hovered.0 && !disabled);
+    let icon = CursorIcon::System(if over {
+        SystemCursorIcon::Pointer
+    } else {
+        SystemCursorIcon::Default
+    });
+    let (entity, current) = *window;
+    if current != Some(&icon) {
+        commands.entity(entity).insert(icon);
+    }
+}
+
+/// A drop shadow under panels and popups.
+pub fn shadow(y: f32, blur: f32) -> BoxShadow {
+    BoxShadow::new(
+        Color::srgba(0.0, 0.0, 0.0, 0.6),
+        px(0.0),
+        px(y),
+        px(0.0),
+        px(blur),
+    )
 }
