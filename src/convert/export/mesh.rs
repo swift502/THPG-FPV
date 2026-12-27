@@ -18,14 +18,14 @@ use crate::convert::{
 pub struct MeshData {
     index: Option<usize>,
     /// the game's material key
-    key: u32,
+    pub(super) key: u32,
     pub p: Vec<f64>,
     nrm: Vec<f32>,
     rebuilt: bool,
     col: Vec<f32>,
     t0: Vec<f32>,
     t1: Option<Vec<f32>>,
-    idx: Vec<u32>,
+    pub(super) idx: Vec<u32>,
     tan: Option<Vec<f32>>,
 }
 
@@ -59,6 +59,29 @@ impl MeshData {
                 });
         }
         self.rebuilt = true;
+    }
+
+    /// A mesh of our own: glTF material `index`, white vertex colours, no UVs.
+    pub(super) fn untextured(
+        index: usize,
+        key: u32,
+        p: Vec<f64>,
+        nrm: Vec<f32>,
+        idx: Vec<u32>,
+    ) -> Self {
+        let vertices = p.len() / 3;
+        Self {
+            index: Some(index),
+            key,
+            p,
+            nrm,
+            rebuilt: false,
+            col: vec![1.0; 4 * vertices],
+            t0: vec![0.0; 2 * vertices],
+            t1: None,
+            idx,
+            tan: None,
+        }
     }
 
     pub fn is_empty(&self) -> bool {

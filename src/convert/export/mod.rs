@@ -1,8 +1,9 @@
 //! Zone -> glTF export: which objects go in, the scene's nodes and placed props. See AGENTS.md "Conversion".
 //!
-//! `material`: the plain glTF materials; `layered`: materials composed by a shader recipe; `mesh`: mesh decoding and
+//! `bulbs`: our lightbulbs on the wall lamps; `material`: the plain glTF materials; `layered`: materials composed by a shader recipe; `mesh`: mesh decoding and
 //! the glTF meshes.
 
+mod bulbs;
 mod layered;
 mod material;
 mod mesh;
@@ -92,6 +93,8 @@ pub struct SceneExport<'a> {
     r: &'static Recipes,
     /// The drone's no-collision materials: foliage where they're cut-outs (see `foliage`).
     no_collision: Tagged<NoCollision>,
+    /// The lightbulbs' glTF material, once one is placed.
+    bulb_material: Option<usize>,
 }
 
 impl<'a> SceneExport<'a> {
@@ -137,6 +140,7 @@ impl<'a> SceneExport<'a> {
             scale_shaders: HashMap::new(),
             r: recipes::get(),
             no_collision: Tagged::load(),
+            bulb_material: None,
         };
         s.survey_meshes();
         s.survey_shaders();
@@ -355,6 +359,9 @@ impl<'a> SceneExport<'a> {
                 }
             }
             meshes.retain(|m| !m.is_empty());
+            // after the moves, so a bulb follows its lamp
+            let bulbs = self.bulbs(&meshes);
+            meshes.extend(bulbs);
             if meshes.is_empty() {
                 continue;
             }
