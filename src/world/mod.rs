@@ -3,9 +3,10 @@
 //! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
 //! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
 //! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake.
-//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`), what stands still in the breeze (`wind`) and objects that spin ([`SPINNING`]).
+//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`), what stands still in the breeze (`wind`), which meshes cast shadows (`casters`) and objects that spin ([`SPINNING`]).
 
 pub mod ambience;
+pub mod casters;
 pub mod lights;
 pub mod portals;
 pub mod spawns;
@@ -46,6 +47,7 @@ pub fn plugin(app: &mut App) {
             ambience::plugin,
             water_sounds::plugin,
             wind::plugin,
+            casters::plugin,
         ))
         .init_resource::<Unlit>()
         .init_resource::<Anisotropy>()
@@ -151,6 +153,7 @@ pub struct TunnelShell;
 /// Read the single primitive now so it is available when the zone's geometry is gathered.
 fn tunnel_shell(zone: &str) -> Option<(Mesh, Transform)> {
     let bytes: &[u8] = match zone {
+        "Z_MUSEUMS" => include_bytes!("../../data/meshes/shadow_occluder_Z_MUSEUMS.glb"),
         "Z_PB_BRIDGE" => include_bytes!("../../data/meshes/shadow_occluder_Z_PB_BRIDGE.glb"),
         "Z_SECRET" => include_bytes!("../../data/meshes/shadow_occluder_Z_SECRET.glb"),
         "Z_WP_BRIDGE" => include_bytes!("../../data/meshes/shadow_occluder_Z_WP_BRIDGE.glb"),
@@ -407,6 +410,8 @@ struct ZoneNode<'a> {
     /// The glTF material's extras (JSON).
     extras: Option<&'a str>,
     zone: ZoneMesh,
+    /// One of [`SPINNING`]'s meshes.
+    spinning: bool,
 }
 
 /// A glTF mesh and its material.
@@ -430,6 +435,7 @@ fn prepare_zone_meshes(
     let Ok((&zone, dir, zone_name)) = zones.get(ready.entity) else {
         return;
     };
+    let mut spinners = Vec::new();
     for entity in children.iter_descendants(ready.entity) {
         if let Ok(name) = names.get(entity)
             && let Some(&(_, _, speed)) = SPINNING
@@ -439,9 +445,10 @@ fn prepare_zone_meshes(
             // The globe is opaque and spherical. The sun sees a stationary
             // sibling sharing its mesh, so spinning never invalidates a cascade.
             for child in children.get(entity).into_iter().flatten() {
-                let Ok((mesh, transform, material, _, _)) = nodes.get(*child) else {
+                let Ok((mesh, transform, material, name, _)) = nodes.get(*child) else {
                     continue;
                 };
+                spinners.push(*child);
                 setup
                     .commands
                     .entity(*child)
@@ -452,6 +459,7 @@ fn prepare_zone_meshes(
                     *transform,
                     material.clone(),
                     RenderLayers::layer(SHADOW_LAYER),
+                    casters::Caster(name.map_or(String::new(), |n| n.0.clone())),
                     zone,
                     ChildOf(entity),
                 ));
@@ -467,6 +475,7 @@ fn prepare_zone_meshes(
             name: name.map_or("", |n| n.0.as_str()),
             extras: extras.map(|e| e.value.as_str()),
             zone,
+            spinning: spinners.contains(&entity),
         };
         setup.prepare(&node, &dir.0);
     }
@@ -585,7 +594,15 @@ impl MeshSetup<'_, '_> {
     fn surface(&mut self, node: &ZoneNode, surface: MapSurface) {
         let mut mesh = self.commands.entity(node.entity);
         surface.show(&mut mesh);
+        // blended meshes cast through their proxy instead, spinning ones through their stationary copy
+        let blended = matches!(
+            surface,
+            MapSurface::BlendStandard(_) | MapSurface::BlendLayered(_)
+        );
         mesh.insert(surface);
+        if !blended && !node.spinning {
+            mesh.insert(casters::Caster(node.name.to_string()));
+        }
     }
 
     /// Swaps in the water material if the mesh is level.
@@ -678,6 +695,7 @@ impl MeshSetup<'_, '_> {
             node.mesh.clone(),
             material,
             RenderLayers::layer(SHADOW_LAYER),
+            casters::Caster(node.name.to_string()),
             node.zone,
             ChildOf(node.entity),
         ));

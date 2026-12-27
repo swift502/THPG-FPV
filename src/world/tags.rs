@@ -13,7 +13,8 @@ pub fn plugin(app: &mut App) {
         .insert_resource(Tagged::<Emissive>::load())
         .insert_resource(Tagged::<LowEmissive>::load())
         .insert_resource(Tagged::<NoGiOcclusion>::load())
-        .insert_resource(Tagged::<NoSway>::load());
+        .insert_resource(Tagged::<NoSway>::load())
+        .insert_resource(Tagged::<NoShadow>::load());
 }
 
 /// What a list of materials means, and its data file.
@@ -77,6 +78,15 @@ impl Tag for NoSway {
     const NAME: &'static str = "no sway";
     const FILE: &'static str = "no_sway.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/no_sway.json");
+}
+
+/// Casts no live sun shadow (`world::casters`), e.g. window glass. The GI bake is unchanged.
+pub struct NoShadow;
+
+impl Tag for NoShadow {
+    const NAME: &'static str = "no shadow";
+    const FILE: &'static str = "no_shadow.json";
+    const DEFAULT: &'static [u8] = include_bytes!("../../data/no_shadow.json");
 }
 
 /// The keys of the materials with tag `T`.
