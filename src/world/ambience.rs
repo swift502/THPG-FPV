@@ -1,6 +1,7 @@
 //! The ambient loop where the camera is: that of the first sound box around it (`sound_boxes.json`,
 //! drawn in `inspect::sounds`), else its segment's (`ambience.json`). Crossfaded when that
-//! changes. Plays in drone mode, free camera and the pause menu, so its volume slider can be heard.
+//! changes, except in spawn selection, whose fade takes [`SPAWN_FADE`]. Plays in the pause menu too, so its volume slider can be
+//! heard.
 //! Silent in screenshot runs.
 
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    fpv::audio::AudioSettings,
+    fpv::{audio::AudioSettings, drone::CamMode},
     paths,
     screenshot::ScreenshotRequest,
     world::zones::{CurrentZone, Segments},
@@ -21,6 +22,8 @@ use crate::{
 
 /// Seconds to fade a loop fully in or out.
 const FADE: f32 = 2.0;
+/// The same in spawn selection, which jumps between places.
+const SPAWN_FADE: f32 = 0.1;
 /// The loops' gain at full volume: as stored they drown the drone.
 const MAX_GAIN: f32 = 0.1;
 
@@ -160,10 +163,16 @@ fn fade(
     place: Place,
     settings: Res<AudioSettings>,
     time: Res<Time<Real>>,
+    mode: Res<State<CamMode>>,
     mut playing: Query<(Entity, &mut Ambience, Option<&mut AudioSink>)>,
 ) {
     let wanted = place.wanted();
-    let step = time.delta_secs() / FADE;
+    let seconds = if *mode.get() == CamMode::Spawn {
+        SPAWN_FADE
+    } else {
+        FADE
+    };
+    let step = time.delta_secs() / seconds;
     for (entity, mut ambience, sink) in &mut playing {
         let on = wanted.as_deref() == Some(ambience.path.as_str());
         // the sink appears once the file has loaded: fading in starts then

@@ -180,7 +180,7 @@ fn setup(mut commands: Commands, f: Res<UiFonts>) {
             root.spawn((
                 Node {
                     width: px(820.0),
-                    height: px(612.0),
+                    height: px(640.0),
                     max_height: percent(95.0),
                     flex_direction: FlexDirection::Column,
                     border: UiRect::all(px(1.0)),
@@ -277,7 +277,7 @@ fn footer(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
             Node {
                 flex_shrink: 0.0,
                 column_gap: px(8.0),
-                padding: UiRect::new(px(30.0), px(30.0), px(14.0), px(26.0)),
+                padding: UiRect::axes(px(30.0), px(26.0)),
                 border: UiRect::top(px(1.0)),
                 ..default()
             },

@@ -363,8 +363,14 @@ fn toggle_mode(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<CamMode>>,
     mut next: ResMut<NextState<CamMode>>,
+    mut launch: ResMut<Launch>,
 ) {
-    if keys.just_pressed(KeyCode::KeyM) && *mode.get() != CamMode::Spawn {
+    // R in the drone is `respawn`'s; from the free camera it goes back to the drone as well
+    if keys.just_pressed(KeyCode::KeyR) && *mode.get() == CamMode::Free {
+        if launch.again() {
+            next.set(CamMode::Drone);
+        }
+    } else if keys.just_pressed(KeyCode::KeyM) && *mode.get() != CamMode::Spawn {
         next.set(CamMode::Spawn);
     } else if keys.just_pressed(KeyCode::Space) {
         next.set(match mode.get() {

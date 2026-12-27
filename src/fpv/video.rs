@@ -48,7 +48,7 @@ use crate::{
         VIDEO_FEED_NOISE, VIDEO_FEED_OSD_IN_SIGNAL, VIDEO_FEED_RESOLUTION, VIDEO_PAL, VideoFeed,
     },
     shaders,
-    ui::menu::MenuState,
+    ui::{capture::Capture, menu::MenuState},
 };
 
 /// Analog with the resolution effect: the signal's pixels per sample and field line, each way.
@@ -251,6 +251,7 @@ fn update(
     mode: Res<State<CamMode>>,
     menu: Res<State<MenuState>>,
     mut input: ResMut<VideoInput>,
+    screenshot: Res<Capture>,
     effect: Res<VideoEffect>,
     time: Res<Time<Real>>,
     mut chips: Local<ChipCache>,
@@ -288,8 +289,9 @@ fn update(
         )
     });
 
-    // the OSD over the picture: digital (the goggles draw it) or effects off; not over the menu
-    let data = if chip.is_none() && tryp.is_none() && *menu.get() == MenuState::Closed {
+    // the OSD over the picture: digital (the goggles draw it) or effects off; not over the menu, which a screenshot hides
+    let uncovered = *menu.get() == MenuState::Closed || screenshot.active();
+    let data = if chip.is_none() && tryp.is_none() && uncovered {
         let size = window.size();
         // SAFETY: the draw data stays valid until the next call
         unsafe { (api.osd_draw_data)(frame, size.x, size.y, style as i32).as_ref() }

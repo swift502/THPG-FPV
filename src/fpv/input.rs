@@ -30,9 +30,9 @@ pub fn overlay_released(overlay: Res<OverlayInput>) -> bool {
 }
 
 /// Our own keys, kept from libfpv while it doesn't have the keyboard.
-const OWN_KEYS: [KeyCode; 4] = [K::Escape, K::Space, K::KeyR, K::KeyM];
+const OWN_KEYS: [KeyCode; 5] = [K::Escape, K::Space, K::KeyR, K::KeyM, K::F12];
 /// Spawn selection's keys, kept from libfpv there.
-const SPAWN_KEYS: [KeyCode; 4] = [K::Enter, K::NumpadEnter, K::ArrowLeft, K::ArrowRight];
+const SPAWN_KEYS: [KeyCode; 2] = [K::ArrowLeft, K::ArrowRight];
 
 /// `fpv_key`: letters and digits by physical position, as uppercase ASCII; F1-F12 from 273.
 const LETTERS: [KeyCode; 26] = [
@@ -197,7 +197,10 @@ pub fn forward_input(
             };
             match event.state {
                 ButtonState::Pressed if !event.repeat => {
-                    let forward = window.focused && (capture || (game && !own(event.key_code)));
+                    // F12 is our screenshot, even while the overlay has the keyboard
+                    let forward = window.focused
+                        && event.key_code != K::F12
+                        && (capture || (game && !own(event.key_code)));
                     if forward && down.insert(key) {
                         (api.input_key)(key, 1);
                     }

@@ -251,7 +251,7 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
 
 /// The inspection state, shared by the modes.
 #[derive(Resource)]
-pub struct Inspect {
+pub(crate) struct Inspect {
     mode: Option<Mode>,
     editor: portals::Editor,
     lights: lights::Editor,
@@ -262,6 +262,13 @@ pub struct Inspect {
     target: Option<Target>,
     /// The last action's outcome, shown under the readout.
     status: String,
+}
+
+impl Inspect {
+    /// Whether a mode is on, drawing its outlines.
+    pub(crate) fn active(&self) -> bool {
+        self.mode.is_some()
+    }
 }
 
 impl Default for Inspect {

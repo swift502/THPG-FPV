@@ -1,7 +1,8 @@
 //! Free-fly camera with auto exposure and tonemapping, and the display
 //! settings (window mode, VSync, frame cap, anti-aliasing, DLSS sharpness, motion blur; shadow cascades are applied by
 //! `sky.rs`). The cursor is hidden and locked while the window is focused and nothing needs it (see
-//! [`cursor_free`]); the free camera then looks around with the mouse.
+//! [`cursor_free`]); the free camera then looks around with the mouse. Exclusive fullscreen is kept from being always
+//! on top, so another app's focused window draws over it.
 
 use bevy::{
     anti_alias::{
@@ -37,7 +38,7 @@ use bevy::{
     },
     window::{
         CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow,
-        VideoModeSelection, WindowMode,
+        RawHandleWrapper, VideoModeSelection, WindowMode,
     },
 };
 
@@ -65,6 +66,7 @@ pub fn plugin(app: &mut App) {
                 apply_display.run_if(resource_changed::<DisplaySettings>),
                 grab_cursor.run_if(not(resource_exists::<ScreenshotRequest>)),
                 free_look,
+                not_always_on_top,
             ),
         );
     app.sub_app_mut(RenderApp).add_systems(
@@ -403,6 +405,35 @@ fn grab_cursor(
         cursor.visible = !hide;
         cursor.grab_mode = grab;
     }
+}
+
+/// winit makes an exclusive fullscreen window "always on top", which hides whatever app is focused instead. Without
+/// the flag it stacks like any window and still tears. Only while focused: dropping the flag also raises the window.
+fn not_always_on_top(window: Single<(&Window, &RawHandleWrapper), With<PrimaryWindow>>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongW, HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+        };
+        let (window, handle) = *window;
+        if !window.focused || !foreground() {
+            return;
+        }
+        let raw_window_handle::RawWindowHandle::Win32(handle) = handle.get_window_handle() else {
+            return;
+        };
+        let hwnd = handle.hwnd.get();
+        // async: the window belongs to the main thread
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        unsafe {
+            if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
+                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 /// Whether the OS foreground window is ours. `Window::focused` starts true and changes only on a focus event, so a

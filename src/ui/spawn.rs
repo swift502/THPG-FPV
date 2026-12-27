@@ -1,5 +1,5 @@
 //! Spawn selection, where the app starts: the camera shows a segment from its view point, with arrows to the other
-//! segments that have spawn data (`data/spawns.json`) and a mark for each, which the Left and Right keys also step through, and a Spawn button (or Enter), which flies the drone from it. Without any
+//! segments that have spawn data (`data/spawns.json`) and a mark for each, which the Left and Right keys also step through, and a Spawn button (or Space), which flies the drone from it. Without any
 //! spawn data it logs an error and leaves for the free camera at the origin. The segment shown is saved to `config.ini`
 //! and shown again at the next launch.
 
@@ -176,7 +176,7 @@ fn enter(
                     .spawn((Choice::Spawn, button(skin, 48.0, 16.0)))
                     .with_children(|b| {
                         b.spawn(caption(&f, "Spawn", 17.0, skin, 0.25));
-                        keycap(b, &f, "Enter", Some(skin), 3.0, ());
+                        keycap(b, &f, "Space", Some(skin), 3.0, ());
                     });
             });
         });
@@ -281,7 +281,7 @@ impl Selected {
     }
 }
 
-/// Left / Right, as the on-screen arrows; Enter, as the Spawn button.
+/// Left / Right, as the on-screen arrows; Space, as the Spawn button.
 fn keys(
     keys: Res<ButtonInput<KeyCode>>,
     spawns: Res<Spawns>,
@@ -289,7 +289,7 @@ fn keys(
     mut launch: ResMut<Launch>,
     mut mode: ResMut<NextState<CamMode>>,
 ) {
-    if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+    if keys.just_pressed(KeyCode::Space) {
         selected.spawn(&spawns, &mut launch, &mut mode);
     }
     if keys.just_pressed(KeyCode::ArrowLeft) {

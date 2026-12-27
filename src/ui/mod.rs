@@ -3,6 +3,7 @@
 //! Segoe MDL2 Assets icons; and the pieces every screen builds from, with a pointing hand cursor over anything
 //! clickable. Alphas are Bevy's (blended in linear light).
 
+pub mod capture;
 mod hud;
 pub mod menu;
 mod spawn;
@@ -20,6 +21,7 @@ use bevy::{
 /// The game's UI. The launcher adds the pieces it uses itself.
 pub fn plugin(app: &mut App) {
     app.add_plugins((
+        capture::plugin,
         hud::plugin,
         menu::plugin,
         spawn::plugin,

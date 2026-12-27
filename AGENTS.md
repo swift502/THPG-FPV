@@ -8,7 +8,7 @@ The map is converted from the user's own copy of the game by the app's converter
 
 The release is one exe on GitHub Releases, built from main and published by the Publish release workflow (`.github/workflows/release.yml`, run by hand with a version like `v0.1.0`). Run without arguments it opens the launcher (`src/setup/launcher.rs`): pick the game folder, then one button: Build (downloads the pinned libfpv and converts the map, only whichever isn't ready, each from scratch) until setup is complete, then Fly (checks setup again, then starts the exe again with `--play`; a missing piece shows an error and brings back Build). `--play` goes straight into the game, or to the launcher while setup is incomplete.
 - It is a Windows GUI program (no console window); from a terminal it writes to the terminal's console (`attach_console` in `src/main.rs`).
-- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map and sounds), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun, GI settings and lamps, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
+- Everything it writes is in the **home folder** `thpg_fpv\` next to the exe (`src/paths.rs`); deleting it uninstalls. It holds `assets\` (the map and sounds), `libfpv\`, `cache\lighting.bin` (the finished GI bake, loaded on a launch with the same map, sun, GI settings and lamps, deleted when they change, removed by Uninstall; `src/render/gi/cache.rs`, bump its `FORMAT` when the bake's output changes) `screenshots\` (F12, `src/ui/capture.rs`) and `config.ini` (game folder and menu settings, `src/config.rs`); dev builds add `reports\`.
 - `data\` is embedded in the exe (defaults for the JSON files, the recipes); the shaders are `embedded_asset!`. Don't add loose runtime files.
 - Setup builds `assets.tmp` / `libfpv.tmp` and swaps them in when complete. `assets\VERSION` holds `setup::MAP_VERSION`: **bump it when converter output changes**, so existing installs read as outdated. `libfpv\VERSION` holds the libfpv release.
 - **Don't introduce migration code unless explicitly asked** When a format changes, change the code and update the user's own files to match. No migration, compatibility or auto-wipe code.
@@ -93,7 +93,7 @@ src/                  Bevy app
     layers.rs         the game's layered materials (extension of StandardMaterial, bindless)
     water.rs          still water (waves, Fresnel, refracted bed fading with depth, screen-space reflections) and sloped water
     sky.rs            atmosphere, sun; shadows.rs: the sun's cascades, cached while they still cover the view
-    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (frame cap, anti-aliasing: FXAA / SMAA at High or DLSS Super Resolution, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
+    camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (exclusive fullscreen, kept from being always on top so a focused app draws over it; frame cap, anti-aliasing: FXAA / SMAA at High or DLSS Super Resolution, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
     latency.rs        frame pacing: when input, libfpv's pose and presentation happen
     warmup.rs         prepares the pipelines of hidden zones; samplers.rs: shares identical samplers (bindless limit); batches.rs: draw counts with `THPG_PROFILE`
     gi/               baked GI, a GPU path-traced lightmap; mod.rs says what each file does
@@ -144,11 +144,12 @@ Settings live in resources, defaults in each resource's `Default`. The menu save
 
 | Key | Action |
 | --- | --- |
-| Space | switch drone / free camera (not in spawn selection) |
-| R | respawn the drone at its launch point |
+| Space | switch drone / free camera |
+| R | respawn the drone at its launch point; from the free camera, back to the drone there |
 | M | spawn selection, from the drone or the free camera |
 | Left, Right | spawn selection: previous / next segment |
-| Enter | spawn selection: spawn |
+| Space | spawn selection: spawn |
+| F12 | anywhere: screenshot without our UI (libfpv's stays) into `screenshots\` in the home folder |
 | Tab | free camera, dev builds: the debug menu, which lists the modes (reports, tagging, rebuilt normals, portal editor, light editor, zone mode, sound boxes, water sounds, spawn points). A click turns a mode on; in a mode, Tab closes it; the drone and spawn selection turn it off |
 | F, T, Z | free camera, dev builds: toggle report mode, tagging mode, zone mode |
 | F8 | libfpv's overlay: radio setup, quad, rates, camera and sound settings. Captures input while it wants it |
@@ -160,7 +161,7 @@ These are all; the menu's footer buttons show F8, Space and R, and the free came
 
 ### Spawns
 
-The app starts in spawn selection (`ui/spawn.rs`, `CamMode::Spawn`): the camera shows a segment from its view point, with a card at the bottom (previous / next segment, its name, a mark per segment, Spawn). Spawn (or Enter) flies the drone from the segment's spawn point; R respawns there. M returns to it. Only segments with both a spawn point and a view are offered, in `spawns.json`'s order (the editor adds new ones at the end). The one last shown is saved in `config.ini` (`[spawn]`) and shown at the next launch, else the first; with none, an error is logged and the free camera opens at 0, 0, 0. There is no built-in fallback position. `THPG_CAM` / report mode start in the free camera.
+The app starts in spawn selection (`ui/spawn.rs`, `CamMode::Spawn`): the camera shows a segment from its view point, with a card at the bottom (previous / next segment, its name, a mark per segment, Spawn). Spawn (or Space) flies the drone from the segment's spawn point; R respawns there. M returns to it. Only segments with both a spawn point and a view are offered, in `spawns.json`'s order (the editor adds new ones at the end). The one last shown is saved in `config.ini` (`[spawn]`) and shown at the next launch, else the first; with none, an error is logged and the free camera opens at 0, 0, 0. There is no built-in fallback position. `THPG_CAM` / report mode start in the free camera.
 
 They're saved to `data/spawns.json` (per segment: `spawn` position and yaw, `view` position, yaw and pitch; degrees). The spawn editor (Tab menu; `inspect/spawns.rs`), for the segment the camera is in: 1 places the spawn point just above the surface under the crosshair, facing the camera's way, 2 saves the camera as the view, 3 removes both.
 
@@ -193,7 +194,7 @@ The DLSS viewport also applies to the transmission pass (`bevy_pbr/src/transmiss
 
 ## Sound
 
-The drone's sound is libfpv's (`fpv/audio.rs`). Each world segment also has an ambient loop (`world/ambience.rs`), picked by name in `data/ambience.json` (edited by hand); the game's own assignment isn't read. Sound boxes override it: the sound box editor (Tab menu; `inspect/sounds.rs`) draws them (1 at each of two opposite corners), 2 gives the box the next loop in `sounds\ambience`, 3 deletes it; saved to `data/sound_boxes.json`, the first box around the camera wins. The converter writes every environmental candidate to `assets\sounds\<group>\` (ambience, water, wind_rain, animals, machines, city_oneshots) from `STREAMS/STREAMALL.FSB.PS3` and `ZONES/GLOBAL_SFX_VRAM.PAK.PS3` (FSB3 holding MP3; names are cut at 30 characters). Only `ambience` and `water` are played so far; trim the export to the sounds in use once the list is settled. Nothing in either bank is named for leaves. The menu's Overall volume scales Drone volume and Environment volume.
+The drone's sound is libfpv's (`fpv/audio.rs`). Each world segment also has an ambient loop (`world/ambience.rs`), picked by name in `data/ambience.json` (edited by hand), crossfaded (over 0.1 s in spawn selection); the game's own assignment isn't read. Sound boxes override it: the sound box editor (Tab menu; `inspect/sounds.rs`) draws them (1 at each of two opposite corners), 2 gives the box the next loop in `sounds\ambience`, 3 deletes it; saved to `data/sound_boxes.json`, the first box around the camera wins. The converter writes every environmental candidate to `assets\sounds\<group>\` (ambience, water, wind_rain, animals, machines, city_oneshots) from `STREAMS/STREAMALL.FSB.PS3` and `ZONES/GLOBAL_SFX_VRAM.PAK.PS3` (FSB3 holding MP3; names are cut at 30 characters). Only `ambience` and `water` are played so far; trim the export to the sounds in use once the list is settled. Nothing in either bank is named for leaves. The menu's Overall volume scales Drone volume and Environment volume.
 
 Water sounds (`world/water_sounds.rs`) are points with a loop from `sounds\water` and a radius: stereo, panned by the direction from the camera, fading to silence at the radius, no Doppler, under Environment volume. In the water sound editor (Tab menu; `inspect/water.rs`): 1 places one at the camera, 2 gives it the next loop, 3 deletes it, 4 types its radius; saved to `data/water_sounds.json`. The bank's water loops decode two MP3 frames longer than their sound (the ambient loops decode exactly), so the app cuts the loop out of the middle and blends the seam.
 
