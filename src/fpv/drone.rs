@@ -64,8 +64,8 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// Space toggles between the free camera and the drone, and leaves spawn selection for the free camera. M goes to
-/// spawn selection from either.
+/// Space toggles between the free camera and the drone. M goes to spawn selection from either; only spawning leaves
+/// it.
 #[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CamMode {
     #[default]
@@ -370,7 +370,8 @@ fn toggle_mode(
     } else if keys.just_pressed(KeyCode::Space) {
         next.set(match mode.get() {
             CamMode::Free => CamMode::Drone,
-            CamMode::Drone | CamMode::Spawn => CamMode::Free,
+            CamMode::Drone => CamMode::Free,
+            CamMode::Spawn => return,
         });
     }
 }

@@ -1,18 +1,19 @@
 //! Surface inspection in free camera (dev builds only, the `dev` feature): a crosshair, and a readout of the surface
 //! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab steps to the next surface along the ray,
-//! through transparent and cut-out ones. Each key toggles its mode or switches from another mode.
-//! The drone turns inspection off.
+//! through transparent and cut-out ones. F opens the debug menu (see [`menu`]), which lists the modes, and closes the
+//! active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
 //! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion, no sway), see [`tagging`];
-//! - rebuilt normals (V): meshes with normals rebuilt from geometry are purple;
-//! - portal editor (P): create and edit upright portal pairs, see [`portals`];
-//! - light editor (L): lamps for the baked lighting, see [`lights`];
+//! - rebuilt normals: meshes with normals rebuilt from geometry are purple;
+//! - portal editor: create and edit upright portal pairs, see [`portals`];
+//! - light editor: lamps for the baked lighting, see [`lights`];
 //! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`];
-//! - sound box editor (B): boxes with their own ambient loop, see [`sounds`];
-//! - water sound editor (N): points where water is heard, see [`water`];
-//! - spawn editor (G): each segment's spawn point and view, see [`spawns`].
+//! - sound box editor: boxes with their own ambient loop, see [`sounds`];
+//! - water sound editor: points where water is heard, see [`water`];
+//! - spawn editor: each segment's spawn point and view, see [`spawns`].
 
 mod lights;
+mod menu;
 mod portals;
 mod report;
 mod select;
@@ -41,6 +42,7 @@ use crate::{
     },
 };
 
+pub use menu::DebugMenu;
 pub use report::Note;
 pub use water::RadiusEntry;
 
@@ -50,12 +52,8 @@ pub fn plugin(app: &mut App) {
         .init_resource::<RadiusEntry>()
         .init_gizmo_group::<InspectGizmos>()
         .add_systems(Startup, (setup, zones::spawn_panel))
-        .add_systems(OnEnter(CamMode::Drone), |mut i: ResMut<Inspect>| {
-            i.set_mode(None)
-        })
-        .add_systems(OnEnter(CamMode::Spawn), |mut i: ResMut<Inspect>| {
-            i.set_mode(None)
-        })
+        .add_systems(OnEnter(CamMode::Drone), turn_off)
+        .add_systems(OnEnter(CamMode::Spawn), turn_off)
         .add_systems(
             PreUpdate,
             (
@@ -128,7 +126,7 @@ pub fn plugin(app: &mut App) {
             )
                 .before(crate::fpv::terminate),
         )
-        .add_plugins((report::plugin, tagging::plugin));
+        .add_plugins((menu::plugin, report::plugin, tagging::plugin));
 }
 
 /// `THPG_REPORT=1`: start in report mode (and so in free camera).
@@ -162,17 +160,35 @@ impl Mode {
         Mode::Spawns,
     ];
 
-    fn key(self) -> KeyCode {
+    fn key(self) -> Option<KeyCode> {
         match self {
-            Mode::Report => KeyCode::KeyR,
-            Mode::Tagging => KeyCode::KeyT,
-            Mode::Normals => KeyCode::KeyV,
-            Mode::Portals => KeyCode::KeyP,
-            Mode::Lights => KeyCode::KeyL,
-            Mode::Zones => KeyCode::KeyZ,
-            Mode::Sounds => KeyCode::KeyB,
-            Mode::Water => KeyCode::KeyN,
-            Mode::Spawns => KeyCode::KeyG,
+            Mode::Report => Some(KeyCode::KeyR),
+            Mode::Tagging => Some(KeyCode::KeyT),
+            Mode::Zones => Some(KeyCode::KeyZ),
+            _ => None,
+        }
+    }
+
+    fn key_name(self) -> Option<&'static str> {
+        match self {
+            Mode::Report => Some("R"),
+            Mode::Tagging => Some("T"),
+            Mode::Zones => Some("Z"),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Report => "Report mode",
+            Mode::Tagging => "Tagging mode",
+            Mode::Normals => "Rebuilt normals",
+            Mode::Portals => "Portal editor",
+            Mode::Lights => "Light editor",
+            Mode::Zones => "Zone mode",
+            Mode::Sounds => "Sound boxes",
+            Mode::Water => "Water sounds",
+            Mode::Spawns => "Spawn points",
         }
     }
 
@@ -180,28 +196,28 @@ impl Mode {
     fn header(self) -> &'static str {
         match self {
             Mode::Report => {
-                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R close"
+                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R / F close"
             }
             Mode::Tagging => {
-                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T close"
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T / F close"
             }
-            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  V close",
+            Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  F close",
             Mode::Portals => {
-                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   P Close"
+                "PORTALS   Tab Select   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   F Close"
             }
             Mode::Lights => {
-                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Select   L Close"
+                "LIGHTS   1 Point   2 Spot   3 Move   4 Flip spot   5 Delete   Tab Select   F Close"
             }
             // its panel has its own
             Mode::Zones => "",
             Mode::Sounds => {
-                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   B Close"
+                "SOUND BOXES   1 Draw box (corner, corner)   2 Assign sound   3 Delete box   Tab Select   F Close"
             }
             Mode::Water => {
-                "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Select   N Close"
+                "WATER SOUNDS   1 Place   2 Assign sound   3 Delete   4 Radius   Tab Select   F Close"
             }
             Mode::Spawns => {
-                "SPAWNS   1 Place spawn point   2 Set view to camera   3 Remove from zone   G Close"
+                "SPAWNS   1 Place spawn point   2 Set view to camera   3 Remove from zone   F Close"
             }
         }
     }
@@ -379,12 +395,32 @@ fn setup(
     ));
 }
 
-/// Each mode's key turns it on, or off when it's the current one.
-fn toggle(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>) {
-    if let Some(mode) = Mode::ALL.into_iter().find(|m| keys.just_pressed(m.key())) {
+/// F closes the active mode, or with none opens or closes the debug menu. A mode's key turns it on, or off when it's the current one.
+fn toggle(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut inspect: ResMut<Inspect>,
+    mut menu: ResMut<DebugMenu>,
+) {
+    if keys.just_pressed(KeyCode::KeyF) {
+        if inspect.mode.is_some() {
+            inspect.set_mode(None);
+        } else {
+            menu.0 ^= true;
+        }
+    } else if let Some(mode) = Mode::ALL
+        .into_iter()
+        .find(|m| m.key().is_some_and(|k| keys.just_pressed(k)))
+    {
         let next = (inspect.mode != Some(mode)).then_some(mode);
         inspect.set_mode(next);
+        menu.0 = false;
     }
+}
+
+/// Leaving the free camera.
+fn turn_off(mut inspect: ResMut<Inspect>, mut menu: ResMut<DebugMenu>) {
+    inspect.set_mode(None);
+    menu.set_if_neq(DebugMenu(false));
 }
 
 /// Zone mode has its own panel.

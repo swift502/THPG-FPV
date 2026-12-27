@@ -14,7 +14,7 @@ use bevy::{
 
 use KeyCode as K;
 
-use super::api;
+use super::{api, drone::CamMode};
 use crate::ui::menu::{MenuState, Typing};
 
 /// The overlay's state at the start of the frame, before this frame's input reached it.
@@ -31,6 +31,8 @@ pub fn overlay_released(overlay: Res<OverlayInput>) -> bool {
 
 /// Our own keys, kept from libfpv while it doesn't have the keyboard.
 const OWN_KEYS: [KeyCode; 4] = [K::Escape, K::Space, K::KeyR, K::KeyM];
+/// Spawn selection's keys, kept from libfpv there.
+const SPAWN_KEYS: [KeyCode; 4] = [K::Enter, K::NumpadEnter, K::ArrowLeft, K::ArrowRight];
 
 /// `fpv_key`: letters and digits by physical position, as uppercase ASCII; F1-F12 from 273.
 const LETTERS: [KeyCode; 26] = [
@@ -155,7 +157,7 @@ pub fn overlay_key_name() -> String {
 }
 
 /// Keyboard and mouse to libfpv. Everything goes while the overlay has the input; otherwise every
-/// key but [`OWN_KEYS`], and nothing while the pause menu is open or a report note is typed.
+/// key but [`OWN_KEYS`] (and in spawn selection [`SPAWN_KEYS`]), and nothing while the pause menu is open or a report note is typed.
 #[allow(clippy::too_many_arguments)]
 pub fn forward_input(
     mut overlay: ResMut<OverlayInput>,
@@ -164,6 +166,7 @@ pub fn forward_input(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
     menu: Res<State<MenuState>>,
+    mode: Res<State<CamMode>>,
     typing: Typing,
     mut down: Local<HashSet<i32>>,
 ) {
@@ -178,6 +181,9 @@ pub fn forward_input(
         overlay.open = (api.overlay_is_open)() != 0;
         let capture = overlay.wants_input;
         let game = *menu.get() == MenuState::Closed && !typing.active();
+        let own = |key| {
+            OWN_KEYS.contains(&key) || (*mode.get() == CamMode::Spawn && SPAWN_KEYS.contains(&key))
+        };
 
         (api.overlay_set_display)(window.width(), window.height(), window.scale_factor());
         if !window.focused {
@@ -191,8 +197,7 @@ pub fn forward_input(
             };
             match event.state {
                 ButtonState::Pressed if !event.repeat => {
-                    let forward = window.focused
-                        && (capture || (game && !OWN_KEYS.contains(&event.key_code)));
+                    let forward = window.focused && (capture || (game && !own(event.key_code)));
                     if forward && down.insert(key) {
                         (api.input_key)(key, 1);
                     }

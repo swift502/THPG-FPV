@@ -378,6 +378,7 @@ fn grab_cursor(
     mode: Res<State<CamMode>>,
     overlay: Res<OverlayInput>,
     typing: Typing,
+    #[cfg(feature = "dev")] debug_menu: Res<crate::inspect::DebugMenu>,
     mut was_focused: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
@@ -389,6 +390,8 @@ fn grab_cursor(
     }
     *was_focused = focused;
     let hide = focused && *mode.get() != CamMode::Spawn && !cursor_free(&menu, &overlay, &typing);
+    #[cfg(feature = "dev")]
+    let hide = hide && !debug_menu.0;
     // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock holds
     // it wherever it is, even on another screen, where a click would take the focus away.
     let grab = if hide {

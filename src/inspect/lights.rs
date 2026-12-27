@@ -1,4 +1,4 @@
-//! The light editor (L): place point and spot lights, move, flip and delete them. L selects the nearest one and Tab
+//! The light editor: place point and spot lights, move, flip and delete them. The nearest one is selected and Tab
 //! cycles. A new light goes where the crosshair hits. Lighting is rebaked when the mode closes.
 
 use bevy::{

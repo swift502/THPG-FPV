@@ -7,6 +7,7 @@
 //! `zone_display.json` (also in `data/`) says, for each segment the camera is in, how every segment draws: off, its
 //! LOD shell, full detail or both. Segments missing from it draw only themselves, in full detail. Zones that are part
 //! of a segment (`lod_parent`) go with it. Off disables collision except at a nearby portal's destination.
+//! Spawn selection (`ui::spawn`) draws every segment in full detail instead.
 //!
 //! Detail changes in other visible segments are spread over successive frames.
 //! Zone mode (`inspect::zones`, dev builds) edits the table and the grid.
@@ -17,6 +18,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    fpv::drone::CamMode,
     paths,
     world::{WorldManifest, ZoneMesh, ZoneName, portals::Portals},
 };
@@ -305,6 +307,7 @@ pub fn locate(
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     current: Res<CurrentZone>,
+    cam_mode: Res<State<CamMode>>,
     portals: Res<Portals>,
     camera: Single<&Transform, With<Camera3d>>,
     display: Res<ZoneDisplay>,
@@ -317,10 +320,15 @@ pub fn apply(
         Some(here) => display.mode(&segments.names[here], &segments.names[s]),
         None => ZoneMode::Full,
     };
+    let selecting = *cam_mode.get() == CamMode::Spawn;
     // A segment's whole hierarchy swaps at once, so a cell boundary could put nine swaps on one frame
-    let instant = display.is_changed() || shown.len() != segments.names.len();
+    let instant = display.is_changed()
+        || shown.len() != segments.names.len()
+        || (selecting && cam_mode.is_changed());
     shown.resize(segments.names.len(), ZoneMode::Off);
-    step_detail(&mut shown, current.0, current.is_changed(), instant, mode);
+    step_detail(&mut shown, current.0, current.is_changed(), instant, |s| {
+        if selecting { ZoneMode::Full } else { mode(s) }
+    });
     for (zone, name, mut visibility) in &mut roots {
         let Some(segment) = segments.of(&name.0) else {
             continue;

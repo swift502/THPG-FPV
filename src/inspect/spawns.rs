@@ -1,4 +1,4 @@
-//! The spawn editor (G), for the segment the camera is in: 1 puts its spawn point under the crosshair, facing the way
+//! The spawn editor, for the segment the camera is in: 1 puts its spawn point under the crosshair, facing the way
 //! the camera does, 2 saves the camera as the view spawn selection shows it from, 3 removes both.
 
 use bevy::{

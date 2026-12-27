@@ -1,4 +1,4 @@
-//! The water sound editor (N): points where a water loop is heard (`world::water_sounds`). 1 places one at the
+//! The water sound editor: points where a water loop is heard (`world::water_sounds`). 1 places one at the
 //! camera, 2 gives the selected one the next loop, 3 deletes it, 4 types its radius (Enter sets it, Esc cancels).
 //! The nearest one is selected and Tab cycles.
 

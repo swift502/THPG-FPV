@@ -292,25 +292,13 @@ fn shortcuts_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
         "Previous / next zone (spawn selection)",
         "Left / Right",
     );
+    shortcut(p, f, "Spawn (spawn selection)", "Enter");
     heading(p, f, "Free camera");
     shortcut(p, f, "Fly", "W A S D");
     shortcut(p, f, "Down / up", "Q / E");
     shortcut(p, f, "Faster", "Shift");
     shortcut(p, f, "Look around", "Mouse");
     shortcut(p, f, "Speed up / slow down", "Mouse wheel");
-    #[cfg(feature = "dev")]
-    {
-        heading(p, f, "Debug");
-        shortcut(p, f, "Report surface or view (free camera)", "R");
-        shortcut(p, f, "Tagging mode (free camera)", "T");
-        shortcut(p, f, "Rebuilt normals (free camera)", "V");
-        shortcut(p, f, "Zone mode (free camera)", "Z");
-        shortcut(p, f, "Portal editor (free camera)", "P");
-        shortcut(p, f, "Light editor (free camera)", "L");
-        shortcut(p, f, "Sound boxes (free camera)", "B");
-        shortcut(p, f, "Water sounds (free camera)", "N");
-        shortcut(p, f, "Spawn points (free camera)", "G");
-    }
 }
 
 fn sidebar(panel: &mut ChildSpawnerCommands, f: &UiFonts) {

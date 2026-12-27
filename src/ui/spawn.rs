@@ -1,10 +1,11 @@
 //! Spawn selection, where the app starts: the camera shows a segment from its view point, with arrows to the other
-//! segments that have spawn data (`data/spawns.json`), which the Left and Right keys also step through, and a Spawn button, which flies the drone from it. Without any
+//! segments that have spawn data (`data/spawns.json`), which the Left and Right keys also step through, and a Spawn button (or Enter), which flies the drone from it. Without any
 //! spawn data it logs an error and leaves for the free camera at the origin.
 
 use bevy::{
     camera_controller::free_camera::FreeCameraState,
-    input_focus::InputFocus,
+    input::InputSystems,
+    input_focus::{InputFocus, InputFocusSystems},
     picking::hover::Hovered,
     prelude::*,
     ui_widgets::{Activate, Button as WButton},
@@ -19,6 +20,15 @@ use crate::{
 pub fn plugin(app: &mut App) {
     app.init_resource::<Selected>()
         .add_systems(OnEnter(CamMode::Spawn), enter)
+        // no button keeps the focus, or Enter would press it too
+        .add_systems(
+            PreUpdate,
+            unfocus
+                .after(InputSystems)
+                .before(InputFocusSystems::Dispatch)
+                .run_if(in_state(CamMode::Spawn))
+                .run_if(crate::ui::menu::controls_active),
+        )
         .add_systems(OnExit(CamMode::Spawn), unfocus)
         .add_systems(
             Update,
@@ -182,7 +192,15 @@ fn show(
         **camera = view.camera();
     }
     for mut text in &mut label {
-        text.0 = selected.0.trim_start_matches("Z_").replace('_', " ");
+        let mut name = selected
+            .0
+            .trim_start_matches("Z_")
+            .replace('_', " ")
+            .to_lowercase();
+        if let Some(first) = name.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        text.0 = name;
     }
 }
 
@@ -197,8 +215,26 @@ impl Selected {
     }
 }
 
-/// Left / Right, as the on-screen arrows.
-fn keys(keys: Res<ButtonInput<KeyCode>>, spawns: Res<Spawns>, mut selected: ResMut<Selected>) {
+impl Selected {
+    fn spawn(&self, spawns: &Spawns, launch: &mut Launch, mode: &mut NextState<CamMode>) {
+        if let Some(spawn) = spawns.0.get(&self.0).and_then(|e| e.spawn) {
+            launch.at(spawn.position.into(), spawn.yaw.to_radians());
+            mode.set(CamMode::Drone);
+        }
+    }
+}
+
+/// Left / Right, as the on-screen arrows; Enter, as the Spawn button.
+fn keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    spawns: Res<Spawns>,
+    mut selected: ResMut<Selected>,
+    mut launch: ResMut<Launch>,
+    mut mode: ResMut<NextState<CamMode>>,
+) {
+    if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+        selected.spawn(&spawns, &mut launch, &mut mode);
+    }
     if keys.just_pressed(KeyCode::ArrowLeft) {
         selected.step(&spawns, false);
     }
@@ -221,12 +257,7 @@ fn on_activate(
     match choice {
         Choice::Previous => selected.step(&spawns, false),
         Choice::Next => selected.step(&spawns, true),
-        Choice::Spawn => {
-            if let Some(spawn) = spawns.0.get(&selected.0).and_then(|e| e.spawn) {
-                launch.at(spawn.position.into(), spawn.yaw.to_radians());
-                mode.set(CamMode::Drone);
-            }
-        }
+        Choice::Spawn => selected.spawn(&spawns, &mut launch, &mut mode),
     }
 }
 
@@ -240,7 +271,7 @@ fn hover(mut buttons: Query<(&HoverBg, &Hovered, &mut BackgroundColor), With<Cho
     }
 }
 
-/// A focused button would also act on Space, which switches the camera.
+/// A focused button would also act on Enter and Space.
 fn unfocus(focus: Option<ResMut<InputFocus>>) {
     if let Some(mut focus) = focus {
         focus.clear();
