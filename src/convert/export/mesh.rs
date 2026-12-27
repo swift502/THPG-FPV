@@ -1,4 +1,4 @@
-//! Mesh decoding for export (UV sets per material kind, foliage normals) and the glTF meshes.
+//! Mesh decoding for export (UV sets per material kind, foliage normals and sway) and the glTF meshes.
 
 use std::collections::HashMap;
 
@@ -27,6 +27,8 @@ pub struct MeshData {
     t1: Option<Vec<f32>>,
     pub(super) idx: Vec<u32>,
     tan: Option<Vec<f32>>,
+    /// foliage: metres each vertex moves in the breeze
+    sway: Option<Vec<f32>>,
 }
 
 impl MeshData {
@@ -55,6 +57,9 @@ impl MeshData {
                     if let Some(tan) = &mut self.tan {
                         tan.extend_from_within(4 * v..4 * v + 4);
                     }
+                    if let Some(sway) = &mut self.sway {
+                        sway.extend_from_within(v..v + 1);
+                    }
                     new as u32
                 });
         }
@@ -81,6 +86,7 @@ impl MeshData {
             t1: None,
             idx,
             tan: None,
+            sway: None,
         }
     }
 
@@ -178,7 +184,7 @@ impl SceneExport<'_> {
     }
 
     /// An object's meshes, minus those of skipped materials, with faulty normals repaired; foliage gets its plants'
-    /// normals.
+    /// normals and sway.
     pub(super) fn decode_object(&mut self, obj: &SceneObject, stats: &mut Stats) -> Vec<MeshData> {
         let mut meshes = Vec::new();
         for rec in &obj.meshes {
@@ -253,6 +259,7 @@ impl SceneExport<'_> {
                     pos: &m.p,
                     tris: &m.idx,
                     nrm: &mut m.nrm,
+                    sway: m.sway.insert(vec![0.0; m.p.len() / 3]),
                 })
                 .collect();
             foliage::crown_normals(&mut parts);
@@ -283,6 +290,7 @@ impl SceneExport<'_> {
             t1: Some(t1),
             idx: d.tris,
             tan: Some(tan),
+            sway: None,
         })
     }
 
@@ -304,6 +312,7 @@ impl SceneExport<'_> {
             t1: Some(self.input_uv(rec, Some(shader), 1)),
             idx: d.tris,
             tan: None,
+            sway: None,
         })
     }
 
@@ -358,6 +367,7 @@ impl SceneExport<'_> {
             t1: d.t1,
             idx: d.tris,
             tan: None,
+            sway: None,
         })
     }
 
@@ -413,6 +423,9 @@ impl SceneExport<'_> {
             if let Some(tan) = &m.tan {
                 // UV sets 2 and 3, packed
                 attrs.insert("TANGENT".into(), json!(attribute(g, tan, vc, "VEC4")));
+            }
+            if let Some(sway) = &m.sway {
+                attrs.insert("_SWAY".into(), json!(attribute(g, sway, vc, "SCALAR")));
             }
             let idx: Vec<u8> = m
                 .idx

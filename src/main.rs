@@ -26,6 +26,7 @@ mod world;
 use std::num::NonZero;
 
 use bevy::{
+    gltf::GltfPlugin,
     post_process::auto_exposure::AutoExposurePlugin,
     prelude::*,
     render::{
@@ -85,6 +86,8 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
     ));
     app.add_plugins((
         DefaultPlugins
+            // the converter's foliage sway
+            .set(GltfPlugin::default().add_custom_vertex_attribute("SWAY", bevy::pbr::SWAY))
             .set(AssetPlugin {
                 file_path: paths::assets().to_string_lossy().into_owned(),
                 ..default()

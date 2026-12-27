@@ -1,5 +1,5 @@
-//! Tagging mode: material tags (see [`crate::world::tags`]). 1, 2 and 4 toggle no collision, wire and no GI occlusion
-//! on the targeted material, wherever it is used; 3 steps it through high emissive, low emissive and neither. Tagged materials are drawn solid and unlit in the tag's
+//! Tagging mode: material tags (see [`crate::world::tags`]). 1, 2, 4 and 5 toggle no collision, wire, no GI occlusion
+//! and no sway on the targeted material, wherever it is used; 3 steps it through high emissive, low emissive and neither. Tagged materials are drawn solid and unlit in the tag's
 //! colour. Collision reloads on a change of the first two, the lightmap on the others.
 //! The same colouring shows meshes with rebuilt normals in purple in M mode.
 
@@ -14,7 +14,7 @@ use crate::{
     render::layers,
     world::{
         MapSurface, ShadowProxy, ZoneMesh,
-        tags::{Emissive, LowEmissive, NoCollision, NoGiOcclusion, Tag, Tagged, Wire},
+        tags::{Emissive, LowEmissive, NoCollision, NoGiOcclusion, NoSway, Tag, Tagged, Wire},
     },
 };
 
@@ -27,6 +27,7 @@ pub(super) fn plugin(app: &mut App) {
                 toggle::<Wire>(KeyCode::Digit2),
                 cycle_emissive,
                 toggle::<NoGiOcclusion>(KeyCode::Digit4),
+                toggle::<NoSway>(KeyCode::Digit5),
             )
                 .after(Probe)
                 .run_if(crate::ui::menu::controls_active)
@@ -100,6 +101,7 @@ pub(super) struct MaterialTags<'w> {
     emissive: Res<'w, Tagged<Emissive>>,
     low_emissive: Res<'w, Tagged<LowEmissive>>,
     no_gi_occlusion: Res<'w, Tagged<NoGiOcclusion>>,
+    no_sway: Res<'w, Tagged<NoSway>>,
 }
 
 impl MaterialTags<'_> {
@@ -111,6 +113,7 @@ impl MaterialTags<'_> {
             (self.emissive.contains(material), Emissive::NAME),
             (self.low_emissive.contains(material), LowEmissive::NAME),
             (self.no_gi_occlusion.contains(material), NoGiOcclusion::NAME),
+            (self.no_sway.contains(material), NoSway::NAME),
         ]
         .into_iter()
         .filter(|(tagged, _)| *tagged)
@@ -124,6 +127,7 @@ impl MaterialTags<'_> {
             || self.emissive.is_changed()
             || self.low_emissive.is_changed()
             || self.no_gi_occlusion.is_changed()
+            || self.no_sway.is_changed()
     }
 
     /// The colour of a material's tag, the GI ones first.
@@ -134,6 +138,9 @@ impl MaterialTags<'_> {
             Some(Tint::Emissive)
         } else if self.low_emissive.contains(material) {
             Some(Tint::LowEmissive)
+        } else if self.no_sway.contains(material) {
+            // before no collision, which all foliage has
+            Some(Tint::NoSway)
         } else if self.no_collision.contains(material) {
             Some(Tint::NoCollision)
         } else if self.wire.contains(material) {
@@ -152,17 +159,19 @@ enum Tint {
     NoGiOcclusion,
     RebuiltNormals,
     LowEmissive,
+    NoSway,
 }
 
 impl Tint {
-    /// Red, green, blue, yellow, purple and cyan, in the order above.
-    const COLOURS: [Color; 6] = [
+    /// Red, green, blue, yellow, purple, cyan and orange, in the order above.
+    const COLOURS: [Color; 7] = [
         Color::srgb(1.0, 0.0, 0.0),
         Color::srgb(0.0, 1.0, 0.0),
         Color::srgb(0.0, 0.0, 1.0),
         Color::srgb(1.0, 1.0, 0.0),
         Color::linear_rgb(4.0, 0.03, 12.0),
         Color::srgb(0.0, 1.0, 1.0),
+        Color::srgb(1.0, 0.45, 0.0),
     ];
 }
 
@@ -178,7 +187,7 @@ fn tint(
     tags: MaterialTags,
     mut shown: Local<Option<Mode>>,
     added: Query<(), Added<ZoneMesh>>,
-    mut colours: Local<Option<[Handle<StandardMaterial>; 6]>>,
+    mut colours: Local<Option<[Handle<StandardMaterial>; 7]>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     meshes: Query<
         (

@@ -3,7 +3,7 @@
 //! through transparent and cut-out ones. Each key toggles its mode or switches from another mode.
 //! The drone turns inspection off.
 //! - reports of surfaces and views (R, or `THPG_REPORT=1`, which starts there), see [`report`];
-//! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion), see [`tagging`];
+//! - tagging mode (T): material tags (no collision, wires, emissive, no GI occlusion, no sway), see [`tagging`];
 //! - rebuilt normals (M): meshes with normals rebuilt from geometry are purple;
 //! - portal editor (P): create and edit upright portal pairs, see [`portals`];
 //! - light editor (L): lamps for the baked lighting, see [`lights`];
@@ -168,7 +168,7 @@ impl Mode {
                 "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  R close"
             }
             Mode::Tagging => {
-                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  T close"
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  T close"
             }
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  M close",
             Mode::Portals => {

@@ -42,10 +42,20 @@ index 25a9e01..e973168 100644
                  (key.bind_group_data.bits() >> STANDARD_MATERIAL_KEY_DEPTH_BIAS_SHIFT) as i32;
          }
 diff --git a/src/prepass/io.wesl b/src/prepass/io.wesl
-index 0ba4770..c76bd76 100644
+index 0ba4770..728f800 100644
 --- a/src/prepass/io.wesl
 +++ b/src/prepass/io.wesl
-@@ -107,7 +107,8 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
+@@ -29,6 +29,9 @@ struct UncompressedVertex {
+ 
+ struct Vertex {
+     @builtin(instance_index) instance_index: u32,
++    // THPG patch: foliage sway.
++    @if(VERTEX_SWAY)
++    @location(9) sway: f32,
+     @if(VERTEX_POSITIONS_COMPRESSED)
+     @location(0) compressed_position: vec4<f32>,
+     @else
+@@ -107,7 +110,8 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
  struct VertexOutput {
      /// This is `clip position` when the struct is used as a vertex stage output
      /// and `frag coord` when used as a fragment stage input
@@ -55,21 +65,90 @@ index 0ba4770..c76bd76 100644
  
      @if(VERTEX_UVS_A)
      @location(0) uv: vec2<f32>,
+diff --git a/src/prepass/mod.rs b/src/prepass/mod.rs
+index 0840e6d..7cbdff4 100644
+--- a/src/prepass/mod.rs
++++ b/src/prepass/mod.rs
+@@ -566,6 +566,11 @@ impl PrepassPipeline {
+             shader_defs.push("VERTEX_COLORS".into());
+             vertex_attributes.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(7));
+         }
++        // THPG patch: foliage sway.
++        if layout.0.contains(crate::SWAY) {
++            shader_defs.push("VERTEX_SWAY".into());
++            vertex_attributes.push(crate::SWAY.at_shader_location(9));
++        }
+         if mesh_key.contains(MeshPipelineKey::MOTION_VECTOR_PREPASS) {
+             shader_defs.push("MOTION_VECTOR_PREPASS".into());
+         }
+diff --git a/src/prepass/prepass.wesl b/src/prepass/prepass.wesl
+index 131ff2a..d9328ca 100644
+--- a/src/prepass/prepass.wesl
++++ b/src/prepass/prepass.wesl
+@@ -17,6 +17,14 @@ import package::{
+ @if(DEFERRED_PREPASS)
+ import package::render::rgb9e5;
+ 
++// THPG patch: foliage sway.
++@if(VERTEX_SWAY)
++import package::render::sway::sway;
++@if(VERTEX_SWAY)
++import bevy_render::globals::Globals;
++@if(VERTEX_SWAY)
++@group(0) @binding(1) var<uniform> globals: Globals;
++
+ @if(MORPH_TARGETS)
+ // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
+ // See https://github.com/gfx-rs/naga/issues/2416
+@@ -91,6 +99,18 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+ 
+     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+     out.position = position_world_to_clip(out.world_position.xyz);
++// THPG patch: as in the forward pass (mesh.wesl), in camera views only: the sun's shadows are cached, so they see
++// the foliage at rest (their projection is orthographic).
++@if(VERTEX_SWAY) {
++    if view.clip_from_view[3].w != 1.0 {
++        let offset = sway(out.world_position.xyz, vertex_no_morph.sway, globals.time,
++            mesh[vertex_no_morph.instance_index].tag);
++        out.position = position_world_to_clip(out.world_position.xyz + offset);
++        // for the motion vectors, which are all a camera's prepass reads it for
++        @if(MOTION_VECTOR_PREPASS)
++        out.world_position = vec4<f32>(out.world_position.xyz + offset, out.world_position.w);
++    }
++}
+ @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+     out.unclipped_depth = out.position.z;
+     out.position.z = min(out.position.z, 1.0); // Clamp depth to avoid clipping
+@@ -158,6 +178,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+         prev_model,
+         vec4<f32>(prev_vertex.position, 1.0)
+     );
++    // THPG patch: where the breeze had it last frame.
++@if(VERTEX_SWAY)
++    out.previous_world_position += vec4<f32>(sway(
++        out.previous_world_position.xyz, vertex_no_morph.sway, globals.time - globals.delta_time,
++        mesh[vertex_no_morph.instance_index].tag), 0.0);
+ }
+ 
+ @if(VERTEX_OUTPUT_INSTANCE_INDEX)
 diff --git a/src/render/forward_io.wesl b/src/render/forward_io.wesl
-index f0f87bf..308e3b5 100644
+index f0f87bf..b64004b 100644
 --- a/src/render/forward_io.wesl
 +++ b/src/render/forward_io.wesl
-@@ -21,6 +21,9 @@ struct UncompressedVertex {
+@@ -21,6 +21,12 @@ struct UncompressedVertex {
  };
  
  struct Vertex {
++    // THPG patch: foliage sway.
++    @if(VERTEX_SWAY)
++    @location(9) sway: f32,
 +    // THPG patch: unique UVs per placement.
 +    @if(MAP_LIGHTMAP)
 +    @location(8) map_uv: vec2<f32>,
      @builtin(instance_index) instance_index: u32,
      @if(VERTEX_POSITIONS && VERTEX_POSITIONS_COMPRESSED)
      @location(0) compressed_position: vec4<f32>,
-@@ -96,9 +99,12 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
+@@ -96,9 +102,12 @@ fn decompress_vertex(vertex_in: Vertex, instance_index: u32) -> UncompressedVert
  }
  
  struct VertexOutput {
@@ -114,10 +193,19 @@ index 59fbf13..125c859 100644
      render_device: Res<RenderDevice>,
      pipeline_cache: Res<PipelineCache>,
 diff --git a/src/render/mesh.rs b/src/render/mesh.rs
-index 05c268f..cd0fb0c 100644
+index 05c268f..13a28c6 100644
 --- a/src/render/mesh.rs
 +++ b/src/render/mesh.rs
-@@ -3384,6 +3384,13 @@ pub fn setup_morph_and_skinning_defs(
+@@ -169,6 +169,8 @@ impl Plugin for MeshRenderPlugin {
+         load_shader_library!(app, "mesh_functions.wesl");
+         load_shader_library!(app, "skinning.wesl");
+         load_shader_library!(app, "morph.wesl");
++        // THPG patch
++        load_shader_library!(app, "sway.wesl");
+         load_shader_library!(app, "occlusion_culling.wesl");
+ 
+         embedded_asset!(app, "mesh.wesl");
+@@ -3384,6 +3386,17 @@ pub fn setup_morph_and_skinning_defs(
      }
  }
  
@@ -128,10 +216,14 @@ index 05c268f..cd0fb0c 100644
 +    VertexFormat::Float32x2,
 +);
 +
++// THPG patch: foliage, how far each vertex moves in the breeze (`sway.wesl`).
++pub const SWAY: bevy_mesh::MeshVertexAttribute =
++    bevy_mesh::MeshVertexAttribute::new("Sway", 0x54485048, VertexFormat::Float32);
++
  impl SpecializedMeshPipeline for MeshPipeline {
      type Key = MeshPipelineKey;
  
-@@ -3521,6 +3528,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
+@@ -3521,6 +3534,14 @@ impl SpecializedMeshPipeline for MeshPipeline {
              shader_defs.push("OIT_ENABLED".into());
          }
  
@@ -139,14 +231,29 @@ index 05c268f..cd0fb0c 100644
 +            vertex_attributes.push(MAP_LIGHT_UV.at_shader_location(8));
 +            shader_defs.push("MAP_LIGHTMAP".into());
 +        }
++        if layout.0.contains(SWAY) {
++            vertex_attributes.push(SWAY.at_shader_location(9));
++            shader_defs.push("VERTEX_SWAY".into());
++        }
          let vertex_buffer_layout = layout.0.get_layout(&vertex_attributes)?;
  
          let (label, blend, depth_write_enabled);
 diff --git a/src/render/mesh.wesl b/src/render/mesh.wesl
-index 29a856f..2b43fe2 100644
+index 29a856f..ba2e3df 100644
 --- a/src/render/mesh.wesl
 +++ b/src/render/mesh.wesl
-@@ -34,6 +34,8 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
+@@ -7,6 +7,10 @@ import package::render::{
+     view_transformations::position_world_to_clip,
+ };
+ 
++// THPG patch: foliage sway.
++@if(VERTEX_SWAY)
++import package::render::{sway::sway, mesh_view_bindings::globals};
++
+ @if(MORPH_TARGETS)
+ /// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
+ /// See https://github.com/gfx-rs/naga/issues/2416
+@@ -34,6 +38,8 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
  @vertex
  fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
      var out: VertexOutput;
@@ -155,6 +262,17 @@ index 29a856f..2b43fe2 100644
      let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
  @if(MORPH_TARGETS)
      var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+@@ -67,6 +73,10 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+ @if(VERTEX_POSITIONS)
+     out.position = position_world_to_clip(out.world_position.xyz);
++// THPG patch: only where the vertex lands moves. Shading, shadows and the lightmap stay at its place of rest.
++@if(VERTEX_SWAY)
++    out.position = position_world_to_clip(out.world_position.xyz + sway(out.world_position.xyz, vertex_no_morph.sway, globals.time,
++        mesh[vertex_no_morph.instance_index].tag));
+ 
+ @if(VERTEX_UVS_A)
+     out.uv = vertex.uv;
 diff --git a/src/render/mesh_view_bindings.rs b/src/render/mesh_view_bindings.rs
 index 2418f36..9390c4b 100644
 --- a/src/render/mesh_view_bindings.rs
@@ -383,6 +501,30 @@ index 67e1bcc..69cdd7a 100644
  
      pbr_input.flags = 0u;
      pbr_input.directional_shadow_factor = 1.0;
+diff --git a/src/render/sway.wesl b/src/render/sway.wesl
+new file mode 100644
+index 0000000..0ddd1a6
+--- /dev/null
++++ b/src/render/sway.wesl
+@@ -0,0 +1,18 @@
++// THPG patch: a breeze through the foliage. `amount` (the mesh's sway attribute) is how far the vertex may move, in
++// metres. The plants lean downwind in slow gusts that roll across the map, and their leaves flutter. A function of
++// the vertex's place, the time and the mesh's tag alone, so every pass agrees. A mesh tagged 1 stands still
++// (`world::wind`).
++
++const WIND: vec2<f32> = vec2<f32>(0.8, 0.6);
++
++fn sway(p: vec3<f32>, amount: f32, t: f32, tag: u32) -> vec3<f32> {
++    if tag != 0u {
++        return vec3<f32>(0.0);
++    }
++    let along = dot(p.xz, WIND);
++    let across = dot(p.xz, vec2<f32>(-WIND.y, WIND.x));
++    let gust = 0.65 + 0.35 * sin(along * 0.11 - t * 0.84 + sin(across * 0.07 + t * 0.156));
++    let lean = 0.35 + 0.5 * sin(t * 2.04 - along * 0.35 + across * 0.2) + 0.15 * sin(t * 3.48 - along * 0.6);
++    let flutter = sin(vec3<f32>(t * 6.12, t * 7.56, t * 5.28) + p.yzx * 3.7 + p.zxy * 1.9);
++    return amount * gust * (vec3<f32>(WIND.x, 0.0, WIND.y) * lean + 0.15 * flutter);
++}
 diff --git a/src/transmission/node.rs b/src/transmission/node.rs
 index 7fa9bbe..90f7c94 100644
 --- a/src/transmission/node.rs

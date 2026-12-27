@@ -29,6 +29,9 @@ struct UncompressedVertex {
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
+    // THPG patch: foliage sway.
+    @if(VERTEX_SWAY)
+    @location(9) sway: f32,
     @if(VERTEX_POSITIONS_COMPRESSED)
     @location(0) compressed_position: vec4<f32>,
     @else

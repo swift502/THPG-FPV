@@ -566,6 +566,11 @@ impl PrepassPipeline {
             shader_defs.push("VERTEX_COLORS".into());
             vertex_attributes.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(7));
         }
+        // THPG patch: foliage sway.
+        if layout.0.contains(crate::SWAY) {
+            shader_defs.push("VERTEX_SWAY".into());
+            vertex_attributes.push(crate::SWAY.at_shader_location(9));
+        }
         if mesh_key.contains(MeshPipelineKey::MOTION_VECTOR_PREPASS) {
             shader_defs.push("MOTION_VECTOR_PREPASS".into());
         }

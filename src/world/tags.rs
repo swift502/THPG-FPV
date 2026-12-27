@@ -12,7 +12,8 @@ pub fn plugin(app: &mut App) {
         .insert_resource(Tagged::<Wire>::load())
         .insert_resource(Tagged::<Emissive>::load())
         .insert_resource(Tagged::<LowEmissive>::load())
-        .insert_resource(Tagged::<NoGiOcclusion>::load());
+        .insert_resource(Tagged::<NoGiOcclusion>::load())
+        .insert_resource(Tagged::<NoSway>::load());
 }
 
 /// What a list of materials means, and its data file.
@@ -73,6 +74,16 @@ impl Tag for NoGiOcclusion {
     const NAME: &'static str = "no GI occlusion";
     const FILE: &'static str = "no_gi_occlusion.json";
     const DEFAULT: &'static [u8] = include_bytes!("../../data/no_gi_occlusion.json");
+}
+
+/// Foliage that stands still in the breeze (`world::wind`).
+pub struct NoSway;
+
+impl Tag for NoSway {
+    #[cfg(feature = "dev")]
+    const NAME: &'static str = "no sway";
+    const FILE: &'static str = "no_sway.json";
+    const DEFAULT: &'static [u8] = include_bytes!("../../data/no_sway.json");
 }
 
 /// The keys of the materials with tag `T`.

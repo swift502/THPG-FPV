@@ -17,6 +17,14 @@ import package::{
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
 
+// THPG patch: foliage sway.
+@if(VERTEX_SWAY)
+import package::render::sway::sway;
+@if(VERTEX_SWAY)
+import bevy_render::globals::Globals;
+@if(VERTEX_SWAY)
+@group(0) @binding(1) var<uniform> globals: Globals;
+
 @if(MORPH_TARGETS)
 // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 // See https://github.com/gfx-rs/naga/issues/2416
@@ -91,6 +99,18 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+// THPG patch: as in the forward pass (mesh.wesl), in camera views only: the sun's shadows are cached, so they see
+// the foliage at rest (their projection is orthographic).
+@if(VERTEX_SWAY) {
+    if view.clip_from_view[3].w != 1.0 {
+        let offset = sway(out.world_position.xyz, vertex_no_morph.sway, globals.time,
+            mesh[vertex_no_morph.instance_index].tag);
+        out.position = position_world_to_clip(out.world_position.xyz + offset);
+        // for the motion vectors, which are all a camera's prepass reads it for
+        @if(MOTION_VECTOR_PREPASS)
+        out.world_position = vec4<f32>(out.world_position.xyz + offset, out.world_position.w);
+    }
+}
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
     out.position.z = min(out.position.z, 1.0); // Clamp depth to avoid clipping
@@ -158,6 +178,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         prev_model,
         vec4<f32>(prev_vertex.position, 1.0)
     );
+    // THPG patch: where the breeze had it last frame.
+@if(VERTEX_SWAY)
+    out.previous_world_position += vec4<f32>(sway(
+        out.previous_world_position.xyz, vertex_no_morph.sway, globals.time - globals.delta_time,
+        mesh[vertex_no_morph.instance_index].tag), 0.0);
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
