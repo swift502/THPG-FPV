@@ -27,8 +27,8 @@ use bevy::{
 use crate::{
     setup::{self, MapState},
     ui::{
-        BEAN, CLOSE_HOVER, FOAM, GOOD, Gauge, LINE, LINE_STRONG, MILK, PANEL, Skin, UiFonts, WARN,
-        button, caption, eyebrow, gauge, icon, label, shadow, text, wordmark,
+        ArrowCursor, BEAN, CLOSE_HOVER, FOAM, GOOD, Gauge, LINE, LINE_STRONG, MILK, PANEL, Skin,
+        UiFonts, WARN, button, caption, eyebrow, gauge, icon, label, shadow, text, wordmark,
     },
 };
 
@@ -415,6 +415,7 @@ fn chrome_button(chrome: Chrome, f: &UiFonts) -> impl Bundle {
     (
         WButton,
         chrome,
+        ArrowCursor,
         Hovered::default(),
         Node {
             width: px(46.0),

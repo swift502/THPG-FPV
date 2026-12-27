@@ -132,9 +132,18 @@ pub(super) fn schedule(
     let baker = &mut *baker;
     let active = settings.enabled && !suppressed.0;
     let now = time.elapsed_secs_f64();
+    // a save goes on with GI off too, and no job starts until it ends
+    let saving = baker.saving.as_ref().is_some_and(|s| !s.is_finished());
     progress.set_if_neq(GiProgress {
-        fraction: if active { baker.progress() } else { None },
-        loading: baker.loading(),
+        fraction: if saving {
+            Some(1.0)
+        } else if active {
+            baker.progress()
+        } else {
+            None
+        },
+        loading: !saving && baker.loading(),
+        saving,
     });
     if scene.is_changed() {
         baker.layout = Layout::None;

@@ -328,10 +328,17 @@ pub fn widget_plugin(app: &mut App) {
     app.add_systems(Update, (skin, paint_gauges, pointer_cursor));
 }
 
+/// Keeps the arrow over a button: window controls don't take the hand.
+#[derive(Component)]
+pub struct ArrowCursor;
+
 /// A pointing hand over anything clickable, as in a browser.
 fn pointer_cursor(
     mut commands: Commands,
-    clickable: Query<(&Hovered, Has<InteractionDisabled>), Or<(With<WButton>, With<Slider>)>>,
+    clickable: Query<
+        (&Hovered, Has<InteractionDisabled>),
+        (Or<(With<WButton>, With<Slider>)>, Without<ArrowCursor>),
+    >,
     window: Single<(Entity, Option<&CursorIcon>), With<PrimaryWindow>>,
 ) {
     let over = clickable

@@ -4,6 +4,13 @@ AI-developed [libfpv](https://github.com/hammerill/libfpv) drone simulator set i
 
 ![](media/main.webp)
 
+## Features
+
+- Entire map of THPG converted, using streaming and LODs for optimization
+- Amazing flight model thanks to [libfpv](https://github.com/hammerill/libfpv)
+- Baked raytraced global illumination which looks great but runs at high FPS
+- Teleport links from the original game are also preserved and working
+
 ## Installation
 
 1. Download the [launcher](https://github.com/swift502/THPG-FPV/releases/latest/download/THPG-FPV-Launcher.exe)
@@ -13,6 +20,6 @@ AI-developed [libfpv](https://github.com/hammerill/libfpv) drone simulator set i
 
 ## Disclaimers
 
-- this project doesn't contain any copyrighted assets
-- this project doesn't reconstruct any programming of the original game
-- this project is an independent game project based on the Bevy game engine
+- This project doesn't contain any copyrighted assets
+- This project doesn't reconstruct any programming of the original game
+- This project is a standalone application based on the Bevy game engine

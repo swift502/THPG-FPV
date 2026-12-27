@@ -24,7 +24,7 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// The sun's direction, radians. THPG_SUN="azimuth,elevation" sets the start (default 0.6,0.6); reports record it.
+/// The sun's direction, radians. THPG_SUN="azimuth,elevation" sets the start (default 40°, 30°); reports record it.
 #[derive(Resource, Clone, Copy, PartialEq)]
 pub struct SunAngles {
     pub azimuth: f32,
@@ -33,8 +33,8 @@ pub struct SunAngles {
 
 impl SunAngles {
     pub const DEFAULT: Self = Self {
-        azimuth: 0.6,
-        elevation: 0.6,
+        azimuth: 40_f32.to_radians(),
+        elevation: 30_f32.to_radians(),
     };
 
     /// Unit vector towards the sun.

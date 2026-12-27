@@ -341,23 +341,22 @@ fn bake_progress(
         return;
     };
     *bar.0 = Visibility::Inherited;
+    // loading and saving have no measure of their progress: just the title
+    let alone = progress.loading || progress.saving;
     // alone, the title is centred by its capitals, which sit a pixel above the line's middle
-    let shift = if progress.loading { 1.0 } else { 0.0 };
+    let shift = if alone { 1.0 } else { 0.0 };
     bar.1.padding = UiRect::new(px(18.0), px(18.0), px(16.0 + shift), px(16.0 - shift));
-    // loading has no measure of its progress: just the title
     let (gauge, node) = &mut *fill;
     gauge.0 = p;
-    node.display = if progress.loading {
-        Display::None
-    } else {
-        Display::Flex
-    };
-    label.0 = if progress.loading {
+    node.display = if alone { Display::None } else { Display::Flex };
+    label.0 = if alone {
         String::new()
     } else {
         format!("{:.0}%", p * 100.0)
     };
-    title.0 = if progress.loading {
+    title.0 = if progress.saving {
+        "SAVING LIGHTING CACHE"
+    } else if progress.loading {
         "LOADING LIGHTING"
     } else {
         "BAKING LIGHTING"

@@ -84,4 +84,6 @@ pub struct GiProgress {
     pub fraction: Option<f32>,
     /// A saved bake is being loaded, as far as is known: its key can only be checked once the atlas is laid out.
     pub loading: bool,
+    /// The finished bake is being written to the cache: quitting now loses it.
+    pub saving: bool,
 }
