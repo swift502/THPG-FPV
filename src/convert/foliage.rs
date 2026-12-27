@@ -27,7 +27,7 @@ const SWAY: f64 = 0.063;
 const SWAY_PER_METRE: f64 = 0.027;
 const MAX_SWAY: f64 = 0.216;
 
-/// A mesh's positions (xyz, f64), triangles, and the normals (xyz, f32) and sway (per vertex) to write.
+/// A mesh's positions (xyz, f64), triangles, and the normals (xyz, f32) and sway (four per vertex, the first how far it moves) to write.
 pub struct Part<'a> {
     pub pos: &'a [f64],
     pub tris: &'a [u32],
@@ -212,7 +212,7 @@ pub fn crown_normals(parts: &mut [Part]) {
             let card = &cards[i];
             let p = &mut parts[card.part];
             for &v in &card.verts {
-                p.sway[v] = sway(p.pos[3 * v + 1] - foot, tall) as f32;
+                p.sway[4 * v] = sway(p.pos[3 * v + 1] - foot, tall) as f32;
                 // the ellipsoid's gradient at the vertex
                 let mut n: [f64; 3] =
                     std::array::from_fn(|k| (p.pos[3 * v + k] - c[k]) / (r[k] * r[k]));

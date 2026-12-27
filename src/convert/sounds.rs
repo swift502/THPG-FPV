@@ -1,37 +1,11 @@
 //! Environmental sounds -> `sounds/<group>/<name>.mp3`, from the game's banks (FMOD FSB3 holding
 //! MPEG layer III): the streams (`STREAMS/STREAMALL.FSB.PS3`) and the effects
 //! (`ZONES/GLOBAL_SFX_VRAM.PAK.PS3`, one bank per effect). Music and voices are left out. Every
-//! candidate is written until the ones in use are settled. Which `ambience` loop a segment plays
-//! goes into world.json; `world/ambience.rs` plays it.
+//! candidate is written until the ones in use are settled; `world/ambience.rs` picks what plays.
 
 use std::{collections::HashSet, path::Path};
 
 use super::io_error;
-
-/// Each world segment's loop, by the start of its name in the bank (which cuts names at 29
-/// characters). Picked by name; the game's own assignment isn't read.
-const AMBIENCE: [(&str, &str); 13] = [
-    ("Z_BCITY", "sk9_bg_bmore_city"),
-    ("Z_BELL", "sk9_bg_philly_city"),
-    ("Z_BW_BRIDGE", "sk9_bg_bridge_dc_philly"),
-    ("Z_FDR", "sk9_bg_philly_fdr_underbridge"),
-    ("Z_HARBOR", "sk9_bg_bmore_harbor"),
-    ("Z_LANSDOWNE", "sk9_bg_bmore_lansdowne"),
-    ("Z_LOVE", "sk9_bg_philly_city"),
-    ("Z_MONUMENTS", "sk9_bg_dc_city"),
-    ("Z_MUSEUMS", "sk9_bg_bmore_lansdowne"),
-    ("Z_PB_BRIDGE", "sk9_bg_pb_bridge"),
-    ("Z_SECRET", "sk9_bg_bmore_underground"),
-    ("Z_SLUMS", "sk9_bg_philly_slums"),
-    // the tunnel loop
-    ("Z_WP_BRIDGE", "sk9_bg_bridge_philly_bmore_tun"),
-];
-
-/// The asset path of a segment's loop.
-pub fn ambience(zone: &str) -> Option<String> {
-    let (_, name) = AMBIENCE.iter().find(|(z, _)| *z == zone)?;
-    Some(format!("sounds/ambience/{name}.mp3"))
-}
 
 /// The folder a sound goes to; `None`: not an environmental sound.
 fn group(name: &str) -> Option<&'static str> {
@@ -95,13 +69,7 @@ pub fn export(data_dir: &Path, out: &Path) -> Result<(), String> {
             }
         }
     }
-    match AMBIENCE
-        .iter()
-        .find(|(_, name)| !written.contains(&format!("ambience/{name}")))
-    {
-        Some((_, name)) => Err(format!("the game has no sound {name}")),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 /// Name and data of every sample of a bank. Header (24 bytes, little-endian): magic, sample count,

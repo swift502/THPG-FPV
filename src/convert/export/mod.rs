@@ -4,6 +4,7 @@
 //! the glTF meshes.
 
 mod bulbs;
+mod cloth;
 mod layered;
 mod material;
 mod mesh;

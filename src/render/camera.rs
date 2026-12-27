@@ -396,8 +396,10 @@ fn grab_cursor(
     }
     *was_focused = focused;
     let hide = focused && !cursor_free(&menu, &overlay, &typing);
+    // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock holds
+    // it wherever it is, even on another screen, where a click would take the focus away.
     let grab = if hide {
-        CursorGrabMode::Locked
+        CursorGrabMode::Confined
     } else {
         CursorGrabMode::None
     };

@@ -23,7 +23,7 @@ import bevy_pbr::render::{
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(VERTEX_SWAY)
-import bevy_pbr::render::sway::sway;
+import bevy_pbr::render::sway::{sway, sway_normal};
 
 struct LayerParams {
     // uv set, scale, clamp bits (bit 0: U, bit 1: V), alpha mask clamp bits
@@ -189,10 +189,15 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
-    // as in mesh.wesl: only where the vertex lands moves
+    // as in mesh.wesl: the breeze
 @if(VERTEX_SWAY)
-    out.position = position_world_to_clip(out.world_position.xyz + sway(out.world_position.xyz, vertex_in.sway, globals.time,
-        mesh[vertex_in.instance_index].tag));
+{
+    let s = sway(out.world_position.xyz, vertex_in.sway, world_from_local, globals.time,
+        mesh[vertex_in.instance_index].tag);
+    out.position = position_world_to_clip(out.world_position.xyz + s.offset);
+    @if(VERTEX_NORMALS)
+    out.world_normal = sway_normal(out.world_normal, s);
+}
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)

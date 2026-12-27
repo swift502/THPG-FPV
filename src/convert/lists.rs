@@ -116,6 +116,22 @@ pub struct SpecialShaders {
     pub opaque_textures: Keys,
 }
 
+/// `cloth.json`: materials that move as cloth in the app's breeze (`export/cloth.rs`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cloth {
+    /// Held at the low U edge of their texture, the hoist.
+    pub flags: Keys,
+    /// Flags hanging from a pole along their top edge, which may slant.
+    pub hung_flags: Keys,
+    /// Held along the top of the sheet.
+    pub banners: Keys,
+    /// Banners that move like the widest ones: long slow waves running sideways.
+    pub billows: Keys,
+    /// Factors on how far some of the above move.
+    pub reach: HashMap<Key, f64>,
+}
+
 /// `rebuilt_normals.json`: objects with misaligned or scrambled normals. Props use their master checksum, so every
 /// placement gets the same normals.
 #[derive(Deserialize)]
@@ -138,6 +154,7 @@ pub struct Lists {
     pub doors: PerZone<Doors>,
     pub shaders: SpecialShaders,
     pub normals: RebuiltNormals,
+    pub cloth: Cloth,
 }
 
 fn parse<T: DeserializeOwned>(file: &str, json: &str) -> T {
@@ -161,5 +178,6 @@ pub fn get() -> &'static Lists {
         doors: list!("opened_doors.json"),
         shaders: list!("special_shaders.json"),
         normals: list!("rebuilt_normals.json"),
+        cloth: list!("cloth.json"),
     })
 }

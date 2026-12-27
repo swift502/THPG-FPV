@@ -23,12 +23,12 @@ pub struct MeshData {
     nrm: Vec<f32>,
     rebuilt: bool,
     col: Vec<f32>,
-    t0: Vec<f32>,
+    pub(super) t0: Vec<f32>,
     t1: Option<Vec<f32>>,
     pub(super) idx: Vec<u32>,
     tan: Option<Vec<f32>>,
-    /// foliage: metres each vertex moves in the breeze
-    sway: Option<Vec<f32>>,
+    /// foliage and cloth: how each vertex moves in the breeze, four floats (`sway.wesl`)
+    pub(super) sway: Option<Vec<f32>>,
 }
 
 impl MeshData {
@@ -58,7 +58,7 @@ impl MeshData {
                         tan.extend_from_within(4 * v..4 * v + 4);
                     }
                     if let Some(sway) = &mut self.sway {
-                        sway.extend_from_within(v..v + 1);
+                        sway.extend_from_within(4 * v..4 * v + 4);
                     }
                     new as u32
                 });
@@ -259,7 +259,7 @@ impl SceneExport<'_> {
                     pos: &m.p,
                     tris: &m.idx,
                     nrm: &mut m.nrm,
-                    sway: m.sway.insert(vec![0.0; m.p.len() / 3]),
+                    sway: m.sway.insert(vec![0.0; 4 * m.p.len() / 3]),
                 })
                 .collect();
             foliage::crown_normals(&mut parts);
@@ -424,8 +424,9 @@ impl SceneExport<'_> {
                 // UV sets 2 and 3, packed
                 attrs.insert("TANGENT".into(), json!(attribute(g, tan, vc, "VEC4")));
             }
-            if let Some(sway) = &m.sway {
-                attrs.insert("_SWAY".into(), json!(attribute(g, sway, vc, "SCALAR")));
+            let cloth = super::cloth::sway(m);
+            if let Some(sway) = cloth.as_ref().or(m.sway.as_ref()) {
+                attrs.insert("_SWAY".into(), json!(attribute(g, sway, vc, "VEC4")));
             }
             let idx: Vec<u8> = m
                 .idx

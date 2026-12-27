@@ -76,7 +76,7 @@ impl Tag for NoGiOcclusion {
     const DEFAULT: &'static [u8] = include_bytes!("../../data/no_gi_occlusion.json");
 }
 
-/// Foliage that stands still in the breeze (`world::wind`).
+/// Foliage, flags and banners that stand still in the breeze (`world::wind`).
 pub struct NoSway;
 
 impl Tag for NoSway {

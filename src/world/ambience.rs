@@ -1,7 +1,9 @@
 //! The ambient loop where the camera is: that of the first sound box around it (`sound_boxes.json`,
-//! drawn in `inspect::sounds`), else its segment's (world.json's `ambience`). Crossfaded when that
+//! drawn in `inspect::sounds`), else its segment's (`ambience.json`). Crossfaded when that
 //! changes. Plays in drone mode, free camera and the pause menu, so its volume slider can be heard.
 //! Silent in screenshot runs.
+
+use std::collections::HashMap;
 
 use bevy::{
     audio::{AudioSink, Volume},
@@ -14,10 +16,7 @@ use crate::{
     fpv::audio::AudioSettings,
     paths,
     screenshot::ScreenshotRequest,
-    world::{
-        WorldManifest,
-        zones::{CurrentZone, Segments},
-    },
+    world::zones::{CurrentZone, Segments},
 };
 
 /// Seconds to fade a loop fully in or out.
@@ -77,13 +76,34 @@ impl SoundBoxes {
     }
 }
 
+/// `ambience.json`: each world segment's loop, a file name in `sounds/ambience` without `.mp3`. Picked by name; the
+/// game's own assignment isn't read.
+#[derive(Resource)]
+struct Loops(HashMap<String, String>);
+
+impl Loops {
+    fn load() -> Self {
+        let loops: HashMap<String, String> =
+            paths::read_json("ambience.json", include_bytes!("../../data/ambience.json"));
+        let dir = paths::assets().join("sounds").join("ambience");
+        for (segment, sound) in &loops {
+            if !dir.join(format!("{sound}.mp3")).is_file() {
+                error!("ambience.json: {segment}'s sound {sound} doesn't exist");
+            }
+        }
+        Self(loops)
+    }
+}
+
 pub fn plugin(app: &mut App) {
-    app.insert_resource(SoundBoxes::load()).add_systems(
-        Update,
-        (start, fade)
-            .chain()
-            .run_if(not(resource_exists::<ScreenshotRequest>)),
-    );
+    app.insert_resource(SoundBoxes::load())
+        .insert_resource(Loops::load())
+        .add_systems(
+            Update,
+            (start, fade)
+                .chain()
+                .run_if(not(resource_exists::<ScreenshotRequest>)),
+        );
 }
 
 /// A playing loop.
@@ -101,16 +121,16 @@ struct Place<'w, 's> {
     boxes: Res<'w, SoundBoxes>,
     current: Res<'w, CurrentZone>,
     segments: Res<'w, Segments>,
-    manifest: Res<'w, WorldManifest>,
+    loops: Res<'w, Loops>,
 }
 
 impl Place<'_, '_> {
     fn wanted(&self) -> Option<String> {
-        if let Some(i) = self.boxes.at(self.camera.translation) {
-            return Some(format!("sounds/ambience/{}.mp3", self.boxes.0[i].sound));
-        }
-        let segment = &self.segments.names[self.current.0?];
-        self.manifest.zones.get(segment)?.ambience.clone()
+        let sound = match self.boxes.at(self.camera.translation) {
+            Some(i) => &self.boxes.0[i].sound,
+            None => self.loops.0.get(&self.segments.names[self.current.0?])?,
+        };
+        Some(format!("sounds/ambience/{sound}.mp3"))
     }
 }
 

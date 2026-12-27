@@ -21,9 +21,9 @@ struct UncompressedVertex {
 };
 
 struct Vertex {
-    // THPG patch: foliage sway.
+    // THPG patch: breeze.
     @if(VERTEX_SWAY)
-    @location(9) sway: f32,
+    @location(9) sway: vec4<f32>,
     // THPG patch: unique UVs per placement.
     @if(MAP_LIGHTMAP)
     @location(8) map_uv: vec2<f32>,

@@ -3393,9 +3393,9 @@ pub const MAP_LIGHT_UV: bevy_mesh::MeshVertexAttribute = bevy_mesh::MeshVertexAt
     VertexFormat::Float32x2,
 );
 
-// THPG patch: foliage, how far each vertex moves in the breeze (`sway.wesl`).
+// THPG patch: how each vertex of foliage and cloth moves in the breeze (`sway.wesl`).
 pub const SWAY: bevy_mesh::MeshVertexAttribute =
-    bevy_mesh::MeshVertexAttribute::new("Sway", 0x54485048, VertexFormat::Float32);
+    bevy_mesh::MeshVertexAttribute::new("Sway", 0x54485048, VertexFormat::Float32x4);
 
 impl SpecializedMeshPipeline for MeshPipeline {
     type Key = MeshPipelineKey;

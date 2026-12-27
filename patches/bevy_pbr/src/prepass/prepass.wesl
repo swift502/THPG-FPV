@@ -17,7 +17,7 @@ import package::{
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
 
-// THPG patch: foliage sway.
+// THPG patch: breeze.
 @if(VERTEX_SWAY)
 import package::render::sway::sway;
 @if(VERTEX_SWAY)
@@ -100,11 +100,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
 // THPG patch: as in the forward pass (mesh.wesl), in camera views only: the sun's shadows are cached, so they see
-// the foliage at rest (their projection is orthographic).
+// everything at rest (their projection is orthographic).
 @if(VERTEX_SWAY) {
     if view.clip_from_view[3].w != 1.0 {
-        let offset = sway(out.world_position.xyz, vertex_no_morph.sway, globals.time,
-            mesh[vertex_no_morph.instance_index].tag);
+        let offset = sway(out.world_position.xyz, vertex_no_morph.sway, world_from_local, globals.time,
+            mesh[vertex_no_morph.instance_index].tag).offset;
         out.position = position_world_to_clip(out.world_position.xyz + offset);
         // for the motion vectors, which are all a camera's prepass reads it for
         @if(MOTION_VECTOR_PREPASS)
@@ -181,8 +181,8 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     // THPG patch: where the breeze had it last frame.
 @if(VERTEX_SWAY)
     out.previous_world_position += vec4<f32>(sway(
-        out.previous_world_position.xyz, vertex_no_morph.sway, globals.time - globals.delta_time,
-        mesh[vertex_no_morph.instance_index].tag), 0.0);
+        out.previous_world_position.xyz, vertex_no_morph.sway, prev_model, globals.time - globals.delta_time,
+        mesh[vertex_no_morph.instance_index].tag).offset, 0.0);
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)

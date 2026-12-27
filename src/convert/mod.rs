@@ -147,9 +147,6 @@ struct ZoneEntry {
     /// The segment a zone without a LOD shell is part of (see PART_OF).
     #[serde(skip_serializing_if = "Option::is_none")]
     lod_parent: Option<&'static str>,
-    /// A segment's ambient loop.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ambience: Option<String>,
     /// The scene's origin: the centre of the segment's full-detail bounds.
     center: [f64; 3],
     /// Horizontal half-diagonal of the full-detail bounds: the app keeps full detail within this distance (+ margin).
@@ -195,7 +192,6 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<Zon
         occluders: rules::occluders(&nodes),
         collision,
         lod_parent: None,
-        ambience: sounds::ambience(zone),
         center,
         radius: 0.0,
         lod_glb: None,
