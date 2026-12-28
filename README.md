@@ -16,7 +16,7 @@ AI-developed FPV drone simulator set in the map of Tony Hawk's Proving Ground.
 1. Download the [launcher](https://github.com/swift502/THPG-FPV/releases/latest/download/THPG-FPV-Launcher.exe)
 2. Select a folder containing your copy of Tony Hawk's Proving Ground for PS3
 3. Click Build
-4. Click Play
+4. Click Play!
 
 ## Disclaimers
 
