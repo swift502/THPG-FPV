@@ -135,7 +135,7 @@ src/                  Bevy app
     normals.rs        rebuilds normals with 60° smoothing for the objects in data/convert/rebuilt_normals.json
 data/                 committed data, embedded in the exe
   tags/               material tags, edited in the app: no_collision, wires, emissive, emissive_low, no_gi_occlusion, no_sway, no_shadow (.json)
-  world/              what the app places in the map. Edited in the app: portals, lights, sound_boxes, water_sounds, spawns, zone_display (.json), zone_cells.bin. By hand: ambience.json, water_jets.json, tunnel_shells/<zone>.glb (invisible shells that keep the sun out of tunnels). Not used yet: cash.json (the game's cash pickup positions)
+  world/              what the app places in the map. Edited in the app: portals, lights, sound_boxes, water_sounds, spawns, zone_display (.json), zone_cells.bin. By hand: ambience.json, water_jets.json, tunnel_shells/<zone>.glb (invisible shells that keep the sun out of tunnels)
   convert/            the converter's lists, edited by hand: ignored_objects, ignored_materials, ignored_faces, kept_breakables, moved_objects, opened_doors, special_shaders, rebuilt_normals, cloth (.json), lightbulb.glb. Generated: shader_recipes.json
   icon.ico            the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
   dlss-notices.txt    installed next to the DLSS runtime
