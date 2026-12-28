@@ -1,4 +1,14 @@
 {
+  "Z_SLUMS": [
+    {
+      "object": "8fa86d21",
+      "offset": [2.616, 0, 2.616]
+    },
+    {
+      "object": "16a13c9b",
+      "offset": [-2.616, 0, -2.616]
+    }
+  ],
   "Z_MONUMENTS": [
     {
       "object": "cc7401be",

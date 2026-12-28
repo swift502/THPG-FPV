@@ -317,7 +317,8 @@ impl<'a> SceneExport<'a> {
                 }
                 let local = o.level_objects.contains(&owner);
                 if is_master && (!obj.created || local) {
-                    let meshes = self.decode_object(obj, stats);
+                    let mut meshes = self.decode_object(obj, stats);
+                    apply_moves(objects, owner, &mut meshes, stats);
                     if !meshes.is_empty() {
                         master_meshes.insert(owner, meshes);
                     }
@@ -333,15 +334,7 @@ impl<'a> SceneExport<'a> {
             }
             let mut meshes = self.decode_object(obj, stats);
             // before faces are removed, which renumbers the triangles
-            for mv in objects
-                .iter()
-                .flat_map(|o| o.moves)
-                .filter(|mv| mv.object.0 == owner)
-            {
-                for m in &mut meshes {
-                    stats["moved_vertices"] += m.translate(mv);
-                }
-            }
+            apply_moves(objects, owner, &mut meshes, stats);
             for faces in objects
                 .iter()
                 .flat_map(|o| o.faces)
@@ -380,6 +373,25 @@ impl<'a> SceneExport<'a> {
             .as_array_mut()
             .unwrap()
             .push(json!(node));
+    }
+}
+
+/// Shifts what `moved_objects.json` lists for this object. A master's offsets are in its own axes and move all its
+/// placements.
+fn apply_moves(
+    objects: Option<&ZoneObjects>,
+    owner: u32,
+    meshes: &mut [MeshData],
+    stats: &mut Stats,
+) {
+    for mv in objects
+        .iter()
+        .flat_map(|o| o.moves)
+        .filter(|mv| mv.object.0 == owner)
+    {
+        for m in &mut *meshes {
+            stats["moved_vertices"] += m.translate(mv);
+        }
     }
 }
 
