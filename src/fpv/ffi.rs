@@ -60,17 +60,6 @@ pub struct GlobalConfig {
 }
 
 #[repr(C)]
-pub struct Portal {
-    pub position: [f32; 3],
-    pub rotation: [f32; 4],
-    pub half_width: f32,
-    pub half_height: f32,
-}
-
-/// fpv_portal_link is two consecutive portals.
-pub type PortalLink = [Portal; 2];
-
-#[repr(C)]
 pub struct Material {
     pub restitution: f32,
     pub friction: f32,
@@ -308,7 +297,6 @@ const _: () = {
     use std::mem::offset_of;
     assert!(size_of::<GlobalConfig>() == 104);
     assert!(offset_of!(GlobalConfig, flags) == 68);
-    assert!(size_of::<PortalLink>() == 72);
     assert!(size_of::<FpvMesh>() == 48);
     assert!(size_of::<DroneDesc>() == 56);
     assert!(size_of::<FpvCamera>() == 88);
@@ -363,7 +351,6 @@ api! {
     global_init: fn(*const GlobalConfig) -> i32;
     global_terminate: fn();
     material_set: fn(u8, *const Material) -> i32;
-    portals_set: fn(*const PortalLink, u32) -> i32;
     static_surfaces_load: fn(*const FpvMesh, u32) -> i32;
     drone_desc_defaults: fn(*mut DroneDesc);
     drone_create: fn(*const DroneDesc, *mut *mut FpvDrone) -> i32;

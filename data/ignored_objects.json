@@ -1,5 +1,15 @@
 {
   "zones": {
+    "Z_MUSEUMS": [
+      "a951a3da",
+      "37353679",
+      "e584990c",
+      "9bfd1b7c"
+    ],
+    "Z_LOVE": [
+      "817e128f",
+      "281bfa92"
+    ],
     "Z_MUSEUM_INT": [
       "e9e2f7de"
     ],

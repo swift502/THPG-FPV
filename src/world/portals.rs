@@ -1,6 +1,8 @@
-//! Upright, invisible squares. Each pair goes from A to B and optionally back.
-//! libfpv handles two-way links. Other crossings use the same square test as the free camera, whose travel the menu's
-//! Free camera can teleport turns off.
+//! Invisible squares, upright or flat (facing up). Each pair goes from A to B and optionally back. What goes in at the
+//! front of one comes out at the front of the other, at its centre, with its motion and attitude turned as the
+//! openings are: one rotation, whichever way they face.
+//! The drone and the free camera cross them by the same square test; the menu's Free camera can teleport turns the
+//! latter's travel off. libfpv isn't told of them, so a surface inside an opening stays solid.
 
 use std::f32::consts::PI;
 
@@ -45,9 +47,6 @@ pub struct Link {
     pub ends: [End; 2],
 }
 
-/// `FPV_MAX_PORTAL_LINKS` in libfpv.h.
-const MAX_NATIVE: usize = 16;
-
 impl Link {
     fn directions(&self) -> impl Iterator<Item = (&End, &End, f32)> {
         let [a, b] = &self.ends;
@@ -55,25 +54,24 @@ impl Link {
             .into_iter()
             .take(if self.one_way { 1 } else { 2 })
     }
-
-    /// Whether libfpv takes the link at `index`: it has no one-way links, whose way back must not exist.
-    fn native(&self, index: usize) -> bool {
-        !self.one_way && index < MAX_NATIVE
-    }
 }
 
-/// Local -Z points out. Yaw is in degrees around world Y.
+/// Local -Z points out. Yaw is in degrees around world Y; a flat end is tipped back to face the sky.
 #[derive(Serialize, Deserialize)]
 pub struct End {
     pub zone: String,
     pub position: [f32; 3],
     pub yaw: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
 }
 
 impl End {
     pub fn pose(&self) -> Transform {
-        Transform::from_translation(self.position.into())
-            .with_rotation(Quat::from_rotation_y(self.yaw.to_radians()))
+        let tilt = if self.flat { PI / 2.0 } else { 0.0 };
+        Transform::from_translation(self.position.into()).with_rotation(
+            Quat::from_rotation_y(self.yaw.to_radians()) * Quat::from_rotation_x(tilt),
+        )
     }
 }
 
@@ -92,35 +90,35 @@ impl Portals {
         self.0.iter().flat_map(Link::directions)
     }
 
-    pub fn native_links(&self) -> impl Iterator<Item = &Link> {
-        self.0
-            .iter()
-            .enumerate()
-            .filter_map(|(i, link)| link.native(i).then_some(link))
-    }
-
-    /// libfpv numbers only the links it was given, in submission order.
-    pub fn exit(&self, entered: i32) -> Option<&End> {
-        let side = usize::try_from(entered).ok()?;
-        Some(&self.native_links().nth(side / 2)?.ends[1 - side % 2])
-    }
-
-    /// Sweep the drone centre between ticks for links libfpv cannot represent.
-    pub fn drone_crossing(&self, from: Vec3, to: Vec3) -> Option<(Transform, Quat)> {
-        let directions = self
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(i, link)| !link.native(*i))
-            .flat_map(|(_, link)| link.directions());
-        let (_, exit, turn) = crossing(directions, from, to)?;
-        Some((exit, turn))
+    /// The first opening entered from its front on the way between two points.
+    pub fn crossing(&self, from: Vec3, to: Vec3) -> Option<Crossing> {
+        self.directions()
+            .filter_map(|(entry, exit, size)| {
+                let entry = entry.pose();
+                // seen from the opening, whose front is -Z
+                let local = |p: Vec3| entry.rotation.inverse() * (p - entry.translation);
+                let (a, b) = (local(from), local(to));
+                if a.z >= 0.0 || b.z < 0.0 {
+                    return None;
+                }
+                let at = a.z / (a.z - b.z);
+                let hit = a.lerp(b, at).truncate().abs().max_element();
+                (hit <= size * 0.5).then(|| Crossing {
+                    at,
+                    exit: exit.pose(),
+                    // into the entry is out of the exit
+                    turn: exit.pose().rotation
+                        * Quat::from_rotation_y(PI)
+                        * entry.rotation.inverse(),
+                })
+            })
+            .min_by(|a, b| a.at.total_cmp(&b.at))
     }
 
     fn cross(&self, from: Vec3, eye: Transform) -> Option<Transform> {
-        let (t, exit, turn) = crossing(self.directions(), from, eye.translation)?;
+        let Crossing { at, exit, turn } = self.crossing(from, eye.translation)?;
         // Keep only the movement after the crossing, starting at the exit centre.
-        let rest = (eye.translation - from) * (1.0 - t);
+        let rest = (eye.translation - from) * (1.0 - at);
         Some(
             Transform::from_translation(exit.translation + turn * rest)
                 .with_rotation(turn * eye.rotation),
@@ -128,41 +126,36 @@ impl Portals {
     }
 }
 
-fn crossing<'a>(
-    directions: impl Iterator<Item = (&'a End, &'a End, f32)>,
-    from: Vec3,
-    to: Vec3,
-) -> Option<(f32, Transform, Quat)> {
-    let (t, entry, exit) = directions
-        .filter_map(|(entry, exit, size)| {
-            let entry = entry.pose();
-            let normal = entry.forward();
-            let a = normal.dot(from - entry.translation);
-            let b = normal.dot(to - entry.translation);
-            if a <= 0.0 || b > 0.0 {
-                return None;
-            }
-            let t = a / (a - b);
-            let hit = entry.rotation.inverse() * (from.lerp(to, t) - entry.translation);
-            (hit.truncate().abs().max_element() <= size * 0.5).then_some((t, entry, exit))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))?;
-    let exit = exit.pose();
-    let turn = exit.rotation * Quat::from_rotation_y(PI) * entry.rotation.inverse();
-    Some((t, exit, turn))
+/// A way through a pair.
+pub struct Crossing {
+    /// How far along the movement, 0 to 1.
+    at: f32,
+    pub exit: Transform,
+    /// Turns velocities and attitudes from the entry's side to the exit's.
+    pub turn: Quat,
 }
 
-/// The controller moved the eye. GlobalTransform still holds last frame's pose.
+/// Metres the free camera gets away from an exit before it can travel again.
+const REARM: f32 = 0.5;
+
+/// The controller moved the eye. GlobalTransform still holds last frame's pose. `left`: the exit it came out of last,
+/// until it is [`REARM`] away: Q still sinks after a flat portal, straight back in.
 fn fly_through(
     portals: Res<Portals>,
     settings: Res<PortalSettings>,
     camera: Single<(&GlobalTransform, &mut Transform, &mut FreeCameraState), With<Camera3d>>,
+    mut left: Local<Option<Vec3>>,
 ) {
     let (previous, mut eye, mut state) = camera.into_inner();
     if !settings.free_camera || !state.enabled || state.velocity == Vec3::ZERO {
         return;
     }
+    if left.is_some_and(|exit| exit.distance(eye.translation) < REARM) {
+        return;
+    }
+    *left = None;
     if let Some(next) = portals.cross(previous.translation(), *eye) {
+        *left = Some(next.translation);
         let (yaw, pitch, _) = next.rotation.to_euler(EulerRot::YXZ);
         state.yaw = yaw;
         state.pitch = pitch;
@@ -179,6 +172,7 @@ mod tests {
             zone: String::new(),
             position: [x, 0., z],
             yaw,
+            flat: false,
         };
         Link {
             size: 4.,
@@ -188,15 +182,12 @@ mod tests {
     }
 
     #[test]
-    fn one_way_exit_is_inert_and_native_indices_stay_paired() {
+    fn one_way_exit_is_inert() {
         let mut pairs = Portals(vec![pair(0., true), pair(30., false)]);
         assert_eq!(pairs.directions().count(), 3);
-        assert_eq!(pairs.exit(0).unwrap().position, [30., 0., 20.]);
-        assert_eq!(pairs.exit(1).unwrap().position, [30., 0., 0.]);
-        assert!(pairs.exit(2).is_none());
         let from = Vec3::new(1., 1., -3.);
         let to = Vec3::new(1., 1., 3.);
-        let (exit, turn) = pairs.drone_crossing(from, to).unwrap();
+        let Crossing { exit, turn, .. } = pairs.crossing(from, to).unwrap();
         assert_eq!(exit.translation, Vec3::Z * 20.);
         assert!((turn * Vec3::Z).distance(Vec3::NEG_X) < 1e-5);
         assert!((turn * Vec3::X).distance(Vec3::Z) < 1e-5);
@@ -205,7 +196,7 @@ mod tests {
 
         let front = exit.translation - Vec3::X;
         let back = exit.translation + Vec3::X;
-        assert!(pairs.drone_crossing(front, back).is_none());
+        assert!(pairs.crossing(front, back).is_none());
         assert!(
             pairs
                 .cross(front, Transform::from_translation(back))
@@ -217,25 +208,12 @@ mod tests {
                 .cross(front, Transform::from_translation(back))
                 .is_some()
         );
-        assert_eq!(pairs.exit(1).unwrap().position, [0.; 3]);
-        assert!(pairs.drone_crossing(from, to).is_none());
-    }
-
-    #[test]
-    fn extra_pairs_beyond_the_native_limit_still_work() {
-        let pairs = Portals((0..17).map(|i| pair(i as f32 * 10., false)).collect());
-        assert_eq!(pairs.native_links().count(), 16);
-        let at = Vec3::X * 160.;
-        assert!(pairs.drone_crossing(at - Vec3::Z, at + Vec3::Z).is_some());
     }
 
     #[test]
     fn both_ways_start_at_the_centre_and_rotate_the_remaining_motion() {
         let pairs = Portals(vec![pair(0., false)]);
-        assert!(pairs.exit(-1).is_none());
-        assert!(pairs.exit(2).is_none());
-        for (i, (a, b, size)) in pairs.directions().enumerate() {
-            assert_eq!(pairs.exit(i as i32).unwrap().position, b.position);
+        for (a, b, size) in pairs.directions() {
             let entry = a.pose();
             let exit = b.pose();
             // The plane hit is off-centre in both axes. Travel half a metre sideways after it.

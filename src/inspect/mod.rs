@@ -4,7 +4,7 @@
 //! - reports of surfaces and views (X, or `THPG_REPORT=1`, which starts there), see [`report`];
 //! - tagging mode (C): material tags (no collision, wires, emissive, no GI occlusion, no sway, no shadow), see [`tagging`];
 //! - rebuilt normals: meshes with normals rebuilt from geometry are purple;
-//! - portal editor: create and edit upright portal pairs, see [`portals`];
+//! - portal editor: create and edit portal pairs, upright or flat, see [`portals`];
 //! - light editor: lamps for the baked lighting, see [`lights`];
 //! - zone mode (Z): which zones draw from where, in its own panel, see [`zones`];
 //! - sound box editor: boxes with their own ambient loop, see [`sounds`];
@@ -201,7 +201,7 @@ impl Mode {
             }
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  Tab close",
             Mode::Portals => {
-                "PORTALS   1 Move   2 Yaw   3 Resize pair   4 Create   5 One-way   6 Delete pair   Tab Close"
+                "PORTALS   1 Move   2 Rotate   3 Resize pair   4 Create   5 One-way   6 Delete pair   Tab Close"
             }
             Mode::Lights => "LIGHTS   1 Place   2 Change type   3 Move   4 Delete   Tab Close",
             // its panel has its own

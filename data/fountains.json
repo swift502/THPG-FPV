@@ -1,0 +1,23 @@
+[
+  {"zone": "Z_BCITY", "position": [-178.333, 1.757, -232.045]},
+  {"zone": "Z_BCITY", "position": [-175.725, 1.757, -229.449]},
+  {"zone": "Z_BCITY", "position": [-173.255, 1.757, -226.986]},
+  {"zone": "Z_LOVE", "position": [261.109, 2.908, -115.908]},
+  {"zone": "Z_LOVE", "position": [265.011, 2.908, -119.813]},
+  {"zone": "Z_LOVE", "position": [270.493, 2.908, -121.774]},
+  {"zone": "Z_LOVE", "position": [291.325, -4.698, -88.777]},
+  {"zone": "Z_LOVE", "position": [291.736, -4.698, -86.628]},
+  {"zone": "Z_LOVE", "position": [293.139, -4.698, -90.02]},
+  {"zone": "Z_LOVE", "position": [293.638, -4.698, -86.602]},
+  {"zone": "Z_LOVE", "position": [294.835, -4.698, -89.522]},
+  {"zone": "Z_LOVE", "position": [295.773, -4.698, -86.986]},
+  {"zone": "Z_LOVE", "position": [380.642, -1.513, -66.369]},
+  {"zone": "Z_MONUMENTS", "position": [-112.132, 6.549, 231.385]},
+  {"zone": "Z_MONUMENTS", "position": [-112.069, 6.549, 240.728]},
+  {"zone": "Z_MONUMENTS", "position": [-112.044, 6.549, 235.831]},
+  {"zone": "Z_MONUMENTS", "position": [-112.023, 6.549, 205.627]},
+  {"zone": "Z_MONUMENTS", "position": [-112.023, 6.549, 210.526]},
+  {"zone": "Z_MONUMENTS", "position": [-112.023, 6.549, 214.979]},
+  {"zone": "Z_MONUMENTS", "position": [11.148, 6.114, 244.983]},
+  {"zone": "Z_MUSEUMS", "position": [73.004, 14.514, 344.309]}
+]

@@ -86,12 +86,13 @@ src/                  Bevy app
     water_sounds.rs   water loops at points, panned and faded by distance (data/water_sounds.json)
     ambience.rs       the ambient loop where the camera is, crossfaded: a sound box's (data/sound_boxes.json), else its segment's (data/ambience.json)
     tags.rs           material tags, `Tagged<T>`: no collision, wire, emissive, no GI occlusion, no sway, no shadow (data/*.json)
-    portals.rs        paired portals (data/portals.json) and free camera travel (menu: Free camera can teleport, on by default)
+    portals.rs        paired portals, upright or flat (data/portals.json) and free camera travel (menu: Free camera can teleport, on by default)
     spawns.rs         each segment's spawn point and selection view (data/spawns.json)
     lights.rs         hand-placed lamps (data/lights.json), which exist only in the baked lightmap
     zones.rs          which zone the camera is in (32 m cell grid, data/zone_cells.bin, hand-edited) and how every zone draws from there (data/zone_display.json: off / LOD / full / both; off also stops collision, except behind a nearby portal)
   render/             rendering
     layers.rs         the game's layered materials (extension of StandardMaterial, bindless)
+    particles.rs      water jets (see Water jets)
     water.rs          still water (waves, Fresnel, refracted bed fading with depth, screen-space reflections) and sloped water
     sky.rs            atmosphere, sun; shadows.rs: the sun's cascades, cached while they still cover the view
     camera.rs         free camera, auto exposure (its floor is the menu's Darkness exposure), tonemapping, bloom (sun and glints only, threshold 60 000), motion blur (shutter angle slider), display settings (exclusive fullscreen, always on top only while focused, so another focused app draws over it; frame cap, anti-aliasing: FXAA / SMAA at High or DLSS Super Resolution, no MSAA; no TAA; anisotropic filtering is `world::Anisotropy`); depth prepass and screen-space transmission for water
@@ -101,7 +102,7 @@ src/                  Bevy app
   shaders/            every shader, embedded by mod.rs (consts there): WESL for Bevy's pipelines, plain WGSL for the lightmapper's own
     lightmap.wgsl     path tracing and denoising; lightmap_rt.wgsl / lightmap_bvh.wgsl: ray queries, or a BVH without them
     layers.wesl       layered materials; layers_prepass.wesl: their cut-out in prepass / shadows
-    water.wesl        still water; water_flow.wesl: sloped water
+    water.wesl        still water; water_flow.wesl: sloped water; particles.wesl: water jets
     video.wesl        the video feed and the TRYP Digital look
   fpv/                mod.rs: libfpv loading and init; ffi.rs: bindings (loaded with libloading); input.rs: keyboard / mouse forwarding; draw.rs: its overlay and OSD drawn as 2D meshes
     drone.rs          drone mode: world collision for libfpv, launch, respawn, camera from libfpv's frame
@@ -127,6 +128,7 @@ src/                  Bevy app
     rules.rs          which objects exist: world state, mission sets, breakables, placed props
     export/           zone -> glTF export: mod.rs (objects, nodes, props), bulbs.rs (lamp lightbulbs), material.rs (plain materials), layered.rs (recipe materials), mesh.rs (meshes)
     export/cloth.rs   flags and banners: their motion in the breeze
+    particles.rs      water jets: particle emitters and their textures
     foliage.rs        foliage normals and wind sway: each plant's cards get an ellipsoid's normals and a sway distance
     normals.rs        rebuilds normals with 60° smoothing for the objects in data/rebuilt_normals.json
 data/                 committed data, embedded in the exe. Edited in the app: no_collision.json, wires.json, emissive.json, emissive_low.json, no_gi_occlusion.json, no_sway.json, no_shadow.json, portals.json, lights.json, sound_boxes.json, water_sounds.json, spawns.json, zone_display.json, zone_cells.bin. Converter lists, edited by hand: ignored_objects.json, ignored_materials.json, ignored_faces.json, kept_breakables.json, moved_objects.json, opened_doors.json, special_shaders.json, rebuilt_normals.json, cloth.json. Read by the app, edited by hand: ambience.json. Generated: shader_recipes.json
@@ -286,6 +288,12 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
   - **Puddle overlays** (`shaders` in `ignored_materials.json`, shader `7b278ef6`): only normal, environment and reflection maps; they drew as opaque patches of sky.
   - **Light effects:** additive materials (light shafts, cones, flares, glows), in every zone, which showed as solid blobs. Except `opaque_additive` shaders (`295d9c09`, lamp panels) and `opaque_materials` (the Monuments display cases' insides and shelves, `73729ebd` / `daecabf1`), exported as plain opaque one-sided materials. Also `textures` in `ignored_materials.json`: the soft glow cards, a flare card and the museum tunnels' light shaft cards: materials drawn only with them (2c794494 is also a shared reflection cube map, which stays).
   - **Shader `e06b5bf4` cut-outs** (`two_uv_mask`) when no layer recipe covers them: the leaf overlays' mask is on its own UV set, which a plain glTF material can't express. With the recipe table they're drawn as layered materials.
+
+## Water jets
+
+The game's fountains are particle emitters: `ParticleObject` nodes in a zone pak's further `.nqb` entries (flags 4; `pak_files` returns only the first). One jet is a stack of emitters: a narrow column (spread 1°, no gravity, texture `b093b8ca`), a wide spray puff at its top (same texture) and falling drops (`798f1135`); Love Park's grotto uses `7e3c120a`. The textures are standalone images (`.imv`, square DXT5) in `ZONES\GLOBAL_VRAM.PAK.PS3`; a node may take its settings from a preset struct in `QB.PAB` (key `e9c853c5`). The converter (`convert/particles.rs`) keeps those created at start into `particles.json` and `particles\*.ktx2`; the game's scripts switch on taller phases, which aren't exported (their timing isn't decoded). The app (`render/particles.rs`, `particles.wesl`) draws one quad per particle, all state computed from the time in the vertex shader, alpha blended (`Blend`), lit by the sun, its shadows and the ambient light (`SUN`, `SHADE`); columns are upright cards. Alpha is scaled by `OPACITY` (blending in linear light makes the stacked sprites read denser than in the game). Emitters are left out by node name in `ignored_objects.json`. A jet shows with its zone's full detail; no collision, no lightmap.
+
+Node keys, by name checksum: `Emit_Rate` (particles/s), `LifeRange` (s), `SpeedRange` (m/s), `Emit_Target` (direction), `AngleSpread` (degrees, the cone's full angle), `EmitRangeDims` (start box), `SizeRange` (width, height at birth and death), `ParticleColor` (RGBA8 (min, max) pairs at 4 keys, their times in `c0ae24f3`), `RotVel`, and `68977cd7` (acceleration).
 
 ## Format notes
 

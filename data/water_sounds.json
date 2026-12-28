@@ -114,7 +114,7 @@
       -108.99088
     ],
     "radius": 30.0,
-    "sound": "sk9_water_loop_3"
+    "sound": "sk9_water_loop_1"
   },
   {
     "position": [
@@ -154,11 +154,83 @@
   },
   {
     "position": [
-      -120.9339,
-      6.2755527,
-      223.05191
+      -174.83685,
+      1.2737613,
+      -228.90637
+    ],
+    "radius": 30.0,
+    "sound": "sk9_water_loop_2"
+  },
+  {
+    "position": [
+      -176.176,
+      1.2472744,
+      -230.15915
     ],
     "radius": 70.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      -111.04454,
+      7.37492,
+      234.28897
+    ],
+    "radius": 30.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      -111.41802,
+      7.1355014,
+      212.30582
+    ],
+    "radius": 30.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      11.129377,
+      6.257417,
+      245.0007
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      -126.670135,
+      6.921554,
+      223.78734
+    ],
+    "radius": 70.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      72.71743,
+      16.221586,
+      344.52457
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      266.22726,
+      3.8358595,
+      -120.36324
+    ],
+    "radius": 50.0,
+    "sound": "sk9_water_loop_4"
+  },
+  {
+    "position": [
+      -43.814617,
+      6.8946953,
+      -108.26898
+    ],
+    "radius": 50.0,
     "sound": "sk9_water_loop_4"
   }
 ]

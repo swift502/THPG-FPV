@@ -62,6 +62,31 @@ pub fn pak_files(path: &Path) -> HashMap<u32, Vec<u8>> {
     out
 }
 
+/// Every non-empty entry of one extension, whatever its flags, with the checksum of its short name: a zone's further
+/// node arrays, the images of a global pak.
+pub fn pak_entries(path: &Path, ext: u32) -> Vec<(u32, Vec<u8>)> {
+    let Ok(pak) = std::fs::read(path) else {
+        return vec![];
+    };
+    let last = [qbkey("last"), qbkey(".last")];
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos + 32 <= pak.len() {
+        let key = be32(&pak, pos);
+        if last.contains(&key) {
+            break;
+        }
+        let flags = be32(&pak, pos + 28);
+        let a = (pos + be32(&pak, pos + 4) as usize).min(pak.len());
+        let b = (a + be32(&pak, pos + 8) as usize).min(pak.len());
+        if key == ext && a < b {
+            out.push((be32(&pak, pos + 20), pak[a..b].to_vec()));
+        }
+        pos += 32 + if flags & 0x20 != 0 { 0xA0 } else { 0 };
+    }
+    out
+}
+
 /// The non-empty file of one of the keys, in order (a VRAM pak's data before the main pak's).
 pub fn first_of<'a>(sources: &[(&'a HashMap<u32, Vec<u8>>, u32)]) -> &'a [u8] {
     sources

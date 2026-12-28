@@ -84,6 +84,7 @@ pub(super) fn select(
             zone: segments.names[zone].clone(),
             position: pose.translation.to_array(),
             yaw: pose.rotation.to_euler(EulerRot::YXZ).0.to_degrees(),
+            flat: false,
         };
         if editor
             .entrance
@@ -169,6 +170,12 @@ pub(super) fn edit(
         text.0 = format!("{header}\n4 Place entrance 4 m ahead\n{}", inspect.status);
         return;
     };
+    if editor.tool == Some(Tool::Rotate)
+        && (keys.just_pressed(KeyCode::KeyW) || keys.just_pressed(KeyCode::KeyS))
+    {
+        let end = &mut portals.0[index].ends[side];
+        end.flat = !end.flat;
+    }
     if let Some(tool) = editor.tool {
         let mut input = select::axes(&keys);
         match tool {
@@ -197,7 +204,7 @@ pub(super) fn edit(
     let help = match editor.tool {
         None => "Free camera   4 Place entrance 4 m ahead",
         Some(Tool::Move) => "MOVE   W/S forward/back   A/D left/right   Q/E down/up   1 release",
-        Some(Tool::Rotate) => "YAW   A/D turn   2 release",
+        Some(Tool::Rotate) => "ROTATE   A/D turn   W/S upright/flat   2 release",
         Some(Tool::Resize) => "RESIZE PAIR   W/S larger/smaller   3 release",
     };
     let [x, y, z] = end.position;
@@ -209,11 +216,12 @@ pub(super) fn edit(
         (false, _) => "B",
     };
     text.0 = format!(
-        "{header}\nPair {}   {direction}   A {}   B {}   Selected {role}   {:.3} m square\nXYZ  {x:.3}  {y:.3}  {z:.3}     Yaw {:.2}°\n{help}",
+        "{header}\nPair {}   {direction}   A {}   B {}   Selected {role}   {:.3} m square   {}\nXYZ  {x:.3}  {y:.3}  {z:.3}     Yaw {:.2}°\n{help}",
         index + 1,
         link.ends[0].zone,
         link.ends[1].zone,
         link.size,
+        if end.flat { "Flat" } else { "Upright" },
         end.yaw,
     );
     if editor.active() {

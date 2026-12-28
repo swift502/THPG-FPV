@@ -154,7 +154,7 @@ fn c565(c: u16) -> [u32; 3] {
 }
 
 /// Base level of a DXT1/DXT5 texture (PC block layout, little-endian) -> RGBA rows.
-fn dxt_decode(data: &[u8], w: usize, h: usize, dxt5: bool) -> Vec<u8> {
+pub fn dxt_decode(data: &[u8], w: usize, h: usize, dxt5: bool) -> Vec<u8> {
     let mut out = vec![0u8; w * h * 4];
     let (bw, bh, bs) = (
         w.div_ceil(4).max(1),
@@ -258,6 +258,8 @@ pub enum Kind {
     Linear,
     /// Tangent-space normal map: averaged as vectors and renormalised.
     Normal,
+    /// sRGB colour whose alpha is soft throughout (particles): never treated as a cut-out.
+    Soft,
 }
 
 /// 4×4 ordered dither.
@@ -273,7 +275,7 @@ pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
     let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
     let decode = |c: usize, v: u8| -> f32 {
         match kind {
-            Kind::Colour if c < 3 => lut[v as usize],
+            Kind::Colour | Kind::Soft if c < 3 => lut[v as usize],
             Kind::Normal if c < 3 => v as f32 / 127.5 - 1.0,
             _ => v as f32 / 255.0,
         }
@@ -287,7 +289,7 @@ pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
     let alpha_n = pixels.iter().filter(|p| p[3] < 128).count();
     let partial = pixels.iter().filter(|p| 24 < p[3] && p[3] < 232).count();
     let n0 = w * h;
-    let coverage = (0 < alpha_n && alpha_n < n0 && partial * 4 < n0)
+    let coverage = (kind != Kind::Soft && 0 < alpha_n && alpha_n < n0 && partial * 4 < n0)
         .then(|| (n0 - alpha_n) as f32 / n0 as f32);
 
     let mut levels = vec![rgba.to_vec()];
@@ -358,7 +360,7 @@ pub fn ktx2(rgba: &[u8], w: usize, h: usize, kind: Kind) -> Vec<u8> {
         });
         let encode = |c: usize, v: f32| -> u8 {
             let v = match kind {
-                Kind::Colour if c < 3 => linear_to_srgb(v),
+                Kind::Colour | Kind::Soft if c < 3 => linear_to_srgb(v),
                 Kind::Normal if c < 3 => v * 0.5 + 0.5,
                 _ => v,
             };
