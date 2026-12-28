@@ -784,7 +784,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       421.50305,
       4.978164,
@@ -792,7 +792,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       421.41412,
       4.977388,
@@ -800,7 +800,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       421.5007,
       4.977672,
@@ -808,7 +808,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       433.49844,
       5.9423475,
@@ -816,7 +816,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       446.02148,
       4.9787784,
@@ -824,7 +824,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       446.01913,
       4.9792666,
@@ -832,7 +832,7 @@
     ]
   },
   {
-    "kind": "point",
+    "kind": "white_point",
     "position": [
       446.0238,
       4.978296,
@@ -1378,17 +1378,17 @@
   {
     "kind": "white_point",
     "position": [
-      93.93707,
-      0.091634475,
-      164.39557
+      93.95593,
+      1.2035642,
+      164.44322
     ]
   },
   {
     "kind": "white_point",
     "position": [
-      92.73556,
-      7.2021728,
-      165.72824
+      92.72529,
+      8.249081,
+      165.71793
     ]
   },
   {
