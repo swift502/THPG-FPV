@@ -4,7 +4,7 @@
 //! `config.ini`, see `config`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or
 //! DATA. Converts every world segment (zone with a LOD shell) and the zones that are part of one (replacing `assets/`
 //! when done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`,
-//! `<zone>.col` and `textures/`, the environmental sounds in `assets/sounds/` and the water jets' textures
+//! `<zone>.col` and `textures/`, the ambient and water loops in `assets/sounds/` and the water jets' textures
 //! (`particles`). See AGENTS.md "Conversion".
 
 mod export;

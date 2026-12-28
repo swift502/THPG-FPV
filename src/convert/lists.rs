@@ -108,6 +108,9 @@ pub struct SpecialShaders {
     /// The same for single materials, where the shader also draws light effects: the Monuments display cases'
     /// insides and shelves.
     pub opaque_materials: Keys,
+    /// Additive materials exported as flat white: lamp tubes, whose far brighter than white tint blows their
+    /// gradient texture out to solid in the game.
+    pub lamp_tubes: Keys,
     /// Shaders the game draws unlit, so a tint is painted-in shading. We light them, so only its hue stays.
     pub unlit: Keys,
     /// Car paint: the diffuse's alpha is the paint mask.

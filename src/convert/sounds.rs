@@ -1,46 +1,24 @@
-//! Environmental sounds -> `sounds/<group>/<name>.mp3`, from the game's banks (FMOD FSB3 holding
+//! Ambient and water loops -> `sounds/<group>/<name>.mp3`, from the game's banks (FMOD FSB3 holding
 //! MPEG layer III): the streams (`STREAMS/STREAMALL.FSB.PS3`) and the effects
-//! (`ZONES/GLOBAL_SFX_VRAM.PAK.PS3`, one bank per effect). Music and voices are left out. Every
-//! candidate is written until the ones in use are settled; `world/ambience.rs` picks what plays.
+//! (`ZONES/GLOBAL_SFX_VRAM.PAK.PS3`, one bank per effect). Everything else in them is left out.
 
 use std::{collections::HashSet, path::Path};
 
 use super::io_error;
 
-/// The folder a sound goes to; `None`: not an environmental sound.
+/// The folder a sound goes to; `None`: not one the app plays.
 fn group(name: &str) -> Option<&'static str> {
-    let has = |parts: &[&str]| parts.iter().any(|p| name.contains(p));
-    let one_shot = has(&["1shot", "oneshot"]);
-    Some(
-        if (name.starts_with("sk9_bg_") && !one_shot) || name == "sk9_city_default" {
-            "ambience"
-        } else if has(&["water_loop"]) {
-            "water"
-        } else if has(&["windloop", "rain_"]) {
-            "wind_rain"
-        } else if has(&["gull", "crow_caw", "dog"]) {
-            "animals"
-        } else if has(&[
-            "large_fan",
-            "slums_rumble",
-            "train_loop",
-            "tram",
-            "crane",
-            "globe",
-            "helicopter_loop",
-            "pipe_sfx",
-            "revolving",
-        ]) {
-            "machines"
-        } else if one_shot || has(&["shipyard", "carby", "bell_toll"]) {
-            "city_oneshots"
-        } else {
-            return None;
-        },
-    )
+    let one_shot = name.contains("1shot") || name.contains("oneshot");
+    if (name.starts_with("sk9_bg_") && !one_shot) || name == "sk9_city_default" {
+        Some("ambience")
+    } else if name.contains("water_loop") {
+        Some("water")
+    } else {
+        None
+    }
 }
 
-/// Writes the environmental sounds of both banks to `out/sounds`.
+/// Writes the loops of both banks to `out/sounds`.
 pub fn export(data_dir: &Path, out: &Path) -> Result<(), String> {
     let mut written = HashSet::new();
     for file in ["STREAMS/STREAMALL.FSB.PS3", "ZONES/GLOBAL_SFX_VRAM.PAK.PS3"] {

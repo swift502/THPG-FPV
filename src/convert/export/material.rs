@@ -23,6 +23,8 @@ const MASK_SHADER_LAYERS: usize = 3;
 const BLEND_TEST_MAX: u32 = 8;
 /// Linear RGBA of water surfaces: a dark green-blue, slightly see-through; the look comes from reflections.
 const WATER_COLOUR: [f64; 4] = [0.02, 0.045, 0.05, 0.9];
+/// Linear RGBA of lamp tubes: the hue of the game's tint. Emissive materials glow in their base colour.
+const TUBE_COLOUR: [f64; 4] = [1.0, 1.0, 0.87, 1.0];
 
 /// A flowing water shader's constant addresses (`.x`, velocities `.xy`): two normal maps on UV 0 scrolling at
 /// their velocities (UV per second), bent by the flow map (slot 2, on UV 1) times `OFFSET_SCALE`, each
@@ -338,6 +340,12 @@ impl SceneExport<'_> {
         };
         let additive = m.blend == BLEND_ADDITIVE;
         let shaders = &lists::get().shaders;
+        if shaders.lamp_tubes.contains(&key) {
+            let mat = json!({"name": format!("{key:08x}"),
+                "pbrMetallicRoughness": {"baseColorFactor": TUBE_COLOUR, "metallicFactor": 0.0,
+                    "roughnessFactor": 0.4}});
+            return Some(MatInfo::plain(Some(self.g.add("materials", mat))));
+        }
         if additive
             && !shaders.opaque_additive.contains(&m.shader)
             && !shaders.opaque_materials.contains(&key)

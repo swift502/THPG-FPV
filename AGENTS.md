@@ -123,7 +123,7 @@ src/                  Bevy app
     qb.rs             QB reader (node arrays)
     textures.rs       .tex / .tvx, DXT decoding, KTX2 writing (mip chain, zstd)
     scene.rs          .scn materials and scene objects, .scv meshes
-    sounds.rs         environmental sounds from the game's banks -> sounds/<group>/*.mp3
+    sounds.rs         ambient and water loops from the game's banks -> sounds/<group>/*.mp3
     havok.rs          static Havok collision (.hkc) -> <zone>.col (written, not used by the app yet)
     gltf.rs           .glb writer
     lists.rs          the hand-picked lists (data/convert/*.json, see Which objects exist)
@@ -203,7 +203,7 @@ The DLSS viewport also applies to the transmission pass (`bevy_pbr/src/transmiss
 
 ## Sound
 
-The drone's sound is libfpv's (`fpv/audio.rs`). Each world segment also has an ambient loop (`world/ambience.rs`), picked by name in `data/world/ambience.json` (edited by hand), crossfaded (over 0.1 s in spawn selection); the game's own assignment isn't read. Sound boxes override it: the sound box editor (Tab menu; `inspect/sounds.rs`) draws them (1 at each of two opposite corners), 2 gives the box the next loop in `sounds\ambience`, 3 deletes it; saved to `data/world/sound_boxes.json`, the first box around the camera wins. The converter writes every environmental candidate to `assets\sounds\<group>\` (ambience, water, wind_rain, animals, machines, city_oneshots) from `STREAMS/STREAMALL.FSB.PS3` and `ZONES/GLOBAL_SFX_VRAM.PAK.PS3` (FSB3 holding MP3; names are cut at 30 characters). Only `ambience` and `water` are played so far; trim the export to the sounds in use once the list is settled. Nothing in either bank is named for leaves. The menu's Overall volume scales Drone volume and Environment volume.
+The drone's sound is libfpv's (`fpv/audio.rs`). Each world segment also has an ambient loop (`world/ambience.rs`), picked by name in `data/world/ambience.json` (edited by hand), crossfaded (over 0.1 s in spawn selection); the game's own assignment isn't read. Sound boxes override it: the sound box editor (Tab menu; `inspect/sounds.rs`) draws them (1 at each of two opposite corners), 2 gives the box the next loop in `sounds\ambience`, 3 deletes it; saved to `data/world/sound_boxes.json`, the first box around the camera wins. The converter writes the ambient and water loops to `assets\sounds\ambience\` and `water\` from `STREAMS/STREAMALL.FSB.PS3` and `ZONES/GLOBAL_SFX_VRAM.PAK.PS3` (FSB3 holding MP3; names are cut at 30 characters). Nothing in either bank is named for leaves. The menu's Overall volume scales Drone volume and Environment volume.
 
 Water sounds (`world/water_sounds.rs`) are points with a loop from `sounds\water` and a radius: stereo, panned by the direction from the camera, fading to silence at the radius, no Doppler, under Environment volume. In the water sound editor (Tab menu; `inspect/water.rs`): 1 places one at the camera, 2 gives it the next loop, 3 deletes it, 4 types its radius; saved to `data/world/water_sounds.json`. The bank's water loops decode two MP3 frames longer than their sound (the ambient loops decode exactly), so the app cuts the loop out of the middle and blends the seam.
 
@@ -298,7 +298,7 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
 - **Skipped meshes** (counted as `unsupported` in the stats):
   - **Blended decals without a usable alpha:** alpha-blended layers whose alpha comes from neither the texture, a mask nor vertex alpha would draw as solid squares.
   - **Puddle overlays** (`shaders` in `ignored_materials.json`, shader `7b278ef6`): only normal, environment and reflection maps; they drew as opaque patches of sky.
-  - **Light effects:** additive materials (light shafts, cones, flares, glows), in every zone, which showed as solid blobs. Except `opaque_additive` shaders (`295d9c09`, lamp panels) and `opaque_materials` (the Monuments display cases' insides and shelves, `73729ebd` / `daecabf1`), exported as plain opaque one-sided materials. Also `textures` in `ignored_materials.json`: the soft glow cards, a flare card and the museum tunnels' light shaft cards: materials drawn only with them (2c794494 is also a shared reflection cube map, which stays).
+  - **Light effects:** additive materials (light shafts, cones, flares, glows), in every zone, which showed as solid blobs. Except `opaque_additive` shaders (`295d9c09`, lamp panels) and `opaque_materials` (the Monuments display cases' insides and shelves, `73729ebd` / `daecabf1`), exported as plain opaque one-sided materials. `lamp_tubes` (the strips inside the Boston City hanging lamps, `3ba3656f`) become flat white, in `emissive_low.json`. Also `textures` in `ignored_materials.json`: the soft glow cards, a flare card and the museum tunnels' light shaft cards: materials drawn only with them (2c794494 is also a shared reflection cube map, which stays).
   - **Shader `e06b5bf4` cut-outs** (`two_uv_mask`) when no layer recipe covers them: the leaf overlays' mask is on its own UV set, which a plain glTF material can't express. With the recipe table they're drawn as layered materials.
 
 ## Water jets
