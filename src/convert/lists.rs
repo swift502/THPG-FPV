@@ -68,7 +68,7 @@ pub struct Faces {
     pub triangles: Vec<usize>,
 }
 
-/// An object, or part of it, shifted by hand. Without `triangles` and `vertices` the whole object moves (or its mesh
+/// An object, or part of it, shifted or swung by hand. Without `triangles` and `vertices` the whole object moves (or its mesh
 /// with `material`), else those of its mesh with that material: triangles numbered as in [`Faces`], vertices as in the
 /// exported primitive. A moved triangle takes its vertices along, and so any other triangle sharing them.
 #[derive(Deserialize)]
@@ -78,8 +78,19 @@ pub struct Move {
     pub material: Option<Key>,
     pub triangles: Option<Vec<usize>>,
     pub vertices: Option<Vec<usize>>,
+    /// Swung about a vertical axis, before the offset.
+    pub turn: Option<Turn>,
     /// Metres, added to world positions.
+    #[serde(default)]
     pub offset: [f64; 3],
+}
+
+/// A hinge: the vertical axis through `pivot` (x, z), and degrees about it, counter-clockwise seen from above.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub pivot: [f64; 2],
+    pub degrees: f64,
 }
 
 /// Placing node name -> degrees added to its yaw, counter-clockwise seen from above.

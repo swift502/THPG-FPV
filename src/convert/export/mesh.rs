@@ -110,8 +110,8 @@ impl MeshData {
         self.idx.is_empty()
     }
 
-    /// Shifts what `mv` lists, if the mesh uses its material; returns how many vertices it moved.
-    pub fn translate(&mut self, mv: &Move) -> usize {
+    /// Moves what `mv` lists, if the mesh uses its material; returns how many vertices it moved.
+    pub fn apply_move(&mut self, mv: &Move) -> usize {
         if mv.material.is_some_and(|k| k.0 != self.key) {
             return 0;
         }
@@ -127,14 +127,27 @@ impl MeshData {
                 *m = true;
             }
         }
-        for (p, _) in self
+        let turn = mv.turn.as_ref().map(|t| {
+            let (sin, cos) = t.degrees.to_radians().sin_cos();
+            (t.pivot, sin, cos)
+        });
+        for ((p, n), _) in self
             .p
             .as_chunks_mut::<3>()
             .0
             .iter_mut()
+            .zip(self.nrm.as_chunks_mut::<3>().0)
             .zip(&moved)
             .filter(|(_, m)| **m)
         {
+            if let Some(([x, z], sin, cos)) = turn {
+                let (dx, dz) = (p[0] - x, p[2] - z);
+                p[0] = x + dx * cos + dz * sin;
+                p[2] = z - dx * sin + dz * cos;
+                let (nx, nz) = (f64::from(n[0]), f64::from(n[2]));
+                n[0] = (nx * cos + nz * sin) as f32;
+                n[2] = (nz * cos - nx * sin) as f32;
+            }
             for k in 0..3 {
                 p[k] += mv.offset[k];
             }

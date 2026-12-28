@@ -376,7 +376,7 @@ impl<'a> SceneExport<'a> {
     }
 }
 
-/// Shifts what `moved_objects.json` lists for this object. A master's offsets are in its own axes and move all its
+/// Moves what `moved_objects.json` lists for this object. A master's offsets are in its own axes and move all its
 /// placements.
 fn apply_moves(
     objects: Option<&ZoneObjects>,
@@ -390,7 +390,7 @@ fn apply_moves(
         .filter(|mv| mv.object.0 == owner)
     {
         for m in &mut *meshes {
-            stats["moved_vertices"] += m.translate(mv);
+            stats["moved_vertices"] += m.apply_move(mv);
         }
     }
 }

@@ -9,6 +9,12 @@
       "offset": [-2.616, 0, -2.616]
     }
   ],
+  "Z_BCITY": [
+    {
+      "object": "5a418825",
+      "turn": { "pivot": [-106.5, -188.03], "degrees": 135 }
+    }
+  ],
   "Z_MONUMENTS": [
     {
       "object": "cc7401be",
