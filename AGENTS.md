@@ -307,7 +307,7 @@ Removed so the drone can fly freely (filtered before export, not hidden in the a
 
 A kind is a stack of emitters, `height` metres above the foot: a narrow column (spread 1°, no gravity, `spray`), a wide spray puff at its top (`spray`) and falling `drops`. The values were read from the game's `ParticleObject` nodes (in a zone pak's further `.nqb` entries), which nothing reads any more. The two textures are standalone images (`.imv`, square DXT5) in `ZONES\GLOBAL_VRAM.PAK.PS3`, written to `assets\particles\` by the converter (`convert/particles.rs`).
 
-The app (`render/particles.rs`, `particles.wesl`) draws one quad per particle, all state computed from the time in the vertex shader, alpha blended (`Blend`), lit by the sun, its shadows and the ambient light (`SUN`, `SHADE`); columns are upright cards. Alpha is scaled by `OPACITY` (blending in linear light makes the stacked sprites read denser than in the game). A jet shows with its zone's full detail; no collision, no lightmap.
+The app (`render/particles.rs`, `particles.wesl`) draws one quad per particle, all state computed from the time in the vertex shader, alpha blended (`Blend`), lit like a white surface of the scene, by the sky (the atmosphere's environment map, unoccluded, GI or not) and by the sun, dimmed by the atmosphere and its shadows (`SUN`); columns are upright cards. Alpha is scaled by `OPACITY` (blending in linear light makes the stacked sprites read denser than in the game). A jet shows with its zone's full detail; no collision, no lightmap.
 
 ## Format notes
 
