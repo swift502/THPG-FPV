@@ -3,7 +3,7 @@
 //! (`ui::spawn`), and M returns to it. Space switches between the free camera and the drone; R respawns it at its
 //! launch point.
 //!
-//! The world collides as static triangles: every full-detail zone's meshes, minus tunnel shells, the [`NoCollision`]
+//! The world collides as static triangles: every full-detail zone's meshes, minus occluders, the [`NoCollision`]
 //! materials and, with the menu's Wire collision off, the [`Wire`] ones, handed to libfpv on a worker thread whenever
 //! they change (loading takes about a second per million triangles). Each world segment has its own material, switched
 //! off while [`crate::world::zones`] has the segment off. The drone launches from the chosen spawn point, or else from
@@ -129,7 +129,7 @@ pub struct Collision {
     loaded: bool,
 }
 
-/// Full-detail zones collide; LOD shells, tunnel shells, the [`NoCollision`] materials and, with wire collision off,
+/// Full-detail zones collide; LOD shells, occluders, the [`NoCollision`] materials and, with wire collision off,
 /// the [`Wire`] ones don't. Each zone becomes one triangle list, rebuilt when the tags or the setting change.
 #[allow(clippy::too_many_arguments)]
 fn gather_collision(
@@ -161,7 +161,7 @@ fn gather_collision(
         let mut positions = Vec::new();
         let mut indices = Vec::new();
         for placed in scenes.of(root) {
-            if placed.shell || !solid(placed.material) {
+            if placed.occluder || !solid(placed.material) {
                 continue;
             }
             let Some(mesh) = meshes.get(placed.mesh) else {

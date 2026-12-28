@@ -19,7 +19,7 @@ struct Placement {
     mesh: Handle<Mesh>,
     material: String,
     transform: Affine3A,
-    shell: bool,
+    occluder: bool,
 }
 
 /// Every loaded scene's placements by LOD shell and zone, so the atlas doesn't depend on the order they load in.
@@ -42,7 +42,7 @@ pub(super) fn gather_geometry(
             mesh: placed.mesh.clone(),
             material: placed.material.to_owned(),
             transform: placed.transform,
-            shell: placed.shell,
+            occluder: placed.occluder,
         })
         .collect();
     geometry.0.insert((zone.lod, name.0.clone()), placements);
@@ -136,14 +136,14 @@ impl RayScene<'_, '_> {
                 } else {
                     albedo::native_emission(base, &mut mean)?
                 };
-                let open = !placement.shell
+                let open = !placement.occluder
                     && (self.no_occlusion.contains(&placement.material)
                         || base.diffuse_transmission != 0.0
                         || matches!(
                             base.alpha_mode,
                             AlphaMode::Blend | AlphaMode::Add | AlphaMode::Premultiplied
                         ));
-                let emitter = if *lod || placement.shell || light.max_element() <= 0.0 {
+                let emitter = if *lod || placement.occluder || light.max_element() <= 0.0 {
                     emitter::NONE
                 } else if open {
                     emitter::THROUGH
@@ -180,7 +180,7 @@ impl RayScene<'_, '_> {
                     colour,
                     emission,
                     caster,
-                    receiver: !placement.shell,
+                    receiver: !placement.occluder,
                 })
                 .collect(),
         )

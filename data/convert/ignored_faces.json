@@ -1,4 +1,13 @@
 {
+  "Z_BELL": [
+    {
+      "object": "200d4064",
+      "material": "5bb1a31f",
+      "triangles": [
+        14
+      ]
+    }
+  ],
   "Z_LOVE": [
     {
       "object": "85894cdc",

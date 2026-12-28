@@ -81,7 +81,7 @@ src/                  Bevy app
   setup/              mod.rs: setup steps: map conversion and swap, libfpv download and install, readiness
     launcher.rs       the launcher window (pause menu style, own title bar, DWM rounded corners): checklist (game folder, libfpv, map), Build / Fly, a ... menu (desktop shortcut, Uninstall: deletes assets\, libfpv\, cache\ and unfinished setups)
     dlss.rs           the embedded DLSS runtime -> cache\dlss
-  world/              mod.rs: loads assets/world.json, spawns zones and gives their meshes the final materials (`MapSurface`, `MapMaterials`), lists placed meshes (`SceneMeshes`), tunnel shells, unlit view (`THPG_UNLIT`)
+  world/              mod.rs: loads assets/world.json, spawns zones and gives their meshes the final materials (`MapSurface`, `MapMaterials`), lists placed meshes (`SceneMeshes`), occluders, unlit view (`THPG_UNLIT`)
     wind.rs           no sway: tags those meshes so the breeze leaves them
     casters.rs        no shadow: those meshes cast no sun shadow
     water_sounds.rs   water loops at points, panned and faded by distance (data/world/water_sounds.json)
@@ -135,7 +135,8 @@ src/                  Bevy app
     normals.rs        rebuilds normals with 60° smoothing for the objects in data/convert/rebuilt_normals.json
 data/                 committed data, embedded in the exe
   tags/               material tags, edited in the app: no_collision, wires, emissive, emissive_low, no_gi_occlusion, no_sway, no_shadow (.json)
-  world/              what the app places in the map. Edited in the app: portals, lights, sound_boxes, water_sounds, spawns, zone_display (.json), zone_cells.bin. By hand: ambience.json, water_jets.json, tunnel_shells/<zone>.glb (invisible shells that keep the sun out of tunnels)
+  world/              what the app places in the map. Edited in the app: portals, lights, sound_boxes, water_sounds, spawns, zone_display (.json), zone_cells.bin. By hand: ambience.json, water_jets.json
+  occluders/          <zone>.glb: our invisible surfaces that block sun shadows and GI, without collision (listed in world/mod.rs; not the game's `Occluder` nodes)
   convert/            the converter's lists, edited by hand: ignored_objects, ignored_materials, ignored_faces, kept_breakables, moved_objects, opened_doors, special_shaders, rebuilt_normals, cloth (.json), lightbulb.glb. Generated: shader_recipes.json
   icon.ico            the app icon, linked into the exe as a resource by build.rs (no resource compiler needed)
   dlss-notices.txt    installed next to the DLSS runtime

@@ -1,7 +1,7 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and LOD scenes; which of
 //! them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials: layered
 //! ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
-//! Embedded tunnel shells block sunlight and participate in the ordinary GI bake. [`SceneMeshes`] lists a scene's
+//! Embedded occluders block sunlight and GI. [`SceneMeshes`] lists a scene's
 //! placed meshes for the geometry built from them: collision and the GI bake. Also the unlit view ([`Unlit`]), texture
 //! filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`), what stands still
 //! in the breeze (`wind`), which meshes cast shadows (`casters`) and objects that spin ([`SPINNING`]).
@@ -141,7 +141,7 @@ pub struct ZoneName(pub String);
 #[derive(Component)]
 struct ZoneDir(String);
 
-/// Render layer of shadow proxies and tunnel shells: the sun sees it, cameras don't.
+/// Render layer of shadow proxies and occluders: the sun sees it, cameras don't.
 pub const SHADOW_LAYER: usize = 1;
 
 /// A duplicate of a visible mesh, skipped by GI and collision.
@@ -150,21 +150,22 @@ pub struct ShadowProxy;
 
 /// A real surface for lighting, excluded from drone collision.
 #[derive(Component)]
-pub struct TunnelShell;
+pub struct Occluder;
 
 /// Read the single primitive now so it is available when the zone's geometry is gathered.
-fn tunnel_shell(zone: &str) -> Option<(Mesh, Transform)> {
+fn occluder(zone: &str) -> Option<(Mesh, Transform)> {
     let bytes: &[u8] = match zone {
-        "Z_MUSEUMS" => include_bytes!("../../data/world/tunnel_shells/Z_MUSEUMS.glb"),
-        "Z_PB_BRIDGE" => include_bytes!("../../data/world/tunnel_shells/Z_PB_BRIDGE.glb"),
-        "Z_SECRET" => include_bytes!("../../data/world/tunnel_shells/Z_SECRET.glb"),
-        "Z_WP_BRIDGE" => include_bytes!("../../data/world/tunnel_shells/Z_WP_BRIDGE.glb"),
+        "Z_LANSDOWNE" => include_bytes!("../../data/occluders/Z_LANSDOWNE.glb"),
+        "Z_MUSEUMS" => include_bytes!("../../data/occluders/Z_MUSEUMS.glb"),
+        "Z_PB_BRIDGE" => include_bytes!("../../data/occluders/Z_PB_BRIDGE.glb"),
+        "Z_SECRET" => include_bytes!("../../data/occluders/Z_SECRET.glb"),
+        "Z_WP_BRIDGE" => include_bytes!("../../data/occluders/Z_WP_BRIDGE.glb"),
         _ => return None,
     };
-    let glb = bevy::gltf::gltf::Gltf::from_slice(bytes).expect("tunnel GLB");
-    let node = glb.nodes().next().expect("tunnel node");
-    let source = node.mesh().expect("tunnel mesh");
-    let primitive = source.primitives().next().expect("tunnel primitive");
+    let glb = bevy::gltf::gltf::Gltf::from_slice(bytes).expect("occluder GLB");
+    let node = glb.nodes().next().expect("occluder node");
+    let source = node.mesh().expect("occluder mesh");
+    let primitive = source.primitives().next().expect("occluder primitive");
     let reader = primitive.reader(|_| glb.blob.as_deref());
     let positions = reader
         .read_positions()
@@ -238,9 +239,9 @@ fn spawn_zones(
                 Transform::default(),
             ));
             root.observe(prepare_zone_meshes);
-            if !lod && let Some((mesh, transform)) = tunnel_shell(name) {
+            if !lod && let Some((mesh, transform)) = occluder(name) {
                 root.with_child((
-                    TunnelShell,
+                    Occluder,
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(shadow_material.clone()),
                     MapSurface::Standard(shadow_material.clone()),
@@ -357,7 +358,7 @@ pub struct SceneMeshes<'w, 's> {
         (
             &'static Mesh3d,
             Option<&'static GltfMaterialName>,
-            Has<TunnelShell>,
+            Has<Occluder>,
         ),
         Without<ShadowProxy>,
     >,
@@ -368,8 +369,8 @@ pub struct PlacedMesh<'a> {
     pub mesh: &'a Handle<Mesh>,
     /// The glTF material's name ("" without one).
     pub material: &'a str,
-    /// A [`TunnelShell`].
-    pub shell: bool,
+    /// An [`Occluder`].
+    pub occluder: bool,
     pub transform: Affine3A,
 }
 
@@ -377,12 +378,12 @@ impl SceneMeshes<'_, '_> {
     /// The meshes under the scene root `root`.
     pub fn of(&self, root: Entity) -> impl Iterator<Item = PlacedMesh<'_>> {
         self.children.iter_descendants(root).filter_map(|entity| {
-            let (mesh, material, shell) = self.meshes.get(entity).ok()?;
+            let (mesh, material, occluder) = self.meshes.get(entity).ok()?;
             Some(PlacedMesh {
                 entity,
                 mesh: &mesh.0,
                 material: material.map_or("", |m| m.0.as_str()),
-                shell,
+                occluder,
                 transform: self.transform(entity),
             })
         })
@@ -430,7 +431,7 @@ fn prepare_zone_meshes(
     ready: On<WorldInstanceReady>,
     zones: Query<(&ZoneMesh, &ZoneDir, &ZoneName)>,
     children: Query<&Children>,
-    nodes: Query<GltfMesh, Without<TunnelShell>>,
+    nodes: Query<GltfMesh, Without<Occluder>>,
     names: Query<&Name>,
     mut setup: MeshSetup,
 ) {
