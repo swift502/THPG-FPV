@@ -21,5 +21,5 @@ AI-developed FPV drone simulator set in the map of Tony Hawk's Proving Ground.
 ## Disclaimers
 
 - This project doesn't contain any copyrighted assets
-- This project doesn't reconstruct any programming of the original game
+- This project doesn't replicate any programming of the original game
 - This project is a standalone application based on the Bevy game engine
