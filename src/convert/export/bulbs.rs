@@ -1,4 +1,4 @@
-//! Lightbulbs (`data/meshes/lightbulb.glb`) on the game's wall lamps, which only had a lens flare. Every socket base
+//! Lightbulbs (`data/convert/lightbulb.glb`) on the game's wall lamps, which only had a lens flare. Every socket base
 //! (a box, with a cage in front; their materials are in [`LAMPS`]) gets one, added to the lamp's own object.
 //! The bulb's origin goes to the middle of the base's front face, its +Y out of it.
 
@@ -8,7 +8,7 @@ use bevy::gltf::gltf::Gltf as Glb;
 use serde_json::json;
 
 use super::{SceneExport, mesh::MeshData};
-use crate::convert::cross;
+use crate::convert::geometry::{Groups, Vec3, bounds, centre, cross, dot, point, sub, unit};
 
 /// (base, cage) materials: the same lamp model in two zones.
 const LAMPS: [(u32, u32); 2] = [
@@ -17,41 +17,15 @@ const LAMPS: [(u32, u32); 2] = [
     // Z_SECRET
     (0x8f7f_45bf, 0x86c9_0994),
 ];
-/// The bulb's material, a key of our own, listed in `data/emissive.json`.
+/// The bulb's material, a key of our own, listed in `data/tags/emissive.json`.
 const BULB: u32 = 0xc4a1_0000;
 /// Bright warm white, linear. Emissive materials glow in their base colour.
 const COLOUR: [f64; 4] = [1.0, 0.76, 0.46, 1.0];
 /// A cage belongs to the base it is within this many metres of.
 const CAGE_REACH: f64 = 0.8;
 
-type Vec3 = [f64; 3];
-
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    std::array::from_fn(|k| a[k] - b[k])
-}
-
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn normalize(a: Vec3) -> Vec3 {
-    let l = dot(a, a).sqrt().max(1e-12);
-    a.map(|x| x / l)
-}
-
-fn point(p: &[f64], i: usize) -> Vec3 {
-    [p[3 * i], p[3 * i + 1], p[3 * i + 2]]
-}
-
 /// The separate pieces of a mesh: triangles connected through shared positions (to a millimetre).
 fn pieces(p: &[f64], idx: &[u32]) -> Vec<Vec<[u32; 3]>> {
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
     let mut ids = HashMap::new();
     let id: Vec<usize> = (0..p.len() / 3)
         .map(|i| {
@@ -60,21 +34,10 @@ fn pieces(p: &[f64], idx: &[u32]) -> Vec<Vec<[u32; 3]>> {
                 .or_insert(next)
         })
         .collect();
-    let mut parent: Vec<usize> = (0..ids.len()).collect();
     let triangles = idx.as_chunks::<3>().0;
-    for tri in triangles {
-        let a = find(&mut parent, id[tri[0] as usize]);
-        for &v in &tri[1..] {
-            let b = find(&mut parent, id[v as usize]);
-            parent[b] = a;
-        }
-    }
-    let mut out = indexmap::IndexMap::<usize, Vec<[u32; 3]>>::new();
-    for tri in triangles {
-        let root = find(&mut parent, id[tri[0] as usize]);
-        out.entry(root).or_default().push(*tri);
-    }
-    out.into_values().collect()
+    let mut groups = Groups::new(ids.len());
+    groups.join_triangles(triangles, |v| id[v as usize]);
+    groups.collect(triangles.iter().map(|tri| (id[tri[0] as usize], *tri)))
 }
 
 /// Where a bulb goes on a base: the middle of its front face and the direction it faces.
@@ -84,14 +47,7 @@ fn mount(p: &[f64], base: &[[u32; 3]], cages: &[Vec3]) -> Option<(Vec3, Vec3)> {
         .flatten()
         .map(|&i| point(p, i as usize))
         .collect();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in &corners {
-        for k in 0..3 {
-            lo[k] = lo[k].min(v[k]);
-            hi[k] = hi[k].max(v[k]);
-        }
-    }
-    let centre: Vec3 = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+    let centre = centre(bounds(corners.iter().copied()));
     let near: Vec<Vec3> = cages
         .iter()
         .map(|&v| sub(v, centre))
@@ -100,13 +56,13 @@ fn mount(p: &[f64], base: &[[u32; 3]], cages: &[Vec3]) -> Option<(Vec3, Vec3)> {
     if near.is_empty() {
         return None;
     }
-    let toward = normalize(std::array::from_fn(|k| near.iter().map(|d| d[k]).sum()));
+    let toward = unit(std::array::from_fn(|k| near.iter().map(|d| d[k]).sum()));
     // the box face most nearly facing the cage, whichever way it is wound
     let face = base
         .iter()
         .map(|t| {
             let [a, b, c] = t.map(|i| point(p, i as usize));
-            normalize(cross(sub(b, a), sub(c, a)))
+            unit(cross(sub(b, a), sub(c, a)))
         })
         .max_by(|a, b| dot(*a, toward).abs().total_cmp(&dot(*b, toward).abs()))?;
     let out = face.map(|x| x * dot(face, toward).signum());
@@ -139,7 +95,7 @@ impl SceneExport<'_> {
             return None;
         }
 
-        let glb = Glb::from_slice(include_bytes!("../../../data/meshes/lightbulb.glb"))
+        let glb = Glb::from_slice(include_bytes!("../../../data/convert/lightbulb.glb"))
             .expect("lightbulb GLB");
         // the mesh alone: where it sits in the Blender scene doesn't matter
         let source = glb.meshes().next().expect("lightbulb mesh");
@@ -156,7 +112,7 @@ impl SceneExport<'_> {
             } else {
                 [0.0, 0.0, 1.0]
             };
-            let x = normalize(cross(up, side));
+            let x = unit(cross(up, side));
             let z = cross(x, up);
             let turn = |v: [f32; 3]| -> Vec3 {
                 std::array::from_fn(|k| {

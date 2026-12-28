@@ -98,8 +98,8 @@ fn cfv() -> u32 {
     qbkey("CreatedFromVariable")
 }
 
-/// Every match of `pat` followed by `n` more bytes, scanning left to right without overlaps (like `re.finditer`
-/// on `pat(.{n})`): (match start, the `n` bytes).
+/// Every match of `pat` followed by `n` more bytes, scanning left to right without overlaps: (match start, the `n`
+/// bytes).
 fn find_all<'a>(hay: &'a [u8], pat: &[u8], n: usize) -> Vec<(usize, &'a [u8])> {
     let mut out = Vec::new();
     let mut pos = 0;
@@ -164,16 +164,16 @@ fn qb_scripts(qb: &[u8]) -> HashMap<u32, Vec<u8>> {
             return out;
         }
         let name = be32(qb, i + 4);
-        let (usize_, csize) = (be32(qb, i + 24) as usize, be32(qb, i + 28) as usize);
+        let (size, csize) = (be32(qb, i + 24) as usize, be32(qb, i + 28) as usize);
         if 0 < csize
-            && csize <= usize_
-            && usize_ < 1 << 20
+            && csize <= size
+            && size < 1 << 20
             && i + 32 + csize <= qb.len()
             && !out.contains_key(&name)
         {
             let body = &qb[i + 32..i + 32 + csize];
-            let data = if csize < usize_ {
-                lzss(body, usize_)
+            let data = if csize < size {
+                lzss(body, size)
             } else {
                 Some(body.to_vec())
             };
@@ -259,7 +259,7 @@ fn initial_state(data_dir: &Path) -> Result<HashMap<Var, bool>, String> {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let mut state = HashMap::new();
-    // \x03\x16(.{4})\x17(.{4})\x04
+    // 03 16 variable 17 value 04
     let mut pos = 0;
     while let Some(i) = memmem::find(&script[pos..], b"\x03\x16") {
         let j = pos + i;
@@ -560,13 +560,4 @@ pub fn occluders(nodes: &[Value]) -> Vec<Vec<[f64; 3]>> {
             _ => None,
         })
         .collect()
-}
-
-/// Position of the zone's first restart node.
-pub fn spawn_point(nodes: &[Value]) -> [f64; 3] {
-    let (class, pos) = (qbkey("class"), qbkey("pos"));
-    nodes_iter(nodes)
-        .filter(|n| n.key(class) == Some(qbkey("restart")))
-        .find_map(|n| n.get(pos).and_then(Value::floats))
-        .map_or([0.0; 3], |p| [p[0], p[1], p[2]])
 }

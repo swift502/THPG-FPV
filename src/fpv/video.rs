@@ -289,7 +289,8 @@ fn update(
         )
     });
 
-    // the OSD over the picture: digital (the goggles draw it) or effects off; not over the menu, which a screenshot hides
+    // the OSD over the picture: digital (the goggles draw it) or effects off; not over the menu, which a screenshot
+    // hides
     let uncovered = *menu.get() == MenuState::Closed || screenshot.active();
     let data = if chip.is_none() && tryp.is_none() && uncovered {
         let size = window.size();

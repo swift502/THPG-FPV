@@ -1,9 +1,10 @@
-//! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and
-//! LOD scenes; which of them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials:
-//! layered ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
-//! Embedded tunnel shells block sunlight and participate in the ordinary GI bake.
-//! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake.
-//! Also the unlit view ([`Unlit`]), texture filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`), what stands still in the breeze (`wind`), which meshes cast shadows (`casters`) and objects that spin ([`SPINNING`]).
+//! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and LOD scenes; which of
+//! them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials: layered
+//! ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
+//! Embedded tunnel shells block sunlight and participate in the ordinary GI bake. [`SceneMeshes`] lists a scene's
+//! placed meshes for the geometry built from them: collision and the GI bake. Also the unlit view ([`Unlit`]), texture
+//! filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`), what stands still
+//! in the breeze (`wind`), which meshes cast shadows (`casters`) and objects that spin ([`SPINNING`]).
 
 pub mod ambience;
 pub mod casters;
@@ -30,6 +31,7 @@ use bevy::{
 };
 use serde::Deserialize;
 
+use crate::paths::Data;
 use crate::render::layers::{
     self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, Layers,
     TextureLoader,
@@ -153,10 +155,10 @@ pub struct TunnelShell;
 /// Read the single primitive now so it is available when the zone's geometry is gathered.
 fn tunnel_shell(zone: &str) -> Option<(Mesh, Transform)> {
     let bytes: &[u8] = match zone {
-        "Z_MUSEUMS" => include_bytes!("../../data/meshes/shadow_occluder_Z_MUSEUMS.glb"),
-        "Z_PB_BRIDGE" => include_bytes!("../../data/meshes/shadow_occluder_Z_PB_BRIDGE.glb"),
-        "Z_SECRET" => include_bytes!("../../data/meshes/shadow_occluder_Z_SECRET.glb"),
-        "Z_WP_BRIDGE" => include_bytes!("../../data/meshes/shadow_occluder_Z_WP_BRIDGE.glb"),
+        "Z_MUSEUMS" => include_bytes!("../../data/world/tunnel_shells/Z_MUSEUMS.glb"),
+        "Z_PB_BRIDGE" => include_bytes!("../../data/world/tunnel_shells/Z_PB_BRIDGE.glb"),
+        "Z_SECRET" => include_bytes!("../../data/world/tunnel_shells/Z_SECRET.glb"),
+        "Z_WP_BRIDGE" => include_bytes!("../../data/world/tunnel_shells/Z_WP_BRIDGE.glb"),
         _ => return None,
     };
     let glb = bevy::gltf::gltf::Gltf::from_slice(bytes).expect("tunnel GLB");
@@ -179,7 +181,7 @@ fn tunnel_shell(zone: &str) -> Option<(Mesh, Transform)> {
 }
 
 /// Foliage (the converter marks it, extras `foliage`): its normals are its plant's (see `convert::foliage`), so it
-/// draws without specular, both faces with the same normal, and lets this much light through from behind.
+/// draws without specular and both faces with the same normal; this much light passes through from behind.
 const FOLIAGE_TRANSMISSION: f32 = 0.35;
 
 /// Depth bias of every LOD shell material, so where a shell and full detail overlap (both drawn), full detail wins.
@@ -503,10 +505,10 @@ struct MeshSetup<'w, 's> {
 }
 
 impl MeshSetup<'_, '_> {
-    /// Gives the mesh the game's layered material where the converter wrote a recipe, the still water
-    /// material if it's level water, the flowing one if other water, else the plain one tuned for its kind. Blended materials draw through a
-    /// non-bindless copy, with a shadow proxy. The converter also stores the game's baked lighting as the glTF
-    /// occlusion texture for generic viewers; it isn't ambient occlusion, so it's dropped here.
+    /// Gives the mesh the game's layered material where the converter wrote a recipe, the still water material if it's
+    /// level water, the flowing one if other water, else the plain one tuned for its kind. Blended materials draw
+    /// through a non-bindless copy, with a shadow proxy. The converter also stores the game's baked lighting as the
+    /// glTF occlusion texture for generic viewers; it isn't ambient occlusion, so it's dropped here.
     fn prepare(&mut self, node: &ZoneNode, dir: &str) {
         self.commands.entity(node.entity).insert(node.zone);
         // before the layered material copies it

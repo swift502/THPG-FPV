@@ -1,6 +1,6 @@
 //! Layered materials: a material composed like the game's shader (`recipes`), drawn by the app's layered material
-//! (`src/render/layers.rs`). The recipe goes into the glTF material's extras (`thpg_layers`) with its textures as linear
-//! files of their own (`*_l.ktx2`, `*_ln.ktx2`) the glTF doesn't list. AGENTS.md "Layered materials".
+//! (`src/render/layers.rs`). The recipe goes into the glTF material's extras (`thpg_layers`) with its textures as
+//! linear files of their own (`*_l.ktx2`, `*_ln.ktx2`) the glTF doesn't list. AGENTS.md "Layered materials".
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::convert::{
     lists,
-    recipes::{self, Recipe, Ref},
+    recipes::{self, Fetch, Recipe, Ref},
     round,
     scene::{BLEND_ALPHA, Material, TWO_SIDED_FLAG},
     srgb_to_linear,
@@ -117,8 +117,8 @@ fn value(m: &Material, r: Option<Ref>) -> f64 {
     r.map_or(1.0, |r| r.value(m))
 }
 
-fn scale(m: &Material, refs: &[Ref]) -> f64 {
-    round(refs.iter().map(|r| r.value(m)).product(), 5)
+fn scale(m: &Material, fetch: &Fetch) -> f64 {
+    round(fetch.scale(m), 5)
 }
 
 /// A linear RGB tint: a whole constant, or one value as grey.
@@ -260,7 +260,7 @@ impl SceneExport<'_> {
             // to alpha (the log never showed this material's); its cut-out is the base texture's alpha
             alpha = Alpha::BASE_TEXTURE;
         }
-        let base_scale = scale(m, &b.scale);
+        let base_scale = scale(m, b);
         let base = Base {
             tex: base_tex,
             uv: base_uv,
@@ -325,7 +325,7 @@ impl SceneExport<'_> {
 
     fn mask(&self, m: &Material, a: &recipes::Alpha) -> Option<Mask> {
         let mk = a.mask.as_ref()?;
-        let channel = "xyzw".find(mk.ch.as_deref().unwrap_or("x")).unwrap_or(0);
+        let channel = mk.channel();
         if mk.uv.is_some_and(|u| u > 3)
             && self
                 .tex(*m.textures.get(mk.slot)?)
@@ -337,7 +337,7 @@ impl SceneExport<'_> {
             slot: mk.slot,
             tex: self.layer_file(m, mk.slot)?,
             uv: mk.uv,
-            scale: scale(m, &mk.scale),
+            scale: scale(m, mk),
             channel,
             clamp: m.address[mk.slot],
         })
@@ -367,7 +367,7 @@ impl SceneExport<'_> {
         let normal = self.tex(m.textures[n]).filter(|t| !t.placeholder())?;
         let (uv, scale) = match rn {
             Some(rn) if rn.slot == n && rn.uv.is_some_and(|u| u <= 3) => {
-                (rn.uv.unwrap(), scale(m, &rn.scale))
+                (rn.uv.unwrap(), scale(m, rn))
             }
             _ => (base_uv, base_scale),
         };
@@ -450,7 +450,7 @@ impl SceneExport<'_> {
         let layer = Layer {
             tex,
             uv,
-            scale: scale(m, &f.scale),
+            scale: scale(m, f),
             tint: Some(tint(m, f.tint)),
             clamp: Some(m.address[f.slot]),
             solid: Some(lists::get().shaders.solid_layers.contains(&m.shader)),

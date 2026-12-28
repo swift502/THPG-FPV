@@ -10,7 +10,7 @@ use crate::convert::{
     lists,
     recipes::Fetch,
     round,
-    scene::{BLEND_ADDITIVE, BLEND_ALPHA, Material, TWO_SIDED_FLAG},
+    scene::{BLEND_ADDITIVE, BLEND_ALPHA, Material, TWO_SIDED_FLAG, slot_roles},
     srgb_to_linear,
     textures::{self as tx, Texture},
 };
@@ -23,10 +23,11 @@ const MASK_SHADER_LAYERS: usize = 3;
 const BLEND_TEST_MAX: u32 = 8;
 /// Linear RGBA of water surfaces: a dark green-blue, slightly see-through; the look comes from reflections.
 const WATER_COLOUR: [f64; 4] = [0.02, 0.045, 0.05, 0.9];
+
 /// A flowing water shader's constant addresses (`.x`, velocities `.xy`): two normal maps on UV 0 scrolling at
-/// their velocities (UV per second), bent by the flow map (slot 2, on UV 1) times the offset scale (0x190), each
+/// their velocities (UV per second), bent by the flow map (slot 2, on UV 1) times `OFFSET_SCALE`, each
 /// scaled by its bump, coloured between two colours by Fresnel.
-pub struct WaterShader {
+struct WaterShader {
     shader: u32,
     vel1: u32,
     vel2: u32,
@@ -37,6 +38,7 @@ pub struct WaterShader {
     colour1: u32,
 }
 
+/// The flow map's offset scale, in both water shaders.
 const OFFSET_SCALE: u32 = 0x190;
 /// WaterCubeRefraction (fountains, falls, harbour) and NonInteractive (puddles).
 const WATER_SHADERS: [WaterShader; 2] = [
@@ -61,6 +63,16 @@ const WATER_SHADERS: [WaterShader; 2] = [
         colour1: 0x130,
     },
 ];
+
+/// The mask of a flat tint cut out by one (see `flat_cutout`).
+struct FlatCutout {
+    texture: Arc<Texture>,
+    slot: usize,
+    channel: usize,
+    /// The recipe input (In.UVk) it is read on.
+    input: usize,
+    scale: f64,
+}
 
 /// What a material exports as: its glTF material (None: the mesh has no material record) and the UV sets its
 /// meshes carry.
@@ -114,7 +126,7 @@ impl SceneExport<'_> {
 
     /// Per texture slot: W world map, N normal map, E environment map, L layer (see `scene::slot_roles`).
     pub(super) fn roles(&self, m: &Material) -> Vec<u8> {
-        crate::convert::scene::slot_roles(&m.textures, &self.textures, &self.world)
+        slot_roles(&m.textures, &self.textures, &self.world)
     }
 
     /// The sampler names of a shader's texture slots, when the material library describes it.
@@ -196,7 +208,7 @@ impl SceneExport<'_> {
                 .find(|u| u.slot == slot && u.uv.is_some())
             {
                 Some(u) => {
-                    let s: f64 = u.scale.iter().map(|r| r.value(m)).product();
+                    let s = u.scale(m);
                     if 0.01 < s && s < 1000.0 { s } else { 1.0 }
                 }
                 // the recipe doesn't read this slot with a scale; +0x120 is something else in this shader
@@ -389,15 +401,14 @@ impl SceneExport<'_> {
             "alpha": round(alpha, 4),
             "flow_map": flow_map,
         });
-        let mut info = self.water_material(key, m, &normal, 0);
+        let info = self.water_material(key, m, &normal, 0);
         self.g.list("materials")[info.index?]["extras"] = json!({ "water": extras });
-        info.uvs = MeshUvs::Water;
         Some(info)
     }
 
-    /// A flat tint cut out by a mask on a UV set of its own (white railings): the mask's slot, recipe input and scale.
+    /// The mask of a flat tint cut out by one on a UV set of its own (white railings).
     /// The layered material can't draw these: its prepass lacks UV sets 2 and 3, so they'd cast no shadow.
-    fn flat_cutout(&self, m: &Material, base: usize) -> Option<(Arc<Texture>, usize, usize, f64)> {
+    fn flat_cutout(&self, m: &Material, base: usize) -> Option<FlatCutout> {
         let recipe = self.r.recipes.get(&m.shader)?;
         let mask = recipe.alpha.mask.as_ref()?;
         let uv = mask.uv.filter(|&u| u <= 3)?;
@@ -406,9 +417,13 @@ impl SceneExport<'_> {
         }
         let t = self.tex(*m.textures.get(mask.slot)?);
         let t = t.filter(|t| !t.placeholder())?;
-        let channel = "xyzw".find(mask.ch.as_deref().unwrap_or("x")).unwrap_or(0);
-        let scale = mask.scale.iter().map(|r| r.value(m)).product();
-        Some((t, channel, uv, scale))
+        Some(FlatCutout {
+            texture: t,
+            slot: mask.slot,
+            channel: mask.channel(),
+            input: uv,
+            scale: mask.scale(m),
+        })
     }
 
     /// A glTF material of the diffuse (tinted, its cut-out mask or car paint baked in), normal map and world map.
@@ -464,18 +479,17 @@ impl SceneExport<'_> {
         let mut alpha_test = if opaque { 0 } else { m.alpha_test };
         let mut mask = None;
         let cutout = b.filter(|_| flat).and_then(|b| self.flat_cutout(m, b));
-        if let Some((t, channel, ..)) = &cutout {
+        if let Some(c) = &cutout {
             // white, so the factor keeps the tint; alpha from the mask
             let white = || {
-                let mut px = t.rgba().to_vec();
-                for p in px.chunks_exact_mut(4) {
-                    p.copy_from_slice(&[255, 255, 255, p[*channel]]);
+                let mut px = c.texture.rgba().to_vec();
+                for p in px.as_chunks_mut::<4>().0 {
+                    *p = [255, 255, 255, p[c.channel]];
                 }
                 Cow::Owned(px)
             };
-            let slot = self.r.recipes[&m.shader].alpha.mask.as_ref().unwrap().slot;
-            let suffix = format!("_a{channel}");
-            let index = self.colour_texture(t, &suffix, white, m.address[slot]);
+            let suffix = format!("_a{}", c.channel);
+            let index = self.colour_texture(&c.texture, &suffix, white, m.address[c.slot]);
             mat["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": index});
         }
         if let (Some(base), Some(b), false) = (&base, b, flat) {
@@ -556,7 +570,7 @@ impl SceneExport<'_> {
         }
         // UV 0 carries the diffuse, scaled; meshes with a UV set per slot read the diffuse's own
         let (diffuse_slot, input, scale) = match (b, cutout) {
-            (_, Some((_, _, uv, scale))) => (0, Some(uv), scale),
+            (_, Some(c)) => (0, Some(c.input), c.scale),
             (Some(b), None) if !flat => (b, None, self.uv_scale(m, b)),
             _ => (0, None, 1.0),
         };

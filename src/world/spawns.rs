@@ -1,11 +1,14 @@
-//! Where the drone can be spawned, per world segment (`data/spawns.json`, the spawn editor): the drone's pose and
+//! Where the drone can be spawned, per world segment (`data/world/spawns.json`, the spawn editor): the drone's pose and
 //! the view spawn selection (`ui::spawn`) shows the segment from. Selection goes through them in the file's order.
 
 use bevy::prelude::*;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
+use crate::{
+    data_file,
+    paths::{Data, DataFile},
+};
 
 /// The drone on the ground.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -48,17 +51,11 @@ pub struct Entry {
 #[derive(Resource, Serialize, Deserialize)]
 pub struct Spawns(pub IndexMap<String, Entry>);
 
+impl Data for Spawns {
+    const FILE: DataFile = data_file!("world/spawns.json");
+}
+
 impl Spawns {
-    const FILE: &str = "spawns.json";
-
-    pub fn load() -> Self {
-        paths::read_json(Self::FILE, include_bytes!("../../data/spawns.json"))
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        paths::write_json(Self::FILE, self)
-    }
-
     /// The segments that have a spawn point and a view, in the file's order.
     pub fn zones(&self) -> impl Iterator<Item = &str> {
         self.0

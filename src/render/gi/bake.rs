@@ -639,7 +639,9 @@ mod tests {
                 .unwrap();
             let elapsed = start.elapsed().as_secs_f32();
             let sum: f64 = pixels
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|p| half::f16::from_le_bytes([p[0], p[1]]).to_f64())
                 .sum();
             eprintln!(

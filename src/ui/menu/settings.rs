@@ -1,8 +1,8 @@
 //! The menu's settings. [`Setting::spec`] describes each one (its `config.ini` key, `THPG_*` override and
 //! control); [`Settings`] reads and writes the resources behind them.
 //!
-//! They are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose `THPG_*`
-//! override is set keeps the override. Screenshot runs neither load nor save them. Timed benchmarks load but never save.
+//! They are saved to `config.ini` (`[settings]`, see `config`) and loaded at startup; a setting whose `THPG_*` override
+//! is set keeps the override. Screenshot runs neither load nor save them. Timed benchmarks load but never save.
 
 use bevy::{
     anti_alias::dlss::{DlssPerfQualityMode, DlssSuperResolutionSupported},

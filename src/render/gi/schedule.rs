@@ -1,10 +1,9 @@
-//! When to bake: once the map has loaded and settled, and again when the sun, the GI settings, the material tags or
-//! the placed lights change. The atlas is laid out again only when the ray scene changes; other rebakes keep the last image until the
-//! new one is done.
+//! When to bake: once the map has loaded and settled, and again when the sun, the GI settings, the material tags or the
+//! placed lights change. The atlas is laid out again only when the ray scene changes; other rebakes keep the last image
+//! until the new one is done.
 
-use std::path::Path;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},

@@ -156,8 +156,8 @@ pub fn overlay_key_name() -> String {
     key_name(key)
 }
 
-/// Keyboard and mouse to libfpv. Everything goes while the overlay has the input; otherwise every
-/// key but [`OWN_KEYS`] (and in spawn selection [`SPAWN_KEYS`]), and nothing while the pause menu is open or a report note is typed.
+/// Keyboard and mouse to libfpv. Everything goes while the overlay has the input; otherwise every key but [`OWN_KEYS`]
+/// (and in spawn selection [`SPAWN_KEYS`]), and nothing while the pause menu is open or a report note is typed.
 #[allow(clippy::too_many_arguments)]
 pub fn forward_input(
     mut overlay: ResMut<OverlayInput>,

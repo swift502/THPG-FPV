@@ -6,10 +6,10 @@
 //! the water (`view_transmission_texture`) and the bed's depth (the camera's `DepthPrepass`).
 //!
 //! Sloped water (fountains, falls): [`FlowMaterial`], drawn by `water_flow.wesl`: the game's two normal maps scrolled
-//! by its flow constants (bent by its flow map), its colours, the scene behind refracted through a thin body. It is in the
-//! lightmap, whose sky visibility dims the reflected sky under a roof.
+//! by its flow constants (bent by its flow map) over the refracted scene behind. It is in the lightmap, whose sky
+//! visibility dims the reflected sky under a roof.
 //!
-//! [`WaterQuality`] (menu: Display > Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
+//! [`WaterQuality`] (menu: Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
 use bevy::{
     mesh::VertexAttributeValues,
@@ -105,23 +105,17 @@ pub struct FlowExtras {
     flow: [f32; 4],
     bump: [f32; 2],
     offset: f32,
-    colour0: [f32; 3],
-    colour1: [f32; 3],
-    alpha: f32,
     /// the flow map, relative to the zone's folder
     pub flow_map: Option<String>,
 }
 
 impl Default for FlowExtras {
-    /// For water the converter has no constants for: slow, gentle, the converter's water colour.
+    /// For water the converter has no constants for: slow and gentle.
     fn default() -> Self {
         Self {
             flow: [0.01, -0.05, 0.02, 0.1],
             bump: [0.25, 0.25],
             offset: 0.0,
-            colour0: [0.02, 0.045, 0.05],
-            colour1: [0.05, 0.08, 0.08],
-            alpha: 0.9,
             flow_map: None,
         }
     }
@@ -144,10 +138,6 @@ pub struct FlowParams {
     flow: Vec4,
     /// bump of each sample, flow map offset scale, flow map present (1) / absent (0)
     bump: Vec4,
-    /// facing colour (rgb), alpha
-    facing: Vec4,
-    /// grazing colour (rgb), unused
-    grazing: Vec4,
     /// screen-space reflections on (1) / off (0), sign of the velocities on level parts ([`level_reversed`])
     ssr: Vec4,
 }
@@ -171,7 +161,7 @@ impl MaterialExtension for Flow {
 }
 
 /// The flowing water material of a sloped or small water mesh, from its glTF material (normal map, faces) and the
-/// game's constants. Facing the camera its body is `colour1` (the game's darker colour), at grazing angles `colour0`.
+/// game's constants.
 pub fn flow_material(
     gltf: &StandardMaterial,
     extras: &FlowExtras,
@@ -201,8 +191,6 @@ pub fn flow_material(
                     extras.offset,
                     if flow_map.is_some() { 1.0 } else { 0.0 },
                 ),
-                facing: Vec3::from(extras.colour1).extend(extras.alpha),
-                grazing: Vec3::from(extras.colour0).extend(0.0),
                 ssr: Vec4::new(
                     quality.reflections(),
                     if reversed { -1.0 } else { 1.0 },
@@ -216,8 +204,8 @@ pub fn flow_material(
     }
 }
 
-/// Whether a flowing mesh's level parts scroll against the game's velocities: the way nearly all of its slopes need to run
-/// downhill (the shader's `downhill`), so a pool flows on from the fall that feeds it.
+/// Whether a flowing mesh's level parts scroll against the game's velocities: the way nearly all of its slopes need to
+/// run downhill (the shader's `downhill`), so a pool flows on from the fall that feeds it.
 pub fn level_reversed(mesh: &Mesh, extras: &FlowExtras) -> bool {
     let (Some(positions), Some(VertexAttributeValues::Float32x2(uvs)), Some(indices)) = (
         mesh.attribute(Mesh::ATTRIBUTE_POSITION)

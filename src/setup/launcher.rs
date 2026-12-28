@@ -1,10 +1,10 @@
-//! The launcher, what the exe shows unless started with `--play`: a checklist of the game folder, libfpv and the
-//! map, and one button: Build (whichever of the two isn't ready, from scratch, `setup`) until both are, then Fly. It is a
-//! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Fly,
-//! so files removed meanwhile bring back Build with a message; otherwise Fly starts the exe again with `--play`
-//! and closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and
-//! DWM rounds its corners (Windows 11). The ... button opens a list above it: Create desktop shortcut puts a
-//! `--play` shortcut to this exe on the desktop, Uninstall deletes the map and libfpv (`setup::uninstall`).
+//! The launcher, what the exe shows unless started with `--play`: a checklist of the game folder, libfpv and the map,
+//! and one button: Build (whichever of the two isn't ready, from scratch, `setup`) until both are, then Fly. It is a
+//! small app of its own in the pause menu's style (`ui`). The checks are re-read every second and again on Fly, so
+//! files removed meanwhile bring back Build with a message; otherwise Fly starts the exe again with `--play` and
+//! closes. The window has no system title bar: a strip of our own drags it and holds minimise and close, and DWM rounds
+//! its corners (Windows 11). The ... button opens a list above it: Create desktop shortcut puts a `--play` shortcut to
+//! this exe on the desktop, Uninstall deletes the map, libfpv and the cache (`setup::uninstall`).
 
 use std::{
     path::PathBuf,
@@ -172,10 +172,8 @@ impl Launcher {
     fn describe(&self, item: Item) -> String {
         match item {
             Item::Game => match &self.game {
-                _ if self.game.is_some() && !self.game_valid() => {
-                    "Not a THPG game folder (no DATA\\ZONES and PAK)".into()
-                }
-                Some(g) => shorten(&g.display().to_string(), 54),
+                Some(g) if self.game_valid() => shorten(&g.display().to_string(), 54),
+                Some(_) => "Not a THPG game folder (no DATA\\ZONES and PAK)".into(),
                 None => "Pick your PS3 game folder (holds PS3_GAME or USRDIR)".into(),
             },
             Item::Map => match self.map {
@@ -711,6 +709,15 @@ fn start_uninstall(shared: Arc<Mutex<Shared>>) {
     });
 }
 
+/// Enables or disables a button that is `disabled` now.
+fn set_enabled(commands: &mut Commands, button: Entity, disabled: bool, enabled: bool) {
+    if enabled && disabled {
+        commands.entity(button).remove::<InteractionDisabled>();
+    } else if !enabled && !disabled {
+        commands.entity(button).insert(InteractionDisabled);
+    }
+}
+
 /// Uninstall dims when there's nothing to remove.
 fn more_items(
     mut commands: Commands,
@@ -724,11 +731,7 @@ fn more_items(
                 MoreItem::Uninstall => launcher.installed,
                 MoreItem::Shortcut => true,
             };
-        if enabled && disabled {
-            commands.entity(entity).remove::<InteractionDisabled>();
-        } else if !enabled && !disabled {
-            commands.entity(entity).insert(InteractionDisabled);
-        }
+        set_enabled(&mut commands, entity, disabled, enabled);
         let caption = match (enabled, item) {
             (false, _) => FOAM,
             (true, MoreItem::Uninstall) => WARN,
@@ -1000,11 +1003,7 @@ fn show_buttons(
                 Action::Fly => ready,
                 Action::Browse | Action::More => true,
             };
-        if enabled && disabled {
-            commands.entity(entity).remove::<InteractionDisabled>();
-        } else if !enabled && !disabled {
-            commands.entity(entity).insert(InteractionDisabled);
-        }
+        set_enabled(&mut commands, entity, disabled, enabled);
         let color = match (enabled, action.primary()) {
             (false, _) => FOAM,
             (true, true) => PANEL,

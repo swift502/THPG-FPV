@@ -1,6 +1,6 @@
-//! Foliage normals and wind sway. Trees, bushes and grass are crossed cards; lit by their own face normals, every card shows as a
-//! flat plane with its own brightness. Instead each card's vertices get the normal of an ellipsoid around its plant
-//! (a crown, a bush, a tuft), so the cards shade as one soft volume: lit on the sun side, dark underneath.
+//! Foliage normals and wind sway. Trees, bushes and grass are crossed cards; lit by their own face normals, every card
+//! shows as a flat plane with its own brightness. Instead each card's vertices get the normal of an ellipsoid around
+//! its plant (a crown, a bush, a tuft), so the cards shade as one soft volume: lit on the sun side, dark underneath.
 //!
 //! Plants aren't separate objects: one mesh can hold a row of trees. Cards (connected triangles) are grouped by
 //! nearness, and groups wider than a plant are split by k-means.
@@ -12,6 +12,10 @@
 //! names the running water and spray sheets, which blend.
 
 use std::collections::HashMap;
+
+use super::geometry::{
+    Bounds, Groups, Vec3, bounds, centre, connected_vertices, dot, length, point, sub, unit,
+};
 
 /// Cards whose centres are this close (metres) belong to the same plant.
 const LINK: f64 = 1.2;
@@ -27,27 +31,13 @@ const SWAY: f64 = 0.063;
 const SWAY_PER_METRE: f64 = 0.027;
 const MAX_SWAY: f64 = 0.216;
 
-/// A mesh's positions (xyz, f64), triangles, and the normals (xyz, f32) and sway (four per vertex, the first how far it moves) to write.
+/// A mesh's positions (xyz, f64), triangles, and the normals (xyz, f32) and sway (four per vertex, the first how far it
+/// moves) to write.
 pub struct Part<'a> {
     pub pos: &'a [f64],
     pub tris: &'a [u32],
     pub nrm: &'a mut [f32],
     pub sway: &'a mut [f32],
-}
-
-fn find(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
-fn union(parent: &mut [usize], a: usize, b: usize) {
-    let (a, b) = (find(parent, a), find(parent, b));
-    if a != b {
-        parent[a.max(b)] = a.min(b);
-    }
 }
 
 /// How far a vertex `height` above the foot of a plant `tall` metres high sways. Crowns, unlike tufts and bushes,
@@ -66,36 +56,21 @@ pub fn crown_normals(parts: &mut [Part]) {
     struct Card {
         part: usize,
         verts: Vec<usize>,
-        centre: [f64; 3],
+        centre: Vec3,
     }
     let mut cards = Vec::new();
     for (pi, p) in parts.iter().enumerate() {
-        let n = p.pos.len() / 3;
-        let mut parent: Vec<usize> = (0..n).collect();
-        for &[a, b, c] in p.tris.as_chunks::<3>().0 {
-            union(&mut parent, a as usize, b as usize);
-            union(&mut parent, a as usize, c as usize);
-        }
-        let mut used = vec![false; n];
-        for &i in p.tris {
-            used[i as usize] = true;
-        }
-        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
-        for v in (0..n).filter(|&v| used[v]) {
-            groups.entry(find(&mut parent, v)).or_default().push(v);
-        }
-        for (_, verts) in groups {
-            let mut c = [0.0; 3];
+        for verts in connected_vertices(p.pos.len() / 3, p.tris.as_chunks().0) {
+            let mut sum = [0.0; 3];
             for &v in &verts {
-                for k in 0..3 {
-                    c[k] += p.pos[3 * v + k];
+                for (s, x) in sum.iter_mut().zip(point(p.pos, v)) {
+                    *s += x;
                 }
             }
-            let c = c.map(|x| x / verts.len() as f64);
             cards.push(Card {
                 part: pi,
+                centre: sum.map(|x| x / verts.len() as f64),
                 verts,
-                centre: c,
             });
         }
     }
@@ -103,12 +78,12 @@ pub fn crown_normals(parts: &mut [Part]) {
         return;
     }
     // plants: cards linked by nearness (a grid of LINK-sized cells)
-    let cell = |c: [f64; 3]| c.map(|x| (x / LINK).floor() as i64);
+    let cell = |c: Vec3| c.map(|x| (x / LINK).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     for (i, c) in cards.iter().enumerate() {
         grid.entry(cell(c.centre)).or_default().push(i);
     }
-    let mut parent: Vec<usize> = (0..cards.len()).collect();
+    let mut near = Groups::new(cards.len());
     for (i, c) in cards.iter().enumerate() {
         let [x, y, z] = cell(c.centre);
         for dx in -1..=1 {
@@ -116,11 +91,9 @@ pub fn crown_normals(parts: &mut [Part]) {
                 for dz in -1..=1 {
                     for &j in grid.get(&[x + dx, y + dy, z + dz]).into_iter().flatten() {
                         if j > i {
-                            let d: f64 = (0..3)
-                                .map(|k| (c.centre[k] - cards[j].centre[k]).powi(2))
-                                .sum();
-                            if d < LINK * LINK {
-                                union(&mut parent, i, j);
+                            let d = sub(c.centre, cards[j].centre);
+                            if dot(d, d) < LINK * LINK {
+                                near.join(i, j);
                             }
                         }
                     }
@@ -128,28 +101,16 @@ pub fn crown_normals(parts: &mut [Part]) {
             }
         }
     }
-    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..cards.len() {
-        groups.entry(find(&mut parent, i)).or_default().push(i);
-    }
-    let bounds = |members: &[usize]| {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for &i in members {
-            let c = &cards[i];
-            let p = &parts[c.part];
-            for &v in &c.verts {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p.pos[3 * v + k]);
-                    hi[k] = hi[k].max(p.pos[3 * v + k]);
-                }
-            }
-        }
-        (lo, hi)
+    let extent = |members: &[usize]| -> Bounds {
+        bounds(members.iter().flat_map(|&i| {
+            let card = &cards[i];
+            let pos = parts[card.part].pos;
+            card.verts.iter().map(move |&v| point(pos, v))
+        }))
     };
     let mut plants: Vec<Vec<usize>> = Vec::new();
-    for (_, members) in groups {
-        let (lo, hi) = bounds(&members);
+    for members in near.collect((0..cards.len()).map(|i| (i, i))) {
+        let (lo, hi) = extent(&members);
         let (wx, wz) = (hi[0] - lo[0], hi[2] - lo[2]);
         if wx.max(wz) <= MAX_PLANT {
             plants.push(members);
@@ -201,9 +162,9 @@ pub fn crown_normals(parts: &mut [Part]) {
     let shapes: Vec<_> = plants
         .into_iter()
         .map(|members| {
-            let (lo, hi) = bounds(&members);
-            let c: [f64; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
-            let r: [f64; 3] = std::array::from_fn(|k| ((hi[k] - lo[k]) / 2.0).max(MIN_RADIUS));
+            let (lo, hi) = extent(&members);
+            let c = centre((lo, hi));
+            let r: Vec3 = std::array::from_fn(|k| ((hi[k] - lo[k]) / 2.0).max(MIN_RADIUS));
             (members, c, r, lo[1], hi[1] - lo[1])
         })
         .collect();
@@ -214,18 +175,17 @@ pub fn crown_normals(parts: &mut [Part]) {
             for &v in &card.verts {
                 p.sway[4 * v] = sway(p.pos[3 * v + 1] - foot, tall) as f32;
                 // the ellipsoid's gradient at the vertex
-                let mut n: [f64; 3] =
-                    std::array::from_fn(|k| (p.pos[3 * v + k] - c[k]) / (r[k] * r[k]));
-                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                n = if len > 1e-9 {
-                    n.map(|x| x / len)
+                let from = sub(point(p.pos, v), c);
+                let gradient: Vec3 = std::array::from_fn(|k| from[k] / (r[k] * r[k]));
+                let mut n = if length(gradient) > 1e-9 {
+                    unit(gradient)
                 } else {
                     [0.0, 1.0, 0.0]
                 };
                 n[1] += UP_BIAS;
-                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let n = unit(n);
                 for k in 0..3 {
-                    p.nrm[3 * v + k] = (n[k] / len) as f32;
+                    p.nrm[3 * v + k] = n[k] as f32;
                 }
             }
         }

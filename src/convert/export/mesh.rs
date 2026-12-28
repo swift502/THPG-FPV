@@ -6,11 +6,12 @@ use serde_json::{Map, json};
 
 use super::{SceneExport, Stats, material::MeshUvs};
 use crate::convert::{
-    cross, foliage,
+    foliage,
+    geometry::{Vec3, cross, length, point, sub},
     gltf::{ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, Gltf, USHORT, f32_bytes},
     lists::{self, Key, Move},
     normals,
-    scene::{self, SceneObject},
+    scene::{self, Decoded, SceneObject},
 };
 
 /// A decoded mesh ready for glTF: material, positions, normals, colours, UV sets 0 and 1, triangles, and the raw UV
@@ -32,6 +33,22 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    fn new(key: u32, d: Decoded) -> Self {
+        Self {
+            index: None,
+            key,
+            p: d.pos,
+            nrm: d.nrm,
+            rebuilt: false,
+            col: d.col,
+            t0: d.t0,
+            t1: d.t1,
+            idx: d.tris,
+            tan: None,
+            sway: None,
+        }
+    }
+
     /// Split a vertex when its corners need different normals. Keep all other attributes and triangle order.
     fn set_corner_normals(&mut self, normals: &[[f32; 3]]) {
         let mut used = vec![false; self.p.len() / 3];
@@ -75,18 +92,17 @@ impl MeshData {
         idx: Vec<u32>,
     ) -> Self {
         let vertices = p.len() / 3;
-        Self {
-            index: Some(index),
-            key,
-            p,
+        let decoded = Decoded {
+            pos: p,
             nrm,
-            rebuilt: false,
             col: vec![1.0; 4 * vertices],
             t0: vec![0.0; 2 * vertices],
             t1: None,
-            idx,
-            tan: None,
-            sway: None,
+            tris: idx,
+        };
+        Self {
+            index: Some(index),
+            ..Self::new(key, decoded)
         }
     }
 
@@ -151,10 +167,8 @@ pub fn metres_per_uv(p: &[f64], uv: &[f32], idx: &[u32]) -> f64 {
     let (mut wa, mut ua) = (0.0, 0.0);
     for &[a, b, c] in idx.as_chunks::<3>().0 {
         let (a, b, c) = (a as usize, b as usize, c as usize);
-        let e1: [f64; 3] = std::array::from_fn(|i| p[3 * b + i] - p[3 * a + i]);
-        let e2: [f64; 3] = std::array::from_fn(|i| p[3 * c + i] - p[3 * a + i]);
-        let cx = cross(e1, e2);
-        wa += (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
+        let origin = point(p, a);
+        wa += length(cross(sub(point(p, b), origin), sub(point(p, c), origin)));
         let u = |i: usize| uv[i] as f64;
         ua += ((u(2 * b) - u(2 * a)) * (u(2 * c + 1) - u(2 * a + 1))
             - (u(2 * c) - u(2 * a)) * (u(2 * b + 1) - u(2 * a + 1)))
@@ -278,17 +292,10 @@ impl SceneExport<'_> {
             .flat_map(|v| [t2[2 * v], t2[2 * v + 1], t3[2 * v], t3[2 * v + 1]])
             .collect();
         Some(MeshData {
-            index: None,
-            key: mk,
-            p: d.pos,
-            nrm: d.nrm,
-            rebuilt: false,
-            col: d.col,
             t0,
             t1: Some(t1),
-            idx: d.tris,
             tan: Some(tan),
-            sway: None,
+            ..MeshData::new(mk, d)
         })
     }
 
@@ -300,17 +307,9 @@ impl SceneExport<'_> {
         }
         let shader = self.materials[&mk].shader;
         Some(MeshData {
-            index: None,
-            key: mk,
-            p: d.pos,
-            nrm: d.nrm,
-            rebuilt: false,
-            col: d.col,
             t0: self.input_uv(rec, Some(shader), 0),
             t1: Some(self.input_uv(rec, Some(shader), 1)),
-            idx: d.tris,
-            tan: None,
-            sway: None,
+            ..MeshData::new(mk, d)
         })
     }
 
@@ -337,36 +336,20 @@ impl SceneExport<'_> {
         if d.tris.is_empty() {
             return None;
         }
-        if self
-            .materials
-            .get(&mk)
-            .is_some_and(|m| lists::get().shaders.paint.contains(&m.shader))
-        {
+        let shader = self.materials.get(&mk).map(|m| m.shader);
+        if shader.is_some_and(|s| lists::get().shaders.paint.contains(&s)) {
             // car paint doesn't multiply by the vertex colours (rainbow data)
             d.col.fill(1.0);
         }
-        if let Some(k) = input {
-            let shader = self.materials[&mk].shader;
-            d.t0 = self.input_uv(rec, Some(shader), self.r.mesh_input(shader, k));
+        if let (Some(k), Some(s)) = (input, shader) {
+            d.t0 = self.input_uv(rec, shader, self.r.mesh_input(s, k));
         }
-        let t0 = if scale != 1.0 {
-            d.t0.iter().map(|&x| (x as f64 * scale) as f32).collect()
-        } else {
-            d.t0
-        };
-        Some(MeshData {
-            index: None,
-            key: mk,
-            p: d.pos,
-            nrm: d.nrm,
-            rebuilt: false,
-            col: d.col,
-            t0,
-            t1: d.t1,
-            idx: d.tris,
-            tan: None,
-            sway: None,
-        })
+        if scale != 1.0 {
+            for x in &mut d.t0 {
+                *x = (f64::from(*x) * scale) as f32;
+            }
+        }
+        Some(MeshData::new(mk, d))
     }
 
     /// Whether glTF material `i` is foliage (a no-collision cut-out); marks it so (extras `foliage`) for the app.
@@ -383,12 +366,7 @@ impl SceneExport<'_> {
     }
 
     /// glTF mesh of decoded meshes, positions relative to `origin`.
-    pub(super) fn mesh(
-        &mut self,
-        meshes: &[MeshData],
-        origin: [f64; 3],
-        stats: &mut Stats,
-    ) -> usize {
+    pub(super) fn mesh(&mut self, meshes: &[MeshData], origin: Vec3, stats: &mut Stats) -> usize {
         let g = &mut self.g;
         let mut prims = Vec::new();
         for m in meshes {

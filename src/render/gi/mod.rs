@@ -1,12 +1,11 @@
-//! Baked GI: one lightmap atlas for the whole map, path traced on the GPU from the sun, the sky, emissive materials and the
-//! placed lights (`world::lights`).
-//! It holds indirect light and sky visibility; the sun's direct light and shadows stay live. Our `bevy_pbr` patch reads
-//! it for every map material.
+//! Baked GI: one lightmap atlas for the whole map, path traced on the GPU from the sun, the sky, emissive materials and
+//! the placed lights (`world::lights`). It holds indirect light and sky visibility; the sun's direct light and shadows
+//! stay live. Our `bevy_pbr` patch reads it for every map material.
 //!
-//! Once the map has loaded, `geometry` collects its meshes (with colours from `albedo`), `atlas` lays them out and gives
-//! them lightmap UVs, and `bake` fills the atlas over the ray scene in `trace`. `schedule` runs it all in the background
-//! and `cache` keeps the result, under a key made from the `inputs`. `emission` makes the emissive materials glow;
-//! `lamps` sorts the placed lights into the grid the shader reads.
+//! Once the map has loaded, `geometry` collects its meshes (with colours from `albedo`), `atlas` lays them out and
+//! gives them lightmap UVs, and `bake` fills the atlas over the ray scene in `trace`. `schedule` runs it all in the
+//! background and `cache` keeps the result, under a key made from the `inputs`. `emission` makes the emissive materials
+//! glow; `lamps` sorts the placed lights into the grid the shader reads.
 
 mod albedo;
 mod atlas;

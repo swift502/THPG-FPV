@@ -1,9 +1,13 @@
-//! Lamps placed by hand (`data/lights.json`, the light editor). They exist only in the baked lightmap (`render::gi`).
+//! Lamps placed by hand (`data/world/lights.json`, the light editor). They exist only in the baked lightmap
+//! (`render::gi`).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
+use crate::{
+    data_file,
+    paths::{Data, DataFile},
+};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,14 +77,6 @@ pub struct Light {
 #[derive(Resource, Serialize, Deserialize)]
 pub struct Lights(pub Vec<Light>);
 
-impl Lights {
-    const FILE: &str = "lights.json";
-
-    pub fn load() -> Self {
-        paths::read_json(Self::FILE, include_bytes!("../../data/lights.json"))
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        paths::write_json(Self::FILE, self)
-    }
+impl Data for Lights {
+    const FILE: DataFile = data_file!("world/lights.json");
 }

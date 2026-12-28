@@ -1,12 +1,12 @@
 //! Which zones draw, and how, depends on the zone the camera is in.
 //!
-//! The world is cut into [`CELL`]-sized cells, each belonging to one world segment: `zone_cells.bin` (default in
-//! `data/`, see `paths`), hand-edited. Points outside the grid belong to the nearest edge cell, so the camera is
-//! always in a segment. Without a grid every zone draws in full detail.
+//! The world is cut into [`CELL`]-sized cells, each belonging to one world segment: `data/world/zone_cells.bin`,
+//! hand-edited. Points outside the grid belong to the nearest edge cell, so the camera is always in a segment. Without
+//! a grid every zone draws in full detail.
 //!
-//! `zone_display.json` (also in `data/`) says, for each segment the camera is in, how every segment draws: off, its
-//! LOD shell, full detail or both. Segments missing from it draw only themselves, in full detail. Zones that are part
-//! of a segment (`lod_parent`) go with it. Off disables collision except at a nearby portal's destination.
+//! `data/world/zone_display.json` says, for each segment the camera is in, how every segment draws: off, its LOD
+//! shell, full detail or both. Segments missing from it draw only themselves, in full detail. Zones that are part of a
+//! segment (`lod_parent`) go with it. Off disables collision except at a nearby portal's destination.
 //! Spawn selection (`ui::spawn`) draws every segment in full detail instead.
 //!
 //! Detail changes in other visible segments are spread over successive frames.
@@ -18,8 +18,9 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    data_file,
     fpv::drone::CamMode,
-    paths,
+    paths::{Data, DataFile},
     world::{WorldManifest, ZoneMesh, ZoneName, portals::Portals},
 };
 
@@ -40,10 +41,10 @@ pub fn plugin(app: &mut App) {
 
 /// Cell size, metres.
 pub const CELL: f32 = 32.0;
-/// The grid, in `data/`.
-const GRID_FILE: &str = "zone_cells.bin";
-/// Then the cell size (f32), the segment names (u32 count, each u32 length and bytes), the first cell (3 i32), the
-/// size (3 u32) and the cells, x fastest, then z, then y, as runs (u32 length, u8 index into the names).
+const GRID_FILE: DataFile = data_file!("world/zone_cells.bin");
+/// The start of [`GRID_FILE`]. Then the cell size (f32), the segment names (u32 count, each u32 length and bytes), the
+/// first cell (3 i32), the size (3 u32) and the cells, x fastest, then z, then y, as runs (u32 length, u8 index into
+/// the names).
 const GRID_MAGIC: &[u8; 8] = b"THPGCEL2";
 /// In a grid cell: no segment.
 const NONE: u8 = u8::MAX;
@@ -106,13 +107,11 @@ impl ZoneMode {
 #[derive(Resource, Serialize, Deserialize)]
 pub struct ZoneDisplay(BTreeMap<String, BTreeMap<String, ZoneMode>>);
 
+impl Data for ZoneDisplay {
+    const FILE: DataFile = data_file!("world/zone_display.json");
+}
+
 impl ZoneDisplay {
-    const FILE: &str = "zone_display.json";
-
-    fn load() -> Self {
-        paths::read_json(Self::FILE, include_bytes!("../../data/zone_display.json"))
-    }
-
     /// How `zone` draws with the camera in `here`: as listed, else only `here`, in full detail.
     pub fn mode(&self, here: &str, zone: &str) -> ZoneMode {
         match self.0.get(here).and_then(|row| row.get(zone)) {
@@ -130,8 +129,8 @@ impl ZoneDisplay {
             .map(|n| (n.clone(), if n == zone { mode } else { self.mode(here, n) }))
             .collect();
         self.0.insert(here.to_owned(), row);
-        if let Err(e) = paths::write_json(Self::FILE, self) {
-            error!("saving {}: {e}", Self::FILE);
+        if let Err(e) = self.save() {
+            error!("saving {}: {e}", Self::FILE.name);
         }
     }
 }
@@ -193,10 +192,12 @@ impl Grid {
 
     /// `zone_cells.bin`; its segments are matched to ours by name.
     fn load(segments: &Segments) -> Option<Grid> {
-        let bytes = paths::read_data(GRID_FILE, include_bytes!("../../data/zone_cells.bin"));
-        let grid = Self::parse(&bytes, segments);
+        let grid = Self::parse(&GRID_FILE.read(), segments);
         if grid.is_none() {
-            error!("{GRID_FILE}: not a zone cell grid for this cell size");
+            error!(
+                "{}: not a zone cell grid for this cell size",
+                GRID_FILE.name
+            );
         }
         grid
     }
@@ -259,8 +260,8 @@ impl Grid {
             out.extend((run.len() as u32).to_le_bytes());
             out.push(run[0]);
         }
-        if let Err(e) = paths::write_data(GRID_FILE, out) {
-            error!("saving {GRID_FILE}: {e}");
+        if let Err(e) = GRID_FILE.write(out) {
+            error!("saving {}: {e}", GRID_FILE.name);
         }
     }
 }

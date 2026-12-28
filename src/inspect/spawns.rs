@@ -1,14 +1,10 @@
 //! The spawn editor, for the segment the camera is in: 1 puts its spawn point under the crosshair, facing the way
 //! the camera does, 2 saves the camera as the view spawn selection shows it from, 3 removes both.
 
-use bevy::{
-    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
-    prelude::*,
-};
+use bevy::prelude::*;
 
-use super::{Inspect, Mode, Readout};
+use super::{Inspect, Mode, Readout, select::Crosshair};
 use crate::world::{
-    ShadowProxy, ZoneMesh,
     spawns::{Point, Spawns, View},
     zones::{CurrentZone, Segments},
 };
@@ -24,8 +20,7 @@ pub(super) fn edit(
     current: Res<CurrentZone>,
     segments: Res<Segments>,
     mut spawns: ResMut<Spawns>,
-    mut ray_cast: MeshRayCast,
-    meshes: Query<(), (With<ZoneMesh>, Without<ShadowProxy>)>,
+    mut crosshair: Crosshair,
     mut text: Single<&mut Text, With<Readout>>,
 ) {
     let Some(here) = current.0 else {
@@ -35,21 +30,10 @@ pub(super) fn edit(
     let zone = &segments.names[here];
     let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
     if keys.just_pressed(KeyCode::Digit1) {
-        let filter = |e: Entity| meshes.contains(e);
-        let settings = MeshRayCastSettings::default()
-            .with_visibility(RayCastVisibility::Visible)
-            .with_filter(&filter);
-        let ray = Ray3d::new(camera.translation, camera.forward());
-        match ray_cast.cast_ray(ray, &settings).first() {
-            Some((_, hit)) => {
-                let normal = hit.normal.normalize_or_zero();
-                let towards = if normal.dot(*ray.direction) > 0.0 {
-                    -normal
-                } else {
-                    normal
-                };
+        match crosshair.off_surface(&camera, SURFACE_GAP) {
+            Some(position) => {
                 spawns.0.entry(zone.clone()).or_default().spawn = Some(Point {
-                    position: (hit.point + towards * SURFACE_GAP).to_array(),
+                    position: position.to_array(),
                     yaw: yaw.to_degrees(),
                 });
                 inspect.status.clear();
@@ -64,6 +48,7 @@ pub(super) fn edit(
             pitch: pitch.to_degrees(),
         });
     }
+    // `contains_key` first: any mutable access counts as a change, which saves
     if keys.just_pressed(KeyCode::Digit3) && spawns.0.contains_key(zone) {
         spawns.0.shift_remove(zone);
     }

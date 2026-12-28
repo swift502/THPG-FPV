@@ -30,8 +30,8 @@ pub struct ScreenshotRequest {
     loaded: bool,
     /// Seconds since the map loaded.
     elapsed: f32,
-    taken: bool,
-    taken_at: f32,
+    /// When the shot was taken, on the same clock.
+    taken: Option<f32>,
 }
 
 /// `args`: the command line after the program, without `--play`.
@@ -140,7 +140,7 @@ fn take_screenshot(
         return;
     }
     // the delay starts once the bake shows, for the exposure to settle under it
-    if baker.waiting_for_replay() && !request.taken {
+    if baker.waiting_for_replay() && request.taken.is_none() {
         return;
     }
     request.elapsed += time.delta_secs();
@@ -153,7 +153,7 @@ fn take_screenshot(
             )
         })
     });
-    if !request.taken
+    if request.taken.is_none()
         && request.elapsed >= DELAY_SECS
         && (textures || request.elapsed >= DELAY_SECS + LOAD_TIMEOUT_SECS)
     {
@@ -162,17 +162,16 @@ fn take_screenshot(
         }
         // a stale file from an earlier run would end the wait below early
         let _ = std::fs::remove_file(&request.path);
-        request.taken = true;
+        request.taken = Some(request.elapsed);
         // no UI in the shot, as in reports
         for mut v in &mut ui {
             *v = Visibility::Hidden;
         }
-        request.taken_at = request.elapsed;
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(request.path.clone()));
-    } else if request.taken
-        && (request.path.exists() || request.elapsed >= request.taken_at + SAVE_TIMEOUT_SECS)
+    } else if let Some(taken) = request.taken
+        && (request.path.exists() || request.elapsed >= taken + SAVE_TIMEOUT_SECS)
     {
         if !request.path.exists() {
             error!("screenshot was not saved to {}", request.path.display());

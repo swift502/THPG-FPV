@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use super::{
-    cross,
+    geometry::{Vec3, cross, length, sub, unit},
     pak::{be16, be32, bef32},
 };
 
@@ -140,33 +140,30 @@ pub fn world_collision(hk: &[u8]) -> Vec<f32> {
     out.into_iter().map(|x| x as f32).collect()
 }
 
-fn cylinder(a: [f64; 3], b: [f64; 3], r: f64, sides: usize) -> Vec<f64> {
-    let axis = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let n = (axis.iter().map(|x| x * x).sum::<f64>()).sqrt();
-    if n < 1e-6 {
+fn cylinder(a: Vec3, b: Vec3, r: f64, sides: usize) -> Vec<f64> {
+    let axis = sub(b, a);
+    if length(axis) < 1e-6 {
         return vec![];
     }
-    let axis = axis.map(|x| x / n);
-    let rf = if axis[1].abs() < 0.9 {
+    let axis = unit(axis);
+    let side = if axis[1].abs() < 0.9 {
         [0.0, 1.0, 0.0]
     } else {
         [1.0, 0.0, 0.0]
     };
-    let u = cross(axis, rf);
-    let un = (u.iter().map(|x| x * x).sum::<f64>()).sqrt();
-    let u = u.map(|x| x / un);
+    let u = unit(cross(axis, side));
     let w = cross(axis, u);
-    let ring: Vec<[f64; 3]> = (0..sides)
+    let ring: Vec<Vec3> = (0..sides)
         .map(|i| {
             let t = 2.0 * std::f64::consts::PI * i as f64 / sides as f64;
             [0, 1, 2].map(|k| r * (t.cos() * u[k] + t.sin() * w[k]))
         })
         .collect();
-    let lo: Vec<[f64; 3]> = ring
+    let lo: Vec<Vec3> = ring
         .iter()
         .map(|p| [0, 1, 2].map(|k| a[k] + p[k]))
         .collect();
-    let hi: Vec<[f64; 3]> = ring
+    let hi: Vec<Vec3> = ring
         .iter()
         .map(|p| [0, 1, 2].map(|k| b[k] + p[k]))
         .collect();

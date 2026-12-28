@@ -1,6 +1,6 @@
 //! The HUD, on see-through boxes: the frame rate readout (top right), the lighting bake's progress (bottom right),
-//! and in the free camera its label (top centre) and key guide (bottom left). The pause menu's General tab turns
-//! the readout and the progress on. Timed runs (`THPG_FPS_LOG`)
+//! and in the free camera its label (top centre) and key guide (bottom left). The pause menu's System tab turns
+//! the readout and the progress on or off. Timed runs (`THPG_FPS_LOG`)
 //! log frame time, percentiles and bake progress.
 
 use bevy::{

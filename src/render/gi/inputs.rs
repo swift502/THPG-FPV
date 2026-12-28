@@ -5,9 +5,8 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 use bytemuck::{Pod, Zeroable};
 
-use super::GI_RAYS;
 use super::{
-    DENOISE_PASSES, EMISSIVE_STRENGTH, GiSettings, LIGHT_RADIUS, LOW_EMISSIVE_STRENGTH,
+    DENOISE_PASSES, EMISSIVE_STRENGTH, GI_RAYS, GiSettings, LIGHT_RADIUS, LOW_EMISSIVE_STRENGTH,
     POINT_LIGHT_STRENGTH, SPOT_ANGLE, SPOT_LIGHT_STRENGTH,
     atlas::{Atlas, WIDTH},
 };

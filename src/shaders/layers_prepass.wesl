@@ -2,7 +2,7 @@
 // base StandardMaterial, which has no texture here, and draw every card as a solid quad.
 //
 // The prepass has only UV sets 0 and 1 (uv, uv_b): sets 2 and 3 ride in TANGENT, which it doesn't pass. A cut-out
-// read from those is left out of the prepass entirely (no shadow), as before this shader.
+// read from those is left out of the prepass entirely (no shadow).
 
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 import bevy_render::globals::Globals;

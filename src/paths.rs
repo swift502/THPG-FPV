@@ -1,11 +1,10 @@
 //! Where the app keeps its files: one portable folder, `thpg_fpv\` next to the exe, so deleting it uninstalls.
 //!
-//! It holds `assets\` (the converted map), `libfpv\`, `cache\` (the baked lighting), `config.ini` (`config`) and, in
-//! dev builds, `reports\`.
+//! It holds `assets\` (the converted map), `libfpv\`, `cache\` (the baked lighting, the DLSS runtime), `screenshots\`,
+//! `config.ini` (`config`) and, in dev builds, `reports\`.
 //!
-//! The data files (the material tags, `portals.json`, `zone_display.json`, `zone_cells.bin`) are built into the exe
-//! from `data\`. Dev builds (`crate::DEV`) read and save them on disk, so the in-game editors can change them: in
-//! `THPG_DATA`, else the repo's `data\` when the exe is in `<repo>\target\<profile>\`, else the home folder.
+//! The data files ([`DataFile`]) are built into the exe from `data\`. Dev builds (`crate::DEV`) read and save them on
+//! disk, so the in-game editors can change them.
 //!
 //! A dev build in the repo also uses `<repo>\thpg_fpv\` as its home, however it's started. `THPG_HOME` overrides it.
 
@@ -15,7 +14,7 @@ use std::{
 };
 
 use bevy::log::error;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 
 pub fn home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
@@ -56,7 +55,7 @@ pub fn libfpv() -> PathBuf {
     home().join("libfpv")
 }
 
-/// Saved results that are slow to compute: the baked lighting (`gi`).
+/// What can be made again: the baked lighting (`gi`) and the DLSS runtime (`setup::dlss`).
 pub fn cache() -> PathBuf {
     home().join("cache")
 }
@@ -71,43 +70,72 @@ pub fn config_file() -> PathBuf {
     home().join("config.ini")
 }
 
-/// A data file's path on disk (dev builds): `THPG_DATA\<name>`, else the repo's `data\`, else the home folder.
-fn data_file(name: &str) -> PathBuf {
-    match std::env::var_os("THPG_DATA") {
-        Some(dir) => Path::new(&dir).join(name),
-        None => match repo() {
-            Some(repo) => repo.join("data").join(name),
-            None => home().join(name),
-        },
+/// A file of `data\`, built into the exe ([`data_file!`](crate::data_file)). Dev builds read and save it on disk: in
+/// `THPG_DATA`, else the repo's `data\`, else the home folder.
+pub struct DataFile {
+    pub name: &'static str,
+    pub built_in: &'static [u8],
+}
+
+/// The [`DataFile`] with this path in `data\`.
+#[macro_export]
+macro_rules! data_file {
+    ($name:literal) => {
+        $crate::paths::DataFile {
+            name: $name,
+            built_in: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/", $name)),
+        }
+    };
+}
+
+impl DataFile {
+    fn path(&self) -> PathBuf {
+        let dir = std::env::var_os("THPG_DATA")
+            .map(PathBuf::from)
+            .or_else(|| Some(repo()?.join("data")));
+        dir.unwrap_or_else(|| home().to_owned()).join(self.name)
+    }
+
+    /// In dev builds the copy on disk if there is one, else the built-in one.
+    pub fn read(&self) -> Vec<u8> {
+        if crate::DEV
+            && let Ok(saved) = std::fs::read(self.path())
+        {
+            return saved;
+        }
+        self.built_in.to_owned()
+    }
+
+    pub fn write(&self, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+        let path = self.path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, contents)
+    }
+
+    /// As JSON. A saved copy that doesn't parse is reported and left out.
+    pub fn load<T: DeserializeOwned>(&self) -> T {
+        serde_json::from_slice(&self.read()).unwrap_or_else(|e| {
+            error!("{}: {e}. Using the built-in copy", self.name);
+            serde_json::from_slice(self.built_in).expect("built-in data file")
+        })
+    }
+
+    pub fn save(&self, value: &impl Serialize) -> std::io::Result<()> {
+        self.write(serde_json::to_string_pretty(value)? + "\n")
     }
 }
 
-/// A data file: in dev builds the copy on disk if there is one, else the built-in `default`.
-pub fn read_data(name: &str, default: &[u8]) -> Vec<u8> {
-    if crate::DEV
-        && let Ok(saved) = std::fs::read(data_file(name))
-    {
-        return saved;
+/// What a JSON data file holds.
+pub trait Data: Serialize + DeserializeOwned {
+    const FILE: DataFile;
+
+    fn load() -> Self {
+        Self::FILE.load()
     }
-    default.to_owned()
-}
 
-/// A JSON data file, as [`read_data`]. A saved copy that doesn't parse is reported and left out.
-pub fn read_json<T: DeserializeOwned>(name: &str, default: &[u8]) -> T {
-    serde_json::from_slice(&read_data(name, default)).unwrap_or_else(|e| {
-        error!("{name}: {e}. Using the built-in copy");
-        serde_json::from_slice(default).expect("built-in data file")
-    })
-}
-
-pub fn write_data(name: &str, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let path = data_file(name);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    fn save(&self) -> std::io::Result<()> {
+        Self::FILE.save(self)
     }
-    std::fs::write(path, contents)
-}
-
-pub fn write_json(name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
-    write_data(name, serde_json::to_string_pretty(value)? + "\n")
 }

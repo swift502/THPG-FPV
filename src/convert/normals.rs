@@ -1,28 +1,14 @@
-//! Rebuilds the normals of `rebuilt_normals.json`'s objects in local space. Smooth across shared edges up to 60 degrees,
-//! including UV and material seams. Each triangle corner contributes its angle, so a diagonal across a
-//! flat quad doesn't give that side extra weight.
+//! Rebuilds the normals of `rebuilt_normals.json`'s objects in local space. Smooth across shared edges up to 60
+//! degrees, including UV and material seams. Each triangle corner contributes its angle, so a diagonal across a flat
+//! quad doesn't give that side extra weight.
 
 use std::collections::HashMap;
 
-use super::cross;
+use super::geometry::{Vec3, cross, dot, sub, unit};
 
-type Vec3 = [f64; 3];
 type Point = [u64; 3];
 
 const COS_60: f64 = 0.5;
-
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn unit(v: Vec3) -> Vec3 {
-    let len = dot(v, v).sqrt();
-    if len > 0.0 {
-        v.map(|c| c / len)
-    } else {
-        [0.0; 3]
-    }
-}
 
 fn point(p: Vec3) -> Point {
     // Match exact source positions, including +0 and -0.
@@ -46,7 +32,7 @@ pub fn rebuild<'a>(parts: impl Iterator<Item = (&'a [f64], &'a [u32])>) -> Vec<[
         let positions = positions.as_chunks::<3>().0;
         for tri in indices.as_chunks::<3>().0 {
             let p = tri.map(|v| positions[v as usize]);
-            let edge = |i: usize, j: usize| std::array::from_fn(|k| p[j][k] - p[i][k]);
+            let edge = |i: usize, j: usize| sub(p[j], p[i]);
             let normal = unit(cross(edge(0, 1), edge(0, 2)));
             for i in 0..3 {
                 let index = out.len();

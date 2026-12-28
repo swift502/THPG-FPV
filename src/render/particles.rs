@@ -1,8 +1,10 @@
-//! Water jets: the game's particle emitters (the converter's `particles.json`), drawn by `particles.wesl`.
+//! Water jets: `data/world/water_jets.json`, edited by hand and read at start, drawn by `particles.wesl`.
 //!
-//! One mesh per emitter, a quad per particle it can have alive. The vertex shader works each particle's state out
+//! A jet is a stack of particle emitters, its kind's layers. One mesh per emitter, a quad per particle it can have alive. The vertex shader works each particle's state out
 //! from the time, so nothing is updated on the CPU. Columns (hardly any spread) are upright cards turned to the
 //! camera, the rest face it. Lit by the sun and its shadows; they cast none and are not in the lightmap or collision.
+
+use std::collections::HashMap;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -19,12 +21,14 @@ use bevy::{
 use serde::Deserialize;
 
 use crate::{
-    paths, shaders,
+    data_file, shaders,
     world::{ZoneMesh, ZoneName},
 };
 
 /// Spread (degrees) up to which an emitter is a column.
 const COLUMN: f32 = 5.0;
+/// When a particle reaches its second, third and last colour, as shares of its life.
+const COLOUR_TIMES: Vec3 = Vec3::new(0.184, 0.77, 1.0);
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<ParticleMaterial>::default())
@@ -37,23 +41,65 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// An entry of `particles.json`, see the converter's `particles`.
+/// `water_jets.json`.
 #[derive(Deserialize)]
-struct Emitter {
+#[serde(deny_unknown_fields)]
+struct WaterJets {
+    /// What the jets are made of, by name.
+    kinds: HashMap<String, Vec<Emitter>>,
+    jets: Vec<Jet>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Jet {
+    /// The zone it draws with.
     zone: String,
+    kind: String,
     position: [f32; 3],
-    area: [f32; 3],
-    direction: [f32; 3],
-    spread: f32,
-    speed: [f32; 2],
-    life: [f32; 2],
-    gravity: [f32; 3],
+}
+
+/// One layer of a jet, shooting straight up.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Emitter {
+    texture: Texture,
+    /// Metres above the jet's position.
+    height: f32,
+    /// Particles per second.
     rate: f32,
+    /// Seconds and metres per second: particles pick between the two.
+    life: [f32; 2],
+    speed: [f32; 2],
+    /// Full angle of the cone the particles leave in, degrees.
+    spread: f32,
+    /// Metres per second squared, downwards.
+    gravity: f32,
+    /// Size of the box particles start in.
+    area: [f32; 3],
+    /// Width and height in metres, at birth and at death.
     size: [[f32; 2]; 2],
-    spin: [f32; 2],
+    /// Radians per second, either way at most.
+    spin: f32,
+    /// Linear RGB and alpha at birth and at [`COLOUR_TIMES`].
     colours: [[f32; 4]; 4],
-    times: [f32; 3],
-    texture: String,
+}
+
+/// The game's particle images, written by the converter.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Texture {
+    Spray,
+    Drops,
+}
+
+impl Texture {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Spray => "particles/b093b8ca.ktx2",
+            Self::Drops => "particles/798f1135.ktx2",
+        }
+    }
 }
 
 #[derive(ShaderType, Clone, Debug, Default, Reflect)]
@@ -121,7 +167,7 @@ impl Material for ParticleMaterial {
     }
 }
 
-/// The zone an emitter draws with.
+/// The zone a jet draws with.
 #[derive(Component)]
 struct JetZone(String);
 
@@ -164,7 +210,7 @@ impl Emitter {
     /// A box around everywhere its particles get, relative to it.
     fn bounds(&self) -> Aabb {
         let life = self.life[1];
-        let reach = self.speed[1] * life + 0.5 * Vec3::from(self.gravity).length() * life * life;
+        let reach = self.speed[1] * life + 0.5 * self.gravity.abs() * life * life;
         let size = self.size.iter().flatten().fold(0.0_f32, |a, &b| a.max(b));
         let half = Vec3::from(self.area) / 2.0 + Vec3::splat(reach + size);
         Aabb::from_min_max(-half, half)
@@ -177,45 +223,54 @@ fn spawn(
     mut materials: ResMut<Assets<ParticleMaterial>>,
     assets: Res<AssetServer>,
 ) {
-    let path = paths::assets().join("particles.json");
-    let emitters: Vec<Emitter> = match std::fs::read_to_string(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
-    {
-        Ok(emitters) => emitters,
-        Err(e) => {
-            error!("reading {}: {e}", path.display());
-            return;
-        }
-    };
-    for (i, e) in emitters.iter().enumerate() {
+    let WaterJets { kinds, jets } = data_file!("world/water_jets.json").load();
+    let emitters = jets.iter().flat_map(|jet| {
+        let layers = kinds.get(&jet.kind).unwrap_or_else(|| {
+            error!("water_jets.json: no kind {:?}", jet.kind);
+            const { &Vec::new() }
+        });
+        layers.iter().map(move |e| (jet, e))
+    });
+    for (i, (jet, e)) in emitters.enumerate() {
         let count = (e.rate * e.life[1]).ceil().max(1.0) as u32;
         let column = e.spread <= COLUMN;
         let params = Params {
-            direction: Vec3::from(e.direction)
-                .normalize_or(Vec3::Y)
-                .extend(e.spread.to_radians() / 2.0),
+            direction: Vec3::Y.extend(e.spread.to_radians() / 2.0),
             area: Vec3::from(e.area).extend(e.rate),
             motion: Vec4::new(e.speed[0], e.speed[1], e.life[0], e.life[1]),
-            gravity: Vec3::from(e.gravity).extend(if column { 1.0 } else { 0.0 }),
+            gravity: (Vec3::NEG_Y * e.gravity).extend(if column { 1.0 } else { 0.0 }),
             size: Vec4::new(e.size[0][0], e.size[0][1], e.size[1][0], e.size[1][1]),
-            times: Vec3::from(e.times).extend(count as f32),
+            times: COLOUR_TIMES.extend(count as f32),
             // golden ratio steps: stacked emitters don't pulse together
-            spin: Vec4::new(e.spin[0], e.spin[1], (i as f32 * 0.618_034).fract(), 0.0),
+            spin: Vec4::new(-e.spin, e.spin, (i as f32 * 0.618_034).fract(), 0.0),
             colours: e.colours.map(Vec4::from),
         };
         commands.spawn((
             Mesh3d(meshes.add(quads(count))),
             MeshMaterial3d(materials.add(ParticleMaterial {
                 params,
-                texture: assets.load(e.texture.clone()),
+                texture: assets.load(e.texture.path()),
             })),
-            Transform::from_translation(e.position.into()),
+            Transform::from_translation(Vec3::from(jet.position) + Vec3::Y * e.height),
             e.bounds(),
             NoAutoAabb,
             NotShadowCaster,
-            JetZone(e.zone.clone()),
+            JetZone(jet.zone.clone()),
             Visibility::default(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_jet_has_its_kind() {
+        let file = data_file!("world/water_jets.json");
+        let WaterJets { kinds, jets } = serde_json::from_slice(file.built_in).unwrap();
+        for jet in &jets {
+            assert!(kinds.contains_key(&jet.kind), "no kind {:?}", jet.kind);
+        }
     }
 }

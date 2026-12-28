@@ -1,13 +1,15 @@
 //! Converts THPG (PS3) level zones into the glTF assets the app loads.
 //!
 //! `thpg_fpv --convert --game "D:\Games\Tony Hawk's Proving Ground"` (first run; the path is remembered in
-//! `config.ini`, see `config`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or DATA.
-//! Converts every world segment (zone with a LOD shell) and the zones that are part of one (replacing `assets/` when
-//! done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`, `<zone>.col`
-//! and `textures/`, the environmental sounds in `assets/sounds/` and the water jets (`particles`). See AGENTS.md "Conversion".
+//! `config.ini`, see `config`), then `thpg_fpv --convert`. `--game` may point at the game folder, PS3_GAME, USRDIR or
+//! DATA. Converts every world segment (zone with a LOD shell) and the zones that are part of one (replacing `assets/`
+//! when done, see `setup`). Output: `assets/world.json` plus, per zone, `assets/<zone>/<zone>.glb`, `<zone>_LOD.glb`,
+//! `<zone>.col` and `textures/`, the environmental sounds in `assets/sounds/` and the water jets' textures
+//! (`particles`). See AGENTS.md "Conversion".
 
 mod export;
 mod foliage;
+mod geometry;
 mod gltf;
 mod havok;
 mod lists;
@@ -35,8 +37,6 @@ use export::{SceneExport, Stats, Textures};
 use pak::{pak_files, qbkey};
 use rules::{WorldState, ZoneObjects};
 
-pub const START_ZONE: &str = "Z_LANSDOWNE";
-
 /// Zones without a LOD shell that are part of a world segment, in place. Z_MUSEUM_INT holds the Air and Space
 /// Museum's glazed wings and interior; Z_MUSEUMS has only the stone blocks around them.
 const PART_OF: [(&str, &str); 1] = [("Z_MUSEUM_INT", "Z_MUSEUMS")];
@@ -45,7 +45,7 @@ fn part_of(zone: &str) -> Option<&'static str> {
     PART_OF.iter().find(|(z, _)| *z == zone).map(|(_, p)| *p)
 }
 
-/// `x` rounded to `digits` decimals, as Python's `round`.
+/// `x` rounded to `digits` decimals.
 pub fn round(x: f64, digits: usize) -> f64 {
     format!("{x:.digits$}").parse().unwrap_or(x)
 }
@@ -62,14 +62,6 @@ fn srgb_to_linear(x: f64) -> f64 {
     } else {
         ((x + 0.055) / 1.055).powf(2.4)
     }
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// For `map_err`: an IO error prefixed with the path it concerns.
@@ -132,14 +124,12 @@ struct World {
     format: &'static str,
     units: &'static str,
     up: &'static str,
-    start_zone: String,
     zones: IndexMap<String, ZoneEntry>,
 }
 
 /// A zone in world.json.
 #[derive(Serialize)]
 struct ZoneEntry {
-    spawn: [f64; 3],
     glb: String,
     occluders: Vec<Vec<[f64; 3]>>,
     /// `<zone>.col`: little-endian f32, 9 per triangle, world space.
@@ -150,8 +140,6 @@ struct ZoneEntry {
     lod_parent: Option<&'static str>,
     /// The scene's origin: the centre of the segment's full-detail bounds.
     center: [f64; 3],
-    /// Horizontal half-diagonal of the full-detail bounds: the app keeps full detail within this distance (+ margin).
-    radius: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     lod_glb: Option<String>,
     stats: Stats,
@@ -176,8 +164,11 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<Zon
     let objects = ZoneObjects::new(zone, &files, &nodes, &s.world)?;
 
     let glb = format!("{zone}/{zone}.glb");
-    let (stats, center, (lo, hi)) = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir)?
-        .export(&s.out.join(&glb), parent.map(|p| p.center), Some(&objects))?;
+    let (stats, center) = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir)?.export(
+        &s.out.join(&glb),
+        parent.map(|p| p.center),
+        Some(&objects),
+    )?;
     let tris = havok::world_collision(files.get(&qbkey(".hkc")).map_or(&[], Vec::as_slice));
     let collision = if tris.is_empty() {
         None
@@ -188,23 +179,18 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<Zon
         Some(col)
     };
     let mut entry = ZoneEntry {
-        spawn: rules::spawn_point(&nodes),
         glb,
         occluders: rules::occluders(&nodes),
         collision,
         lod_parent: None,
         center,
-        radius: 0.0,
         lod_glb: None,
         stats,
     };
-    if let Some(parent) = parent {
+    if parent.is_some() {
         entry.lod_parent = part_of(zone);
-        entry.radius = parent.radius;
         return Ok(entry);
     }
-    let diag = ((hi[0] - lo[0]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-    entry.radius = round(diag / 2.0, 1);
     let lod = pak_files(&zones.join(format!("{zone}_LOD.PAK.PS3")));
     if lod.contains_key(&qbkey(".scn")) {
         let lod_glb = format!("{zone}/{zone}_LOD.glb");
@@ -239,8 +225,7 @@ pub fn convert(
         out: opts.out.clone(),
     };
     sounds::export(&shared.data_dir, &shared.out)?;
-    let all: Vec<String> = segments.iter().chain(&parts).cloned().collect();
-    particles::export(&shared.data_dir, &shared.out, &all)?;
+    particles::export(&shared.data_dir, &shared.out)?;
     let done = AtomicUsize::new(0);
     let run = |zone: &String, parent: Option<&ZoneEntry>| -> Result<ZoneEntry, String> {
         let t = Instant::now();
@@ -268,16 +253,10 @@ pub fn convert(
         let entry = run(z, zones.get(part_of(z).unwrap()))?;
         zones.insert(z.clone(), entry);
     }
-    let start_zone = if zones.contains_key(START_ZONE) {
-        START_ZONE.to_string()
-    } else {
-        zones.keys().next().cloned().unwrap_or_default()
-    };
     let world = World {
         format: "thpg-world/2",
         units: "metres",
         up: "+Y",
-        start_zone,
         zones,
     };
     let path = opts.out.join("world.json");

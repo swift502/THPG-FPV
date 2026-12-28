@@ -310,12 +310,12 @@ fn setup(mut commands: Commands, mut lighting: ResMut<GlobalClusterSettings>) {
             axis_front: NO_KEY,
             ..default()
         },
-        // Metering range in log2 luminance of the (pre-exposed) HDR image. Its
-        // start (DisplaySettings::min_exposure, set by apply_display) caps how far dark scenes are brightened: lower lifts interiors
-        // and shadows more, but also turns twilight into day. The filter ignores
-        // the darkest 5% and brightest 25% of pixels, so bright windows, sky and
-        // sun patches don't hold dark scenes down.
-        // Adaptation speed in stops per second; Bevy's defaults (3 up, 1 down) lag badly when flying in and out of shade.
+        // Metering range in log2 luminance of the (pre-exposed) HDR image. Its start (DisplaySettings::min_exposure,
+        // set by apply_display) caps how far dark scenes are brightened: lower lifts interiors and shadows more, but
+        // also turns twilight into day. The filter ignores the darkest 5% and brightest 25% of pixels, so bright
+        // windows, sky and sun patches don't hold dark scenes down.
+        // Adaptation speed in stops per second; Bevy's defaults (3 up, 1 down) lag badly when flying in and out of
+        // shade.
         AutoExposure {
             range: DEFAULT_MIN_EXPOSURE..=18.0,
             filter: 0.05..=0.75,
@@ -394,8 +394,8 @@ fn grab_cursor(
         && *mode.get() != CamMode::Spawn
         && !cursor_free(&menu, &overlay, &typing)
         && !debug_menu.0;
-    // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock holds
-    // it wherever it is, even on another screen, where a click would take the focus away.
+    // Confined, not Locked: on Windows a hidden confined cursor is held at the window's centre, while winit's lock
+    // holds it wherever it is, even on another screen, where a click would take the focus away.
     let grab = if hide {
         CursorGrabMode::Confined
     } else {

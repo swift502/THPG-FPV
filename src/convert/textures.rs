@@ -75,7 +75,7 @@ impl Texture {
         std::array::from_fn(|c| self.channel_mean(c) / 255.0)
     }
 
-    /// A small flat-colour texture (32?32 white or grey) that fills a slot without adding detail. Alpha must be flat
+    /// A small flat-colour texture (32×32 white or grey) that fills a slot without adding detail. Alpha must be flat
     /// too: a flat colour with a shaped alpha is a cut-out (the museum's black strips).
     pub fn placeholder(&self) -> bool {
         if self.w.max(self.h) > 64 {

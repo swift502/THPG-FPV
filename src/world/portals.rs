@@ -12,7 +12,10 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
+use crate::{
+    data_file,
+    paths::{Data, DataFile},
+};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(Portals::load())
@@ -75,17 +78,11 @@ impl End {
     }
 }
 
+impl Data for Portals {
+    const FILE: DataFile = data_file!("world/portals.json");
+}
+
 impl Portals {
-    const FILE: &str = "portals.json";
-
-    fn load() -> Self {
-        paths::read_json(Self::FILE, include_bytes!("../../data/portals.json"))
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        paths::write_json(Self::FILE, self)
-    }
-
     pub fn directions(&self) -> impl Iterator<Item = (&End, &End, f32)> {
         self.0.iter().flat_map(Link::directions)
     }

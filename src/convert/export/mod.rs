@@ -1,7 +1,7 @@
 //! Zone -> glTF export: which objects go in, the scene's nodes and placed props. See AGENTS.md "Conversion".
 //!
-//! `bulbs`: our lightbulbs on the wall lamps; `material`: the plain glTF materials; `layered`: materials composed by a shader recipe; `mesh`: mesh decoding and
-//! the glTF meshes.
+//! `bulbs`: our lightbulbs on the wall lamps; `material`: the plain glTF materials; `layered`: materials composed by a
+//! shader recipe; `mesh`: mesh decoding and the glTF meshes.
 
 mod bulbs;
 mod cloth;
@@ -10,6 +10,7 @@ mod material;
 mod mesh;
 
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,6 +20,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::{
+    geometry::{Bounds, Vec3, bounds, centre, point, sub},
     gltf::Gltf,
     io_error,
     pak::{first_of, pak_files, qbkey},
@@ -35,9 +37,6 @@ pub type Textures = HashMap<u32, Arc<Texture>>;
 
 /// Statistics of one scene export, in print order.
 pub type Stats = IndexMap<&'static str, usize>;
-
-/// Axis-aligned bounds: min, max.
-pub type Bounds = ([f64; 3], [f64; 3]);
 
 /// Alternate states: objects (from different creation variables) whose bounds match within this (metres) are one
 /// prop in two states, of which only one is kept.
@@ -209,16 +208,16 @@ impl<'a> SceneExport<'a> {
     }
 
     /// Write the scene under one root node placed at `center` (default: the centre of its own bounds), with
-    /// vertices relative to it, so every mesh shares the zone's origin for distance-based LOD switching. `objects`:
+    /// vertices relative to it, so every mesh shares the zone's origin. `objects`:
     /// which objects exist and the placed props (see `ZoneObjects`); None exports every object, hidden ones too (LOD
     /// shells). Gated objects are kept, except alternate states (see `resolve_alternates`).
-    /// Returns (stats, center, bounds).
+    /// Returns (stats, center).
     pub fn export(
         &mut self,
         out_path: &Path,
-        center: Option<[f64; 3]>,
+        center: Option<Vec3>,
         objects: Option<&ZoneObjects>,
-    ) -> Result<(Stats, [f64; 3], Bounds), String> {
+    ) -> Result<(Stats, Vec3), String> {
         let mut stats: Stats = [
             "objects",
             "hidden_skipped",
@@ -236,18 +235,13 @@ impl<'a> SceneExport<'a> {
         .collect();
         let (mut decoded, master_meshes) = self.decode_objects(objects, &mut stats);
         let losers = resolve_alternates(&mut decoded, objects, &mut stats);
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for o in &decoded {
-            stats["gated"] += o.var.is_some() as usize;
-            for k in 0..3 {
-                lo[k] = lo[k].min(o.bounds.0[k]);
-                hi[k] = hi[k].max(o.bounds.1[k]);
-            }
-        }
-        if decoded.is_empty() {
-            (lo, hi) = ([0.0; 3], [0.0; 3]);
-        }
-        let center = center.unwrap_or(std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0));
+        stats["gated"] = decoded.iter().filter(|o| o.var.is_some()).count();
+        let center = center.unwrap_or_else(|| match decoded[..] {
+            [] => [0.0; 3],
+            _ => centre(bounds(
+                decoded.iter().flat_map(|o| [o.bounds.0, o.bounds.1]),
+            )),
+        });
         let root = self.g.add(
             "nodes",
             json!({"name": "zone", "translation": center, "children": []}),
@@ -297,7 +291,7 @@ impl<'a> SceneExport<'a> {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len),
         );
-        Ok((stats, center, (lo, hi)))
+        Ok((stats, center))
     }
 
     /// The exported objects' meshes, and the master objects' (by owner) for the placed props.
@@ -365,17 +359,14 @@ impl<'a> SceneExport<'a> {
             if meshes.is_empty() {
                 continue;
             }
-            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-            for m in &meshes {
-                for (i, v) in m.p.iter().enumerate() {
-                    lo[i % 3] = lo[i % 3].min(*v);
-                    hi[i % 3] = hi[i % 3].max(*v);
-                }
-            }
             decoded.push(ObjectMeshes {
                 owner,
+                bounds: bounds(
+                    meshes
+                        .iter()
+                        .flat_map(|m| (0..m.p.len() / 3).map(|i| point(&m.p, i))),
+                ),
                 meshes,
-                bounds: (lo, hi),
                 var,
             });
         }
@@ -394,11 +385,11 @@ impl<'a> SceneExport<'a> {
 
 /// The glTF node of a placed prop, named by the placing node (so reports name what `ignored_objects.json` takes); `k`
 /// numbers unnamed ones.
-fn instance_node(i: &Instance, k: usize, mesh: usize, center: [f64; 3]) -> Value {
+fn instance_node(i: &Instance, k: usize, mesh: usize, center: Vec3) -> Value {
     let name = i
         .node
         .map_or(format!("{:08x}_{k}", i.master), |n| format!("{n:08x}"));
-    let translation: [f64; 3] = std::array::from_fn(|c| i.pos[c] - center[c]);
+    let translation = sub(i.pos, center);
     let mut node =
         json!({"name": name, "mesh": mesh, "translation": translation, "rotation": i.rotation});
     if i.scale != [1.0; 3] {
@@ -462,20 +453,10 @@ fn resolve_alternates(
         .unwrap_or_default();
     let mut losers = HashSet::new();
     for vs in groups.values() {
-        // a variable may be a tuple of them
-        let rank = |v: &Var| {
-            (
-                std::cmp::Reverse(*counts.get(v).unwrap_or(&0)),
-                v.to_string(),
-            )
-        };
-        let mut keep = vs[0];
-        for v in &vs[1..] {
-            if rank(v) < rank(&keep) {
-                keep = *v;
-            }
-        }
-        losers.extend(vs.iter().copied().filter(|&v| v != keep));
+        let keep = vs
+            .iter()
+            .min_by_key(|v| (Reverse(counts.get(*v).unwrap_or(&0)), v.to_string()));
+        losers.extend(vs.iter().copied().filter(|v| Some(v) != keep));
     }
     let before = decoded.len();
     decoded.retain(|o| !dropped.contains(&o.owner) && o.var.is_none_or(|v| !losers.contains(&v)));

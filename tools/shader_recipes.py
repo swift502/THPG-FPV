@@ -1,4 +1,4 @@
-"""Builds data/shader_recipes.json: how each THPG material shader composes its diffuse, decoded from the game's
+"""Builds data/convert/shader_recipes.json: how each THPG material shader composes its diffuse, decoded from the game's
 own fragment programs as RPCS3 logs and caches them.
 
     python tools/shader_recipes.py --log <rpcs3>/shaderlog --cache <rpcs3>/cache/<serial>/<ppu-...>/shaders_cache/raw
@@ -45,36 +45,38 @@ def swap(x):
     return ((x << 16) | (x >> 16)) & 0xFFFFFFFF
 
 
-def parse_ucode(d):
-    """(texture units in order, inline constants) of a raw RSX fragment program."""
-    i, texs, consts = 0, [], []
+def instructions(d):
+    """(words, offset, inline constant) of a raw RSX fragment program's instructions; the constant is 16 bytes at
+    offset + 16, or None."""
+    i = 0
     while i + 16 <= len(d):
         w = [swap(x) for x in struct.unpack('>4I', d[i:i + 16])]
-        i += 16
-        if (w[0] >> 24) & 0x3F in TEXOPS:
-            texs.append((w[0] >> 17) & 0xF)
-        if any((w[k] & 3) == 2 for k in (1, 2, 3)):
-            consts.append(tuple(struct.unpack('>f', struct.pack('>I', swap(x)))[0]
-                                for x in struct.unpack('>4I', d[i:i + 16])))
-            i += 16
+        const = d[i + 16:i + 32] if any((w[k] & 3) == 2 for k in (1, 2, 3)) else None
+        yield w, i, const
         if w[0] & 1:
             break
+        i += 16 if const is None else 32
+
+
+def parse_ucode(d):
+    """(texture units in order, inline constants) of a raw RSX fragment program."""
+    texs, consts = [], []
+    for w, _, const in instructions(d):
+        if (w[0] >> 24) & 0x3F in TEXOPS:
+            texs.append((w[0] >> 17) & 0xF)
+        if const is not None:
+            consts.append(tuple(struct.unpack('>f', struct.pack('>I', swap(x)))[0] for x in struct.unpack('>4I', const)))
     return texs, consts
 
 
 def masked(d):
     """(ucode up to its last instruction with the inline constants zeroed, ucode offsets of those constants)."""
-    i, out, offs = 0, bytearray(), []
-    while i + 16 <= len(d):
+    out, offs = bytearray(), []
+    for _, i, const in instructions(d):
         out += d[i:i + 16]
-        w = [swap(x) for x in struct.unpack('>4I', d[i:i + 16])]
-        i += 16
-        if any((w[k] & 3) == 2 for k in (1, 2, 3)):
-            offs.append(i)
+        if const is not None:
+            offs.append(i + 16)
             out += bytes(16)
-            i += 16
-        if w[0] & 1:
-            break
     return bytes(out), offs
 
 
@@ -91,9 +93,6 @@ def spec_to_diffuse(entry, names):
     a base or layer read with a Spec sampler whose mask is a Diffuse texture's alpha. The colour is that Diffuse
     texture (its alpha the coverage), tinted by the material colour whose alpha is the weight; a second mask the chain
     had (the pass's Mask texture) becomes its mask. `names`: the sampler of each slot (Library.samplers), or None."""
-    if not names:
-        names = None
-
     def fix(c, a):
         m = a and a.get('mask')
         if not (c and c['slot'] < len(names) and 'Spec' in names[c['slot']] and m and m['ch'] == 'w'
@@ -140,17 +139,8 @@ def colour_pass(body):
 
 def ucode_dests(d):
     """Destination registers ('h0', 'r1', ...) of a raw program's instructions, in order."""
-    i, out = 0, []
-    while i + 16 <= len(d):
-        w = [swap(x) for x in struct.unpack('>4I', d[i:i + 16])]
-        i += 16
-        if not (w[0] >> 30) & 1:
-            out.append(('h' if (w[0] >> 7) & 1 else 'r') + str((w[0] >> 1) & 63))
-        if any((w[k] & 3) == 2 for k in (1, 2, 3)):
-            i += 16
-        if w[0] & 1:
-            break
-    return out
+    return [('h' if (w[0] >> 7) & 1 else 'r') + str((w[0] >> 1) & 63)
+            for w, _, _ in instructions(d) if not (w[0] >> 30) & 1]
 
 
 def glsl_dests(body):
@@ -386,7 +376,7 @@ def main():
     ap.add_argument('--cache', required=True, action='append',
                     help="the game's shaders_cache/raw folder of the same run as the matching --log")
     ap.add_argument('--game', help="THPG game folder (default: the launcher's, thpg_fpv/config.ini)")
-    ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'shader_recipes.json'))
+    ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'convert', 'shader_recipes.json'))
     ap.add_argument('--keep', action='store_true',
                     help='keep the entries already in --out (including hand fixes); only add shaders it lacks')
     a = ap.parse_args()

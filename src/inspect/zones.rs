@@ -129,7 +129,8 @@ pub(super) fn spawn_panel(mut commands: Commands, segments: Res<Segments>) {
         });
 }
 
-/// Up / Down: pick a segment. Left / Right: how it draws from the camera's segment. Enter: give the camera's cell to it.
+/// Up / Down: pick a segment. Left / Right: how it draws from the camera's segment. Enter: give the camera's cell to
+/// it.
 pub(super) fn edit(
     keys: Res<ButtonInput<KeyCode>>,
     mut picked: ResMut<Picked>,

@@ -1,7 +1,7 @@
 //! The game's layered materials: a base texture plus up to three layers lerped
 //! over it through mask textures and vertex alpha, each on its own UV set,
 //! scale and tint. The converter writes the recipe into the glTF material
-//! extras (`thpg_layers`); `world.rs` replaces such meshes' `StandardMaterial`
+//! extras (`thpg_layers`); `world` replaces such meshes' `StandardMaterial`
 //! with this extension of it ([`LayeredCache::material`]), drawn by `layers.wesl`.
 //!
 //! Cut-outs with matching prepass alpha tests use the prepass depth to reject holes before shading.
@@ -387,7 +387,7 @@ struct Layer {
     #[serde(flatten)]
     source: Source,
     alpha: Alpha,
-    /// a glazing shader's reflection: leaves the colour, its mask marks the glass (alpha ? (2 - mask))
+    /// a glazing shader's reflection: leaves the colour, its mask marks the glass (alpha × (2 - mask))
     #[serde(default)]
     glaze: bool,
     /// its weight also adds to alpha (a glazing shader's wall over the glass)

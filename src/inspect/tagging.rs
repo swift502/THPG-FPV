@@ -1,7 +1,8 @@
-//! Tagging mode: material tags (see [`crate::world::tags`]). 1, 2, 4, 5 and 6 toggle no collision, wire, no GI occlusion,
-//! no sway and no shadow on the targeted material, wherever it is used; 3 steps it through high emissive, low emissive and neither. Tagged materials are drawn solid and unlit in the tag's
-//! colour. Collision reloads on a change of the first two, the lightmap on 3 and 4.
-//! The same colouring shows meshes with rebuilt normals in purple in rebuilt normals mode.
+//! Tagging mode: material tags (see [`crate::world::tags`]). 1, 2, 4, 5 and 6 toggle no collision, wire, no GI
+//! occlusion, no sway and no shadow on the targeted material, wherever it is used; 3 steps it through high emissive,
+//! low emissive and neither. Tagged materials are drawn solid and unlit in the tag's colour. Collision reloads on a
+//! change of the first two, the lightmap on 3 and 4. The same colouring shows meshes with rebuilt normals in purple in
+//! rebuilt normals mode.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -54,8 +55,8 @@ fn toggle<T: Tag>(
                 Ok(true) => format!("material {material}: {} on", T::NAME),
                 Ok(false) => format!("material {material}: {} off", T::NAME),
                 Err(e) => {
-                    error!("saving {}: {e}", T::FILE);
-                    format!("couldn't save {}: {e}", T::FILE)
+                    error!("saving {}: {e}", T::FILE.name);
+                    format!("couldn't save {}: {e}", T::FILE.name)
                 }
             },
             _ => "no material under the crosshair".into(),
@@ -109,21 +110,47 @@ pub(super) struct MaterialTags<'w> {
 }
 
 impl MaterialTags<'_> {
-    /// A material's tags, for the readout.
-    pub fn names(&self, material: &str) -> String {
+    /// A material's tags: name and tint. The first one's tint shows: the lighting tags before
+    /// the others, and no sway before no collision, which all foliage has.
+    fn of(&self, material: &str) -> impl Iterator<Item = (&'static str, Tint)> {
         [
-            (self.no_collision.contains(material), NoCollision::NAME),
-            (self.wire.contains(material), Wire::NAME),
-            (self.emissive.contains(material), Emissive::NAME),
-            (self.low_emissive.contains(material), LowEmissive::NAME),
-            (self.no_gi_occlusion.contains(material), NoGiOcclusion::NAME),
-            (self.no_sway.contains(material), NoSway::NAME),
-            (self.no_shadow.contains(material), NoShadow::NAME),
+            (
+                self.no_shadow.contains(material),
+                NoShadow::NAME,
+                Tint::NoShadow,
+            ),
+            (
+                self.no_gi_occlusion.contains(material),
+                NoGiOcclusion::NAME,
+                Tint::NoGiOcclusion,
+            ),
+            (
+                self.emissive.contains(material),
+                Emissive::NAME,
+                Tint::Emissive,
+            ),
+            (
+                self.low_emissive.contains(material),
+                LowEmissive::NAME,
+                Tint::LowEmissive,
+            ),
+            (self.no_sway.contains(material), NoSway::NAME, Tint::NoSway),
+            (
+                self.no_collision.contains(material),
+                NoCollision::NAME,
+                Tint::NoCollision,
+            ),
+            (self.wire.contains(material), Wire::NAME, Tint::Wire),
         ]
         .into_iter()
-        .filter(|(tagged, _)| *tagged)
-        .map(|(_, name)| format!(" ({name})"))
-        .collect()
+        .filter_map(|(tagged, name, tint)| tagged.then_some((name, tint)))
+    }
+
+    /// A material's tags, for the readout.
+    pub fn names(&self, material: &str) -> String {
+        self.of(material)
+            .map(|(name, _)| format!(" ({name})"))
+            .collect()
     }
 
     fn changed(&self) -> bool {
@@ -134,28 +161,6 @@ impl MaterialTags<'_> {
             || self.no_gi_occlusion.is_changed()
             || self.no_sway.is_changed()
             || self.no_shadow.is_changed()
-    }
-
-    /// The colour of a material's tag, the lighting ones first.
-    fn tint(&self, material: &str) -> Option<Tint> {
-        if self.no_shadow.contains(material) {
-            Some(Tint::NoShadow)
-        } else if self.no_gi_occlusion.contains(material) {
-            Some(Tint::NoGiOcclusion)
-        } else if self.emissive.contains(material) {
-            Some(Tint::Emissive)
-        } else if self.low_emissive.contains(material) {
-            Some(Tint::LowEmissive)
-        } else if self.no_sway.contains(material) {
-            // before no collision, which all foliage has
-            Some(Tint::NoSway)
-        } else if self.no_collision.contains(material) {
-            Some(Tint::NoCollision)
-        } else if self.wire.contains(material) {
-            Some(Tint::Wire)
-        } else {
-            None
-        }
     }
 }
 
@@ -234,7 +239,7 @@ fn tint(
             {
                 Some(Tint::RebuiltNormals)
             }
-            Some(Mode::Tagging) => name.and_then(|n| tags.tint(&n.0)),
+            Some(Mode::Tagging) => name.and_then(|n| tags.of(&n.0).next().map(|(_, tint)| tint)),
             _ => None,
         };
         let mut mesh = commands.entity(entity);

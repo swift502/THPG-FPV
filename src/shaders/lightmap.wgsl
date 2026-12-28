@@ -1,5 +1,5 @@
-// Path traces indirect light at each covered texel of the lightmap, then denoises it (`render::gi::bake`). The host puts
-// lightmap_rt.wgsl or lightmap_bvh.wgsl before it, which have binding 0 and intersect().
+// Path traces indirect light at each covered texel of the lightmap, then denoises it (`render::gi::bake`). The host
+// puts lightmap_rt.wgsl or lightmap_bvh.wgsl before it, which have binding 0 and intersect().
 
 // A tile's side without its overlap (`atlas::TILE`).
 const TILE = 128u;
@@ -10,8 +10,7 @@ const EMITS_BOTH = 2.0;
 const EMITS_THROUGH = 3.0;
 const EMITS_LOW = 4.0;
 
-// Placed lights: how far they reach. A spot fades over
-// its whole cone, so it has no rim.
+// How far the placed lamps reach, metres.
 const LIGHT_RANGE = 40.0;
 // The side of a lamp grid cell (`gi::lamps`).
 const CELL = 8.0;
@@ -177,6 +176,7 @@ fn unshadowed(i: u32, position: vec3f, n: vec3f) -> vec3f {
     var strength = settings.point_light_strength;
     if light.axis != 0.0 {
         strength = settings.spot_light_strength;
+        // fades over the whole cone, so it has no rim
         cone = 1.0 - smoothstep(0.0, settings.spot_angle, acos(clamp(-dir.y * light.axis, -1.0, 1.0)));
     }
     let fade = 1.0 - pow(square / (LIGHT_RANGE*LIGHT_RANGE), 2.0);

@@ -1,6 +1,7 @@
 //! Escape pause menu: a panel with Display, Graphics, Audio, World and System tabs, a close button, and along the
-//! bottom Drone settings, Free camera (Place drone while in it: what Space does) and Respawn (Quit is in System). While it is open, game time is paused and the other key bindings are
-//! off (see [`controls_active`]). The drone's own settings are in libfpv's overlay (F8).
+//! bottom Drone settings, Free camera (Place drone while in it: what Space does) and Respawn (Quit is in System). While
+//! it is open, game time is paused and the other key bindings are off (see [`controls_active`]). The drone's own
+//! settings are in libfpv's overlay (F8).
 //!
 //! `settings` describes the settings and keeps them in `config.ini`; `controls` holds the widgets bound to them.
 

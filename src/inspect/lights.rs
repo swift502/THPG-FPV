@@ -1,18 +1,13 @@
-//! The light editor: place lights, change their type, move and delete them. The nearest one is selected. A new light goes where the crosshair hits. Lighting is rebaked when the mode closes.
+//! The light editor: place lights, change their type, move and delete them. The nearest one is selected. A new light
+//! goes where the crosshair hits. Lighting is rebaked when the mode closes.
 
-use bevy::{
-    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
-    prelude::*,
-};
+use bevy::prelude::*;
 
 use super::{
     Inspect, Mode, Readout,
-    select::{self, Selection},
+    select::{self, Crosshair},
 };
-use crate::world::{
-    ShadowProxy, ZoneMesh,
-    lights::{Kind, Light, Lights},
-};
+use crate::world::lights::{Kind, Light, Lights};
 
 /// How far off the surface a new light sits, metres.
 const SURFACE_GAP: f32 = 0.2;
@@ -21,7 +16,7 @@ const PLACE_DISTANCE: f32 = 2.0;
 
 #[derive(Default)]
 pub(super) struct Editor {
-    selection: Selection,
+    selected: Option<usize>,
     moving: bool,
 }
 
@@ -37,26 +32,26 @@ pub(super) fn select(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<&Transform, With<Camera3d>>,
     mut lights: ResMut<Lights>,
-    mut ray_cast: MeshRayCast,
-    meshes: Query<(), (With<ZoneMesh>, Without<ShadowProxy>)>,
+    mut crosshair: Crosshair,
 ) {
     let editor = &mut inspect.lights;
     if keys.just_pressed(KeyCode::Digit1) {
-        let ray = Ray3d::new(camera.translation, camera.forward());
-        let position = place(ray, &mut ray_cast, &meshes);
+        let position = crosshair
+            .off_surface(&camera, SURFACE_GAP)
+            .unwrap_or(camera.translation + camera.forward() * PLACE_DISTANCE);
         lights.0.push(Light {
             kind: Kind::Point,
             position: position.to_array(),
         });
         editor.moving = false;
-        editor.selection.clear();
+        editor.selected = None;
         return;
     }
     if !editor.moving {
         let positions = lights.0.iter().map(|l| l.position.into());
-        editor.selection.update(positions, camera.translation);
+        editor.selected = select::nearest(positions, camera.translation);
     }
-    let Some(index) = editor.selection.target else {
+    let Some(index) = editor.selected else {
         return;
     };
     if keys.just_pressed(KeyCode::Digit2) {
@@ -69,31 +64,7 @@ pub(super) fn select(
     if keys.just_pressed(KeyCode::Digit4) {
         lights.0.remove(index);
         editor.moving = false;
-        editor.selection.clear();
-    }
-}
-
-/// Just off the first surface along `ray`, on the side it's seen from.
-fn place(
-    ray: Ray3d,
-    ray_cast: &mut MeshRayCast,
-    meshes: &Query<(), (With<ZoneMesh>, Without<ShadowProxy>)>,
-) -> Vec3 {
-    let filter = |e: Entity| meshes.contains(e);
-    let settings = MeshRayCastSettings::default()
-        .with_visibility(RayCastVisibility::Visible)
-        .with_filter(&filter);
-    match ray_cast.cast_ray(ray, &settings).first() {
-        Some((_, hit)) => {
-            let normal = hit.normal.normalize_or_zero();
-            let towards = if normal.dot(*ray.direction) > 0.0 {
-                -normal
-            } else {
-                normal
-            };
-            hit.point + towards * SURFACE_GAP
-        }
-        None => ray.get_point(PLACE_DISTANCE),
+        editor.selected = None;
     }
 }
 
@@ -106,12 +77,7 @@ pub(super) fn edit(
     mut text: Single<&mut Text, With<Readout>>,
 ) {
     let editor = &inspect.lights;
-    let header = Mode::Lights.header();
-    let Some(index) = editor
-        .selection
-        .target
-        .filter(|&index| index < lights.0.len())
-    else {
+    let Some(index) = editor.selected.filter(|&i| i < lights.0.len()) else {
         text.0 = Mode::Lights.readout("", &inspect.status);
         return;
     };
@@ -130,25 +96,20 @@ pub(super) fn edit(
     } else {
         "Lighting rebakes when this mode closes"
     };
-    text.0 = format!(
-        "{header}\nLight {} of {}   {kind}\nXYZ  {x:.3}  {y:.3}  {z:.3}\n{help}",
+    let line = format!(
+        "Light {} of {}   {kind}\nXYZ  {x:.3}  {y:.3}  {z:.3}\n{help}",
         index + 1,
         lights.0.len(),
     );
-    if !inspect.status.is_empty() {
-        text.0.push_str(&format!("\n{}", inspect.status));
-    }
+    text.0 = Mode::Lights.readout(&line, &inspect.status);
 }
 
-/// Markers where the lights are, shown only in the editor.
+/// Markers where the lights are.
 pub(super) fn draw(inspect: Res<Inspect>, lights: Res<Lights>, mut gizmos: Gizmos) {
-    if inspect.mode != Some(Mode::Lights) {
-        return;
-    }
     let editor = &inspect.lights;
     for (index, light) in lights.0.iter().enumerate() {
         let position = Vec3::from(light.position);
-        let selected = editor.selection.target == Some(index);
+        let selected = editor.selected == Some(index);
         let colour = if selected && editor.moving {
             Color::srgb(1.0, 0.45, 0.9)
         } else {

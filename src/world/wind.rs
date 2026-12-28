@@ -1,5 +1,6 @@
-//! What stands still in the breeze: foliage, flags and banners move by default. The shader (`render/sway.wesl`, `bevy_pbr` patch) moves every mesh with
-//! the sway attribute unless its [`MeshTag`] is 1: here, the materials tagged no sway (`data/no_sway.json`).
+//! What stands still in the breeze: foliage, flags and banners move by default. The shader (`render/sway.wesl`,
+//! `bevy_pbr` patch) moves every mesh with the sway attribute unless its [`MeshTag`] is 1: here, the materials tagged
+//! no sway (`data/tags/no_sway.json`).
 
 use bevy::{mesh::MeshTag, prelude::*};
 

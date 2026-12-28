@@ -1,8 +1,10 @@
-//! Surface inspection in free camera (published builds can't turn it on, see `crate::DEV`): a crosshair, and a readout of the surface
-//! under it, outlined (object bounds, mesh wireframe, hit triangle). Tab opens the debug menu (see [`menu`]), which
-//! lists the modes, and closes the active one; report, tagging and zone mode also have keys, which toggle them. The drone and spawn selection turn inspection off.
+//! Surface inspection in free camera (published builds can't turn it on, see `crate::DEV`): a crosshair, and a readout
+//! of the surface under it, outlined (object bounds, mesh wireframe, hit triangle). Tab opens the debug menu (see
+//! [`menu`]), which lists the modes, and closes the active one; report, tagging and zone mode also have keys, which
+//! toggle them. The drone and spawn selection turn inspection off.
 //! - reports of surfaces and views (X, or `THPG_REPORT=1`, which starts there), see [`report`];
-//! - tagging mode (C): material tags (no collision, wires, emissive, no GI occlusion, no sway, no shadow), see [`tagging`];
+//! - tagging mode (C): material tags (no collision, wires, emissive, no GI occlusion, no sway, no shadow), see
+//!   [`tagging`];
 //! - rebuilt normals: meshes with normals rebuilt from geometry are purple;
 //! - portal editor: create and edit portal pairs, upright or flat, see [`portals`];
 //! - light editor: lamps for the baked lighting, see [`lights`];
@@ -26,7 +28,6 @@ use bevy::{
     camera::primitives::Aabb,
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     gltf::GltfMaterialName,
-    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
     prelude::*,
     shape::Aabb3d,
     text::FontSize,
@@ -36,8 +37,8 @@ use crate::{
     fpv::drone::CamMode,
     render::gi::{GiSuppressed, LightsHeld},
     world::{
-        self, ShadowProxy, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights,
-        portals::Portals, spawns::Spawns, water_sounds::WaterSounds,
+        self, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights, portals::Portals,
+        spawns::Spawns, water_sounds::WaterSounds,
     },
 };
 
@@ -76,17 +77,21 @@ pub fn plugin(app: &mut App) {
                 lights::edit
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Lights)),
-                lights::draw.after(lights::edit),
+                lights::draw
+                    .after(lights::edit)
+                    .run_if(in_mode(Mode::Lights)),
                 sounds::edit
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Sounds)),
-                sounds::draw.after(sounds::edit),
+                sounds::draw
+                    .after(sounds::edit)
+                    .run_if(in_mode(Mode::Sounds)),
                 water::text_entry,
                 water::edit
                     .after(water::text_entry)
                     .run_if(crate::ui::menu::controls_active.or_else(water_typing))
                     .run_if(in_mode(Mode::Water)),
-                water::draw.after(water::edit),
+                water::draw.after(water::edit).run_if(in_mode(Mode::Water)),
                 spawns::edit
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(in_mode(Mode::Spawns)),
@@ -97,7 +102,7 @@ pub fn plugin(app: &mut App) {
                     .in_set(Probe)
                     .run_if(crate::ui::menu::controls_active)
                     .run_if(inspects_surface),
-                highlight.after(report::text_entry).run_if(inspects_surface),
+                highlight.run_if(inspects_surface),
                 gi_holds,
             ),
         )
@@ -116,11 +121,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Last,
             (
-                select::save_edits(Portals::save),
-                select::save_edits(Lights::save),
-                select::save_edits(SoundBoxes::save),
-                select::save_edits(WaterSounds::save),
-                select::save_edits(Spawns::save),
+                select::save_edits::<Portals>,
+                select::save_edits::<Lights>,
+                select::save_edits::<SoundBoxes>,
+                select::save_edits::<WaterSounds>,
+                select::save_edits::<Spawns>,
             )
                 .before(crate::fpv::terminate),
         )
@@ -194,10 +199,10 @@ impl Mode {
     fn header(self) -> &'static str {
         match self {
             Mode::Report => {
-                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  F / Tab close"
+                "REPORT MODE  1 texture/material  2 object  3 view  4 GI on/off  X / Tab close"
             }
             Mode::Tagging => {
-                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  6 toggle shadow  T / Tab close"
+                "TAGGING MODE  1 toggle collision  2 toggle wire  3 emissive high/low/off  4 toggle GI occlusion  5 toggle sway  6 toggle shadow  C / Tab close"
             }
             Mode::Normals => "REBUILT NORMALS  purple: rebuilt meshes  Tab close",
             Mode::Portals => {
@@ -251,7 +256,7 @@ fn in_mode(mode: Mode) -> impl Fn(Res<Inspect>) -> bool {
 #[derive(Resource)]
 pub(crate) struct Inspect {
     mode: Option<Mode>,
-    editor: portals::Editor,
+    portals: portals::Editor,
     lights: lights::Editor,
     sounds: sounds::Editor,
     water: water::Editor,
@@ -267,27 +272,10 @@ impl Inspect {
     pub(crate) fn active(&self) -> bool {
         self.mode.is_some()
     }
-}
 
-impl Default for Inspect {
-    fn default() -> Self {
-        Self {
-            mode: starts_in_report().then_some(Mode::Report),
-            editor: default(),
-            lights: default(),
-            sounds: default(),
-            water: default(),
-            hide_gi: starts_in_report(),
-            target: None,
-            status: String::new(),
-        }
-    }
-}
-
-impl Inspect {
     /// An editor has the movement keys.
     pub fn moving_something(&self) -> bool {
-        self.editor.active() || self.lights.moving()
+        self.portals.active() || self.lights.moving()
     }
 
     fn set_mode(&mut self, mode: Option<Mode>) {
@@ -297,6 +285,21 @@ impl Inspect {
                 hide_gi: mode == Some(Mode::Report),
                 ..Self::default()
             };
+        }
+    }
+}
+
+impl Default for Inspect {
+    fn default() -> Self {
+        Self {
+            mode: starts_in_report().then_some(Mode::Report),
+            portals: default(),
+            lights: default(),
+            sounds: default(),
+            water: default(),
+            hide_gi: starts_in_report(),
+            target: None,
+            status: String::new(),
         }
     }
 }
@@ -437,29 +440,16 @@ fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>
 /// Finds the target and writes the readout.
 fn probe(
     mut inspect: ResMut<Inspect>,
-    mut ray_cast: MeshRayCast,
-    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf), Without<ShadowProxy>>,
+    mut crosshair: select::Crosshair,
+    camera: Single<&Transform, With<Camera3d>>,
+    meshes: Query<(&ZoneMesh, Option<&GltfMaterialName>, &ChildOf)>,
     parents: Query<(Option<&Name>, Option<&ChildOf>, Option<&ZoneName>)>,
     mut text: Single<&mut Text, With<Readout>>,
     tags: tagging::MaterialTags,
 ) {
     let Some(mode) = inspect.mode else { return };
-    let (camera, transform) = *camera;
-    let Some(size) = camera.logical_viewport_size() else {
-        return;
-    };
-    let Ok(ray) = camera.viewport_to_world(transform, size / 2.0) else {
-        return;
-    };
-    let filter = |e: Entity| meshes.contains(e);
-    let settings = MeshRayCastSettings::default()
-        // Hidden zones stay extracted for pipeline warmup. Pick only shown geometry.
-        .with_visibility(RayCastVisibility::Visible)
-        .with_filter(&filter);
-    let hits = ray_cast.cast_ray(ray, &settings);
-    inspect.target = hits.first().and_then(|(entity, hit)| {
-        let (zone_mesh, material, child_of) = meshes.get(*entity).ok()?;
+    inspect.target = crosshair.hit(&camera).and_then(|(entity, hit)| {
+        let (zone_mesh, material, child_of) = meshes.get(entity).ok()?;
         // primitive -> glTF node (named by the object's node checksum) -> ... -> zone scene root
         let node = child_of.parent();
         let object = parents
@@ -476,7 +466,7 @@ fn probe(
             e = up?.parent();
         };
         Some(Target {
-            entity: *entity,
+            entity,
             node,
             zone,
             lod: zone_mesh.lod,
@@ -530,9 +520,8 @@ fn highlight(
     primitives: Query<(&Mesh3d, &GlobalTransform, &Aabb)>,
     children: Query<&Children>,
     meshes: Res<Assets<Mesh>>,
-    shot: Res<report::PendingShot>,
 ) {
-    let Some(t) = inspect.target.as_ref().filter(|_| !shot.taking()) else {
+    let Some(t) = &inspect.target else {
         return;
     };
     let corners = |aabb: &Aabb, tf: &GlobalTransform| -> [Vec3; 8] {

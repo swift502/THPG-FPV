@@ -1,5 +1,5 @@
-//! The hand-picked lists of the game's objects, materials and shaders the converter treats specially: `data/*.json`,
-//! built into the exe. Ids are the 8-digit hex checksums reports show.
+//! The hand-picked lists of the game's objects, materials and shaders the converter treats specially:
+//! `data/convert/*.json`, built into the exe. Ids are the 8-digit hex checksums reports show.
 
 use std::{
     borrow::Borrow,
@@ -138,7 +138,7 @@ pub struct Cloth {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RebuiltNormals {
-    pub objects: PerZone<HashSet<Key>>,
+    pub objects: PerZone<Keys>,
     /// (owner, material) pairs, for objects that also hold unrelated geometry.
     pub parts: HashSet<(Key, Key)>,
 }
@@ -159,12 +159,12 @@ pub struct Lists {
 }
 
 fn parse<T: DeserializeOwned>(file: &str, json: &str) -> T {
-    serde_json::from_str(json).unwrap_or_else(|e| panic!("data/{file}: {e}"))
+    serde_json::from_str(json).unwrap_or_else(|e| panic!("data/convert/{file}: {e}"))
 }
 
 macro_rules! list {
     ($file:literal) => {
-        parse($file, include_str!(concat!("../../data/", $file)))
+        parse($file, include_str!(concat!("../../data/convert/", $file)))
     };
 }
 

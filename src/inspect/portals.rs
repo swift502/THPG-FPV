@@ -1,11 +1,9 @@
-//! The nearest end is selected. 1–3 edit, 4 places each end, 5 toggles one-way travel and 6 deletes the pair.
+//! The portal editor. The nearest end is selected. 1–3 edit, 4 places each end, 5 toggles one-way travel and 6 deletes
+//! the pair.
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
-use super::{
-    Inspect, Mode, Readout,
-    select::{self, Selection},
-};
+use super::{Inspect, Mode, Readout, select};
 use crate::world::{
     portals::{End, Link, Portals},
     zones::{CellGrid, Segments},
@@ -17,7 +15,7 @@ const COLOURS: [Color; 2] = [Color::srgb(0.1, 0.9, 1.0), Color::srgb(1.0, 0.45, 
 #[derive(Default)]
 pub(super) struct Editor {
     /// Ends are numbered pair * 2 + side.
-    selection: Selection,
+    selected: Option<usize>,
     tool: Option<Tool>,
     entrance: Option<End>,
 }
@@ -29,14 +27,14 @@ impl Editor {
 
     /// The selected pair and side.
     fn target(&self) -> Option<(usize, usize)> {
-        self.selection.target.map(|end| (end / 2, end % 2))
+        self.selected.map(|end| (end / 2, end % 2))
     }
 
     /// Only a completed pair changes the world or triggers a save.
     fn place(&mut self, end: End) -> Option<Link> {
         self.tool = None;
         if let Some(entrance) = self.entrance.take() {
-            self.selection.clear();
+            self.selected = None;
             Some(Link {
                 size: NEW_SIZE,
                 one_way: false,
@@ -73,7 +71,7 @@ pub(super) fn select(
     zones: Res<CellGrid>,
     segments: Res<Segments>,
 ) {
-    let editor = &mut inspect.editor;
+    let editor = &mut inspect.portals;
     if keys.just_pressed(KeyCode::Digit4) {
         let pose = placement(&camera);
         let Some(zone) = zones.at(pose.translation) else {
@@ -105,16 +103,15 @@ pub(super) fn select(
     }
     if !editor.active() {
         let ends = portals.0.iter().flat_map(|link| &link.ends);
-        editor
-            .selection
-            .update(ends.map(|end| end.position.into()), camera.translation);
+        let positions = ends.map(|end| end.position.into());
+        editor.selected = select::nearest(positions, camera.translation);
     }
     let Some((index, _)) = editor.target() else {
         return;
     };
     if keys.just_pressed(KeyCode::Digit6) {
         portals.0.remove(index);
-        editor.selection.clear();
+        editor.selected = None;
         editor.tool = None;
         return;
     }
@@ -157,17 +154,16 @@ pub(super) fn edit(
     zones: Res<CellGrid>,
     segments: Res<Segments>,
 ) {
-    let header = Mode::Portals.header();
-    let editor = &inspect.editor;
+    let editor = &inspect.portals;
     if let Some(a) = &editor.entrance {
         text.0 = format!(
-            "PORTALS   Entrance placed in {}   Fly to the exit   4 Place exit   P Cancel\n{}",
+            "PORTALS   Entrance placed in {}   Fly to the exit   4 Place exit   Tab Cancel\n{}",
             a.zone, inspect.status
         );
         return;
     }
     let Some((index, side)) = editor.target() else {
-        text.0 = format!("{header}\n4 Place entrance 4 m ahead\n{}", inspect.status);
+        text.0 = Mode::Portals.readout("4 Place entrance 4 m ahead", &inspect.status);
         return;
     };
     if editor.tool == Some(Tool::Rotate)
@@ -215,8 +211,8 @@ pub(super) fn edit(
         (false, 0) => "A",
         (false, _) => "B",
     };
-    text.0 = format!(
-        "{header}\nPair {}   {direction}   A {}   B {}   Selected {role}   {:.3} m square   {}\nXYZ  {x:.3}  {y:.3}  {z:.3}     Yaw {:.2}°\n{help}",
+    let mut line = format!(
+        "Pair {}   {direction}   A {}   B {}   Selected {role}   {:.3} m square   {}\nXYZ  {x:.3}  {y:.3}  {z:.3}     Yaw {:.2}°\n{help}",
         index + 1,
         link.ends[0].zone,
         link.ends[1].zone,
@@ -225,11 +221,9 @@ pub(super) fn edit(
         end.yaw,
     );
     if editor.active() {
-        text.0.push_str("   Shift fine");
+        line.push_str("   Shift fine");
     }
-    if !inspect.status.is_empty() {
-        text.0.push_str(&format!("\n{}", inspect.status));
-    }
+    text.0 = Mode::Portals.readout(&line, &inspect.status);
 }
 
 /// Share one two-sided quad and two translucent materials across all editor previews.
@@ -277,7 +271,7 @@ pub(super) fn draw(
         }
         return;
     }
-    let editor = &inspect.editor;
+    let editor = &inspect.portals;
     let draft = editor
         .entrance
         .as_ref()

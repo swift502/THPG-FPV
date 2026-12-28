@@ -108,7 +108,8 @@ fn mp3_frames(data: &[u8]) -> Vec<u8> {
         let layer = (h >> 17) & 3;
         let bitrate = ((h >> 12) & 15) as usize;
         let rate = ((h >> 10) & 3) as usize;
-        if h >> 21 != 0x7FF || version == 1 || layer != 1 || bitrate % 15 == 0 || rate == 3 {
+        if h >> 21 != 0x7FF || version == 1 || layer != 1 || bitrate.is_multiple_of(15) || rate == 3
+        {
             at += 1;
             continue;
         }

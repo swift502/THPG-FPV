@@ -1,5 +1,5 @@
-//! Materials tagged [`Emissive`] or [`LowEmissive`] glow in their own colour. The surface itself always looks as bright as the low
-//! strength; the tag's own strength only goes into the lightmap.
+//! Materials tagged [`Emissive`] or [`LowEmissive`] glow in their own colour. The surface itself always looks as bright
+//! as the low strength; the tag's own strength only goes into the lightmap.
 
 use std::collections::{HashMap, HashSet};
 

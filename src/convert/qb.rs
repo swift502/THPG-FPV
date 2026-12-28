@@ -46,7 +46,7 @@ pub struct Struct {
 }
 
 impl Value {
-    /// The value as a checksum or integer key (Python compares both as ints).
+    /// The value as a checksum or integer key.
     pub fn key(&self) -> Option<u32> {
         match *self {
             Value::Key(k) => Some(k),
@@ -83,18 +83,6 @@ pub struct Qb {
 }
 
 impl Qb {
-    /// The global struct `name` out of an archive of many QB files (`QB.PAB`), found by its header. A file's offsets
-    /// count from its start, 0x1C before its first global.
-    pub fn archived_struct(archive: &[u8], name: u32) -> Option<Struct> {
-        let header = (u64::from(0x0020_0A00_u32) << 32 | u64::from(name)).to_be_bytes();
-        let file = &archive[memchr::memmem::find(archive, &header)?.checked_sub(0x1C)?..];
-        let p = be32(file, 0x1C + 12) as usize;
-        match (Reader { d: file }).value(T_STRUCT, p).ok()? {
-            (Value::Struct(s), _) => Some(s),
-            _ => None,
-        }
-    }
-
     pub fn parse(data: &[u8]) -> Result<Self, String> {
         let r = Reader { d: data };
         let mut globals = HashMap::new();

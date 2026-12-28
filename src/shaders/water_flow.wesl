@@ -1,9 +1,10 @@
 // Flowing water (water.rs `FlowMaterial`): the game's water shaders on sloped and small water (fountains, falls,
 // puddles). Transmissive, so it reads the scene behind (as the game's WaterCubeRefraction does); blended by vertex
 // alpha only (the sheets' soft edges). Per pixel:
-//   normal: the game's normal map sampled twice on UV 0, each scrolling at its velocity (UV per second, its sign picked so the pattern runs downhill) and
-//     bent by the flow map (UV 1, if any) times the offset scale, the two slopes weighted by their bumps (softly
-//     limited, and scaled by SLOPE: some bumps are 2, far steeper than the game draws);
+//   normal: the game's normal map sampled twice on UV 0, each scrolling at its velocity (UV per second, its sign
+//     picked so the pattern runs downhill) and bent by the flow map (UV 1, if any) times the offset scale, the two
+//     slopes weighted by their bumps (softly limited, and scaled by SLOPE: some bumps are 2, far steeper than the
+//     game draws);
 //   body: clear shallow water: the scene behind, offset by the normal and barely tinted (TINT); the game's colours
 //     and alpha are unused;
 //   reflection: Bevy's lighting (sky, sun glints), under a roof the lightmap's light instead of the sky; screen-space
@@ -38,10 +39,6 @@ struct FlowParams {
     flow: vec4<f32>,
     // bump of each sample, flow map offset scale, flow map present (1) / absent (0)
     bump: vec4<f32>,
-    // facing colour (rgb), alpha
-    facing: vec4<f32>,
-    // grazing colour (rgb), unused
-    grazing: vec4<f32>,
     // screen-space reflections on (1) / off (0), sign of the velocities on level parts (water.rs `level_reversed`)
     ssr: vec4<f32>,
 }
@@ -52,8 +49,8 @@ struct FlowParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var flow_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var flow_sampler: sampler;
 
-// exactly the material's (0.16 * reflectance^2): under a roof the sky is so much brighter than the room that 2% too much
-// taken off tints the water
+// exactly the material's (0.16 * reflectance^2): under a roof the sky is so much brighter than the room that 2% too
+// much taken off tints the water
 const F0: f32 = 0.0196;
 const ROUGHNESS: f32 = 0.1;
 // clear shallow water: the bed shows through, barely tinted
@@ -80,7 +77,7 @@ fn perturb_normal(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>,
     return normalize(mat3x3<f32>(t * s, b * s, n) * tn);
 }
 
-// Sign for a UV velocity so the scrolled pattern runs downhill: sampling at uv + vel?t moves it along -vel. On
+// Sign for a UV velocity so the scrolled pattern runs downhill: sampling at uv + vel·t moves it along -vel. On
 // level water and across slopes, the sign most of the mesh's slopes have, so a pool flows on from its fall.
 fn downhill(vel: vec2<f32>, du: vec3<f32>, dv: vec3<f32>) -> f32 {
     let lu = length(du);

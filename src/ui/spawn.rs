@@ -1,7 +1,8 @@
 //! Spawn selection, where the app starts: the camera shows a segment from its view point, with arrows to the other
-//! segments that have spawn data (`data/spawns.json`) and a mark for each, which the Left and Right keys also step through, and a Spawn button (or Space), which flies the drone from it. Without any
-//! spawn data it logs an error and leaves for the free camera at the origin. The segment shown is saved to `config.ini`
-//! and shown again at the next launch.
+//! segments that have spawn data (`data/world/spawns.json`) and a mark for each, which the Left and Right keys also
+//! step through, and a Spawn button (or Space), which flies the drone from it. Without any spawn data it logs an error
+//! and leaves for the free camera at the origin. The segment shown is saved to `config.ini` and shown again at the next
+//! launch.
 
 use bevy::{
     camera_controller::free_camera::FreeCameraState,
@@ -212,15 +213,14 @@ fn save(selected: Res<Selected>) {
 fn show(
     selected: Res<Selected>,
     spawns: Res<Spawns>,
-    mut label: Query<&mut Text, With<ZoneLabel>>,
+    mut label: Query<(Entity, &mut Text), With<ZoneLabel>>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mut shown: Local<Option<Entity>>,
-    labels: Query<Entity, With<ZoneLabel>>,
     pips: Query<Entity, With<Pips>>,
     mut commands: Commands,
 ) {
     // the label spawns a frame after the selection is set
-    let entity = labels.iter().next();
+    let entity = label.iter().next().map(|(entity, _)| entity);
     if !selected.is_changed() && *shown == entity {
         return;
     }
@@ -228,14 +228,8 @@ fn show(
     if let Some(view) = spawns.0.get(&selected.0).and_then(|e| e.view) {
         **camera = view.camera();
     }
-    for mut text in &mut label {
-        let mut name = selected
-            .0
-            .trim_start_matches("Z_")
-            .replace('_', " ")
-            .to_lowercase();
-        name.make_ascii_uppercase();
-        text.0 = name;
+    for (_, mut text) in &mut label {
+        text.0 = selected.0.trim_start_matches("Z_").replace('_', " ");
     }
     for row in &pips {
         commands
@@ -270,9 +264,8 @@ impl Selected {
             self.0 = zones[(at + step) % zones.len()].to_owned();
         }
     }
-}
 
-impl Selected {
+    /// Flies the drone from the segment shown.
     fn spawn(&self, spawns: &Spawns, launch: &mut Launch, mode: &mut NextState<CamMode>) {
         if let Some(spawn) = spawns.0.get(&self.0).and_then(|e| e.spawn) {
             launch.at(spawn.position.into(), spawn.yaw.to_radians());

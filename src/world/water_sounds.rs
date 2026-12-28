@@ -18,7 +18,12 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{fpv::audio::AudioSettings, paths, screenshot::ScreenshotRequest};
+use crate::{
+    data_file,
+    fpv::audio::AudioSettings,
+    paths::{Data, DataFile},
+    screenshot::ScreenshotRequest,
+};
 
 /// A loop's gain at its centre at full volume.
 const MAX_GAIN: f32 = 0.2;
@@ -50,16 +55,8 @@ pub struct WaterSound {
 #[derive(Resource, Serialize, Deserialize)]
 pub struct WaterSounds(pub Vec<WaterSound>);
 
-impl WaterSounds {
-    const FILE: &str = "water_sounds.json";
-
-    fn load() -> Self {
-        paths::read_json(Self::FILE, include_bytes!("../../data/water_sounds.json"))
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        paths::write_json(Self::FILE, self)
-    }
+impl Data for WaterSounds {
+    const FILE: DataFile = data_file!("world/water_sounds.json");
 }
 
 pub fn plugin(app: &mut App) {

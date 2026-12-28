@@ -1,13 +1,16 @@
-//! Flags and banners (`data/cloth.json`): what the app's breeze (`sway.wesl`, glTF attribute `_SWAY`) needs at each of
-//! their vertices, the game's own: how far it moves along the sheet's horizontal normal (x, z) and the wave running
-//! over the sheet, as radians per metre along its horizontal axis and upwards. A sheet is held still at a flag's hoist
-//! (the top edge for a hung one) and along a banner's top. Tall banners don't ripple: they swing, and get how far
-//! down each vertex is instead of the wave.
+//! Flags and banners (`data/convert/cloth.json`): what the app's breeze (`sway.wesl`, glTF attribute `_SWAY`) needs at
+//! each of their vertices, the game's own: how far it moves along the sheet's horizontal normal (x, z) and the wave
+//! running over the sheet, as radians per metre along its horizontal axis and upwards. A sheet is held still at a
+//! flag's hoist (the top edge for a hung one) and along a banner's top. Tall banners don't ripple: they swing, and get
+//! how far down each vertex is instead of the wave.
 
 use std::collections::HashMap;
 
 use super::mesh::MeshData;
-use crate::convert::lists;
+use crate::convert::{
+    geometry::{self, Bounds, Vec3, bounds, connected_vertices, dot, length, sub},
+    lists,
+};
 
 /// Pieces this close (metres) are one sheet: its two faces and seams.
 const JOIN: f64 = 0.25;
@@ -56,42 +59,19 @@ pub fn sway(mesh: &MeshData) -> Option<Vec<f32>> {
     Some(sway)
 }
 
-fn point(mesh: &MeshData, v: usize) -> [f64; 3] {
-    std::array::from_fn(|k| mesh.p[3 * v + k])
+fn point(mesh: &MeshData, v: usize) -> Vec3 {
+    geometry::point(&mesh.p, v)
 }
 
 /// The vertices of each sheet: connected pieces whose bounds touch.
 fn sheets(mesh: &MeshData) -> Vec<Vec<usize>> {
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    let n = mesh.p.len() / 3;
-    let mut parent: Vec<usize> = (0..n).collect();
-    let mut used = vec![false; n];
-    for &[a, b, c] in mesh.idx.as_chunks::<3>().0 {
-        for v in [b, c] {
-            let (x, y) = (find(&mut parent, a as usize), find(&mut parent, v as usize));
-            parent[x] = y;
-        }
-        for v in [a, b, c] {
-            used[v as usize] = true;
-        }
-    }
-    let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
-    for v in (0..n).filter(|&v| used[v]) {
-        pieces.entry(find(&mut parent, v)).or_default().push(v);
-    }
-    let mut pieces: Vec<Vec<usize>> = pieces.into_values().collect();
-    pieces.sort_by_key(|p| p[0]);
+    let extent = |verts: &[usize]| -> Bounds { bounds(verts.iter().map(|&v| point(mesh, v))) };
+    let pieces = connected_vertices(mesh.p.len() / 3, mesh.idx.as_chunks().0);
     let mut sheets: Vec<Vec<usize>> = Vec::new();
     for mut piece in pieces {
         let mut i = 0;
         while i < sheets.len() {
-            let (a, b) = (bounds(mesh, &piece), bounds(mesh, &sheets[i]));
+            let (a, b) = (extent(&piece), extent(&sheets[i]));
             if (0..3).all(|k| a.0[k] <= b.1[k] + JOIN && b.0[k] <= a.1[k] + JOIN) {
                 piece.extend(sheets.swap_remove(i));
                 // the grown sheet may now touch ones already passed
@@ -103,17 +83,6 @@ fn sheets(mesh: &MeshData) -> Vec<Vec<usize>> {
         sheets.push(piece);
     }
     sheets
-}
-
-fn bounds(mesh: &MeshData, verts: &[usize]) -> ([f64; 3], [f64; 3]) {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for &v in verts {
-        for (k, x) in point(mesh, v).into_iter().enumerate() {
-            lo[k] = lo[k].min(x);
-            hi[k] = hi[k].max(x);
-        }
-    }
-    (lo, hi)
 }
 
 /// The range of `f` over the vertices.
@@ -133,7 +102,7 @@ const WRAPPED: f64 = 0.1;
 
 /// Writes a sheet's `_SWAY`.
 fn motion(mesh: &MeshData, verts: &[usize], kind: Kind, sway: &mut [f32]) {
-    let mean = |verts: &[usize]| -> [f64; 3] {
+    let mean = |verts: &[usize]| -> Vec3 {
         std::array::from_fn(|k| {
             verts.iter().map(|&v| mesh.p[3 * v + k]).sum::<f64>() / verts.len().max(1) as f64
         })
@@ -153,7 +122,7 @@ fn motion(mesh: &MeshData, verts: &[usize], kind: Kind, sway: &mut [f32]) {
     let normal = [hz, -hx];
 
     // where the sheet is held: 0 there, 1 at its freest
-    let (held, travel, length): (Box<dyn Fn(usize) -> f64>, [f64; 3], f64) = match kind {
+    let (held, travel, length): (Box<dyn Fn(usize) -> f64>, Vec3, f64) = match kind {
         Kind::Flag => {
             let (lo, hi) = range(verts, |v| f64::from(mesh.t0[2 * v]));
             let along = move |v: usize| (f64::from(mesh.t0[2 * v]) - lo) / (hi - lo).max(1e-6);
@@ -166,13 +135,10 @@ fn motion(mesh: &MeshData, verts: &[usize], kind: Kind, sway: &mut [f32]) {
                 mean(&edge)
             };
             let (hoist, fly) = (end(0.0), end(1.0));
-            let d: [f64; 3] = std::array::from_fn(|k| fly[k] - hoist[k]);
-            let len = d.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-6);
+            let d = sub(fly, hoist);
+            let len = length(d).max(1e-6);
             let travel = d.map(|x| x / len);
-            let (near, far) = range(verts, |v| {
-                let p = point(mesh, v);
-                (0..3).map(|k| p[k] * travel[k]).sum()
-            });
+            let (near, far) = range(verts, |v| dot(point(mesh, v), travel));
             (Box::new(along), travel, far - near)
         }
         Kind::HungFlag => {

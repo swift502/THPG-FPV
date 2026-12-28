@@ -1,5 +1,5 @@
-//! The debug menu (Tab): every inspection mode as a button, with its key if it has one. It opens only with no mode on; a
-//! click turns one on and closes the menu.
+//! The debug menu (Tab): every inspection mode as a button, with its key if it has one. It opens only with no mode on;
+//! a click turns one on and closes the menu.
 
 use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
 

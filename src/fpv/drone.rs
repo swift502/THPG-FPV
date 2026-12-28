@@ -3,12 +3,12 @@
 //! (`ui::spawn`), and M returns to it. Space switches between the free camera and the drone; R respawns it at its
 //! launch point.
 //!
-//! The world collides as static triangles: every full-detail zone's meshes, minus tunnel shells, the
-//! [`NoCollision`] materials and, with the menu's Wire collision off, the [`Wire`] ones, handed to libfpv
-//! on a worker thread whenever they change (loading takes about a second per million triangles). Each world
-//! segment has its own material, switched off while [`crate::world::zones`] has the segment off. The drone launches
-//! from the chosen spawn point, or else from the ground under the camera, and the camera rides on it with libfpv's FPV camera. Portal exits are centred
-//! after each pass.
+//! The world collides as static triangles: every full-detail zone's meshes, minus tunnel shells, the [`NoCollision`]
+//! materials and, with the menu's Wire collision off, the [`Wire`] ones, handed to libfpv on a worker thread whenever
+//! they change (loading takes about a second per million triangles). Each world segment has its own material, switched
+//! off while [`crate::world::zones`] has the segment off. The drone launches from the chosen spawn point, or else from
+//! the ground under the camera, and the camera rides on it with libfpv's FPV camera. After each tick,
+//! `pass_portal` moves a drone that crossed a portal ([`crate::world::portals`]) to the exit.
 
 use std::{
     collections::HashMap,

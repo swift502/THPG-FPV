@@ -1,8 +1,7 @@
-//! The ambient loop where the camera is: that of the first sound box around it (`sound_boxes.json`,
-//! drawn in `inspect::sounds`), else its segment's (`ambience.json`). Crossfaded when that
-//! changes, except in spawn selection, whose fade takes [`SPAWN_FADE`]. Plays in the pause menu too, so its volume slider can be
-//! heard.
-//! Silent in screenshot runs.
+//! The ambient loop where the camera is: that of the first sound box around it (`sound_boxes.json`, drawn in
+//! `inspect::sounds`), else its segment's (`ambience.json`). Crossfaded when that changes, except in spawn selection,
+//! whose fade takes [`SPAWN_FADE`]. Plays in the pause menu too, so its volume slider can be heard. Silent in
+//! screenshot runs.
 
 use std::collections::HashMap;
 
@@ -14,8 +13,9 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    data_file,
     fpv::{audio::AudioSettings, drone::CamMode},
-    paths,
+    paths::{self, Data, DataFile},
     screenshot::ScreenshotRequest,
     world::zones::{CurrentZone, Segments},
 };
@@ -59,17 +59,11 @@ impl SoundBox {
 #[derive(Resource, Serialize, Deserialize)]
 pub struct SoundBoxes(pub Vec<SoundBox>);
 
+impl Data for SoundBoxes {
+    const FILE: DataFile = data_file!("world/sound_boxes.json");
+}
+
 impl SoundBoxes {
-    const FILE: &str = "sound_boxes.json";
-
-    fn load() -> Self {
-        paths::read_json(Self::FILE, include_bytes!("../../data/sound_boxes.json"))
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        paths::write_json(Self::FILE, self)
-    }
-
     /// The first box around `p`.
     pub fn at(&self, p: Vec3) -> Option<usize> {
         self.0.iter().position(|b| b.contains(p))
@@ -83,8 +77,7 @@ struct Loops(HashMap<String, String>);
 
 impl Loops {
     fn load() -> Self {
-        let loops: HashMap<String, String> =
-            paths::read_json("ambience.json", include_bytes!("../../data/ambience.json"));
+        let loops: HashMap<String, String> = data_file!("world/ambience.json").load();
         let dir = paths::assets().join("sounds").join("ambience");
         for (segment, sound) in &loops {
             if !dir.join(format!("{sound}.mp3")).is_file() {

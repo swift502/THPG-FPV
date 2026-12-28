@@ -1,5 +1,5 @@
 //! Which map meshes cast live sun shadows: all the ones that did, except materials tagged no shadow
-//! (`data/no_shadow.json`).
+//! (`data/tags/no_shadow.json`).
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
