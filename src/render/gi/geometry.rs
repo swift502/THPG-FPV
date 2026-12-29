@@ -8,7 +8,7 @@ use bevy::{
 };
 
 use super::albedo::{self, TextureMeans};
-use crate::render::water::FlowMaterial;
+use crate::render::{puddles::Puddle, water::FlowMaterial};
 use crate::world::{
     MapMaterials, MapSurface, SceneMeshes, ZoneMesh, ZoneName,
     tags::{Emissive, LowEmissive, NoGiOcclusion, Tagged},
@@ -80,7 +80,7 @@ pub(super) struct Surface {
 pub(super) struct RayScene<'w, 's> {
     geometry: Res<'w, Geometry>,
     surfaces: Query<'w, 's, &'static MapSurface>,
-    flowing: Query<'w, 's, (), With<MeshMaterial3d<FlowMaterial>>>,
+    lit_water: Query<'w, 's, (), Or<(With<MeshMaterial3d<FlowMaterial>>, With<Puddle>)>>,
     materials: MapMaterials<'w>,
     emissive: Res<'w, Tagged<Emissive>>,
     low_emissive: Res<'w, Tagged<LowEmissive>>,
@@ -118,9 +118,9 @@ impl RayScene<'_, '_> {
                     continue;
                 }
                 let Ok(surface) = self.surfaces.get(placement.entity) else {
-                    // Water has no surface. Sloped water only receives (its shader reads the sky visibility); still
-                    // water, far larger, stays out of the atlas.
-                    if !lod && self.flowing.contains(placement.entity) {
+                    // Water has no surface. Sloped water and puddles only receive; other still water, far larger,
+                    // stays out of the atlas.
+                    if !lod && self.lit_water.contains(placement.entity) {
                         ready.push((placement, mesh, Vec3::ZERO, Vec4::ZERO, false));
                     }
                     continue;

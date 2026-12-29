@@ -75,6 +75,18 @@ impl Texture {
         std::array::from_fn(|c| self.channel_mean(c) / 255.0)
     }
 
+    /// Mean linear RGB of the texels a cut-out keeps (alpha at least half).
+    pub fn cutout_colour(&self) -> [f64; 3] {
+        let (mut sum, mut count) = ([0.0; 3], 0);
+        for px in self.pixels().iter().filter(|p| p[3] >= 128) {
+            for (s, &v) in sum.iter_mut().zip(px) {
+                *s += f64::from(srgb_to_linear(f32::from(v) / 255.0));
+            }
+            count += 1;
+        }
+        sum.map(|s| s / f64::from(count.max(1)))
+    }
+
     /// A small flat-colour texture (32×32 white or grey) that fills a slot without adding detail. Alpha must be flat
     /// too: a flat colour with a shaped alpha is a cut-out (the museum's black strips).
     pub fn placeholder(&self) -> bool {

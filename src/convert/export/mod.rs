@@ -23,7 +23,8 @@ use super::{
     geometry::{Bounds, Vec3, bounds, centre, point, sub},
     gltf::Gltf,
     io_error,
-    pak::{first_of, pak_files, qbkey},
+    lists::{self, Faces},
+    pak::Archive,
     recipes::{self, Recipes},
     rules::{Instance, Var, ZoneObjects},
     scene::{self, Material, SceneObject},
@@ -48,15 +49,9 @@ pub fn global_textures(data_dir: &Path) -> Textures {
     let pak = data_dir.join("PAK");
     let mut out = Textures::new();
     for name in ["GLOBAL_ENV_TEX", "GLOBAL_AD_TEX"] {
-        let files = pak_files(&pak.join(format!("{name}.PAK.PS3")));
-        let vram = pak_files(&pak.join(format!("{name}_VRAM.PAK.PS3")));
-        let tex = files.get(&qbkey(".tex")).map_or(&[][..], Vec::as_slice);
-        let tvx = first_of(&[(&vram, qbkey(".tvx")), (&files, qbkey(".tvx"))]);
-        out.extend(
-            tx::load_textures(tex, tvx)
-                .into_iter()
-                .map(|(k, t)| (k, Arc::new(t))),
-        );
+        let archive = Archive::load(&pak, name);
+        let textures = tx::load_textures(archive.file(".tex").unwrap_or(&[]), archive.data(".tvx"));
+        out.extend(textures.into_iter().map(|(k, t)| (k, Arc::new(t))));
     }
     out
 }
@@ -69,12 +64,25 @@ struct ObjectMeshes {
     var: Option<Var>,
 }
 
+/// Master objects' meshes by owner, in scene order.
+type Masters = IndexMap<u32, Vec<MeshData>>;
+
+/// Placed props whose masters are in another archive than the zone's (see `street` and `models`).
+pub struct Props<'a> {
+    pub archive: &'a Archive,
+    pub instances: Vec<Instance>,
+    /// Never glossy: the signals are blended and have an environment map, as glass does, but are opaque, and their
+    /// flat faces would glare white in the sun.
+    pub matte: bool,
+}
+
 /// One scene (a zone or its LOD shell) on its way to a .glb.
 pub struct SceneExport<'a> {
     scv: &'a [u8],
     objects: Vec<SceneObject>,
     materials: HashMap<u32, Material>,
     textures: Textures,
+    global_textures: &'a Textures,
     /// World maps (baked lighting atlases).
     world: HashSet<u32>,
     tex_dir: PathBuf,
@@ -93,23 +101,22 @@ pub struct SceneExport<'a> {
     r: &'static Recipes,
     /// The drone's no-collision materials: foliage where they're cut-outs (see `foliage`).
     no_collision: Tagged<NoCollision>,
+    /// Faces removed by hand (`ignored_faces.json`), from the zone's objects and its LOD shell's.
+    faces: &'static [Faces],
+    /// Makes every material matte (see `Props`).
+    matte: bool,
     /// The lightbulbs' glTF material, once one is placed.
     bulb_material: Option<usize>,
 }
 
 impl<'a> SceneExport<'a> {
     pub fn new(
-        files: &'a HashMap<u32, Vec<u8>>,
-        vram: &'a HashMap<u32, Vec<u8>>,
-        global_tex: &Textures,
+        archive: &'a Archive,
+        global_textures: &'a Textures,
         tex_dir: &Path,
     ) -> Result<Self, String> {
-        let scn = files.get(&qbkey(".scn")).ok_or("no scene")?;
-        let scv = first_of(&[(vram, qbkey(".scv")), (files, qbkey(".scv"))]);
-        let zone_tex = tx::load_textures(
-            files.get(&qbkey(".tex")).map_or(&[], Vec::as_slice),
-            first_of(&[(vram, qbkey(".tvx")), (files, qbkey(".tvx"))]),
-        );
+        let scn = archive.file(".scn").ok_or("no scene")?;
+        let zone_tex = tx::load_textures(archive.file(".tex").unwrap_or(&[]), archive.data(".tvx"));
         let materials = scene::materials(scn)?;
         // World maps (baked lighting atlases) are the zone's only textures >= 1024 px, but so are some diffuse
         // atlases (building fronts, skylines). Those are some material's first slot; a world map never is.
@@ -122,13 +129,14 @@ impl<'a> SceneExport<'a> {
             .filter(|(k, t)| t.w.max(t.h) >= tx::WORLD_SIZE as usize && !first.contains(k))
             .map(|(k, _)| *k)
             .collect();
-        let mut textures = global_tex.clone();
+        let mut textures = global_textures.clone();
         textures.extend(zone_tex.into_iter().map(|(k, t)| (k, Arc::new(t))));
         let mut s = Self {
-            scv,
+            scv: archive.data(".scv"),
             objects: scene::objects(scn),
             materials,
             textures,
+            global_textures,
             world,
             tex_dir: tex_dir.to_path_buf(),
             vertex_alpha: HashSet::new(),
@@ -140,6 +148,8 @@ impl<'a> SceneExport<'a> {
             scale_shaders: HashMap::new(),
             r: recipes::get(),
             no_collision: Tagged::load(),
+            faces: &[],
+            matte: false,
             bulb_material: None,
         };
         s.survey_meshes();
@@ -207,16 +217,23 @@ impl<'a> SceneExport<'a> {
         }
     }
 
-    /// Write the scene under one root node placed at `center` (default: the centre of its own bounds), with
-    /// vertices relative to it, so every mesh shares the zone's origin. `objects`:
-    /// which objects exist and the placed props (see `ZoneObjects`); None exports every object, hidden ones too (LOD
-    /// shells). Gated objects are kept, except alternate states (see `resolve_alternates`).
+    /// With the zone's hand-picked faces left out.
+    pub fn without_faces(mut self, zone: &str) -> Self {
+        self.faces = lists::get().faces.get(zone).map_or(&[], Vec::as_slice);
+        self
+    }
+
+    /// Writes the scene under one root node placed at `center` (default: the centre of its own bounds), with vertices
+    /// relative to it, so every mesh shares the zone's origin. `objects`: which objects exist and the placed props
+    /// (see `ZoneObjects`); None exports every object, hidden ones too (LOD shells). Gated objects are kept, except
+    /// alternate states (see `resolve_alternates`). `props`: placed props from other archives.
     /// Returns (stats, center).
     pub fn export(
         &mut self,
         out_path: &Path,
         center: Option<Vec3>,
         objects: Option<&ZoneObjects>,
+        props: Vec<Props>,
     ) -> Result<(Stats, Vec3), String> {
         let mut stats: Stats = [
             "objects",
@@ -233,9 +250,15 @@ impl<'a> SceneExport<'a> {
         .into_iter()
         .map(|k| (k, 0))
         .collect();
-        let (mut decoded, master_meshes) = self.decode_objects(objects, &mut stats);
+        let (mut decoded, mut masters) = self.decode_objects(objects, &mut stats);
         let losers = resolve_alternates(&mut decoded, objects, &mut stats);
         stats["gated"] = decoded.iter().filter(|o| o.var.is_some()).count();
+        self.even_foliage(
+            decoded
+                .iter_mut()
+                .flat_map(|o| &mut o.meshes)
+                .chain(masters.values_mut().flatten()),
+        );
         let center = center.unwrap_or_else(|| match decoded[..] {
             [] => [0.0; 3],
             _ => centre(bounds(
@@ -258,25 +281,13 @@ impl<'a> SceneExport<'a> {
             );
             stats["objects"] += 1;
         }
-        let instances = objects
-            .map_or(&[][..], |o| &o.instances)
-            .iter()
-            .filter(|i| i.var.is_none_or(|v| !losers.contains(&v)));
-        let mut shared: HashMap<u32, usize> = HashMap::new();
-        for (k, i) in instances.enumerate() {
-            let Some(meshes) = master_meshes.get(&i.master) else {
-                continue;
-            };
-            let mesh = match shared.get(&i.master) {
-                Some(&m) => m,
-                None => {
-                    let m = self.mesh(meshes, [0.0; 3], &mut stats);
-                    shared.insert(i.master, m);
-                    m
-                }
-            };
-            self.add_child(root, instance_node(i, k, mesh, center));
-            stats["instances"] += 1;
+        let exists = |i: &Instance| i.var.is_none_or(|v| !losers.contains(&v));
+        let instances = objects.map_or(&[][..], |o| &o.instances);
+        let instances = instances.iter().filter(|i| exists(i));
+        self.place(root, center, instances, &masters, &mut stats);
+        for mut props in props {
+            props.instances.retain(exists);
+            self.props(root, center, &props, objects, &mut stats)?;
         }
         self.g.save(out_path).map_err(io_error(out_path))?;
         stats.insert(
@@ -294,21 +305,76 @@ impl<'a> SceneExport<'a> {
         Ok((stats, center))
     }
 
+    /// A node under `root` per placement, all placements of a master sharing its mesh.
+    fn place<'i>(
+        &mut self,
+        root: usize,
+        center: Vec3,
+        instances: impl IntoIterator<Item = &'i Instance>,
+        masters: &Masters,
+        stats: &mut Stats,
+    ) {
+        let mut shared: HashMap<u32, usize> = HashMap::new();
+        for (k, i) in instances.into_iter().enumerate() {
+            let Some(meshes) = masters.get(&i.master) else {
+                continue;
+            };
+            let mesh = match shared.get(&i.master) {
+                Some(&m) => m,
+                None => {
+                    let m = self.mesh(meshes, [0.0; 3], stats);
+                    shared.insert(i.master, m);
+                    m
+                }
+            };
+            self.add_child(root, instance_node(i, k, mesh, center));
+            stats["instances"] += 1;
+        }
+    }
+
+    /// Places another archive's props. A scene of their own writes them into this .glb: its material cache is separate,
+    /// as archives reuse material names for different textures.
+    fn props(
+        &mut self,
+        root: usize,
+        center: Vec3,
+        props: &Props,
+        objects: Option<&ZoneObjects>,
+        stats: &mut Stats,
+    ) -> Result<(), String> {
+        let mut source = SceneExport::new(props.archive, self.global_textures, &self.tex_dir)?;
+        source.matte = props.matte;
+        std::mem::swap(&mut self.g, &mut source.g);
+        let mut masters = Masters::new();
+        for obj in std::mem::take(&mut source.objects) {
+            if props.instances.iter().any(|i| i.master == obj.owner) {
+                let mut meshes = source.decode_object(&obj, stats);
+                apply_moves(objects, obj.owner, &mut meshes, stats);
+                if !meshes.is_empty() {
+                    masters.insert(obj.owner, meshes);
+                }
+            }
+        }
+        source.place(root, center, &props.instances, &masters, stats);
+        std::mem::swap(&mut self.g, &mut source.g);
+        Ok(())
+    }
+
     /// The exported objects' meshes, and the master objects' (by owner) for the placed props.
     fn decode_objects(
         &mut self,
         objects: Option<&ZoneObjects>,
         stats: &mut Stats,
-    ) -> (Vec<ObjectMeshes>, HashMap<u32, Vec<MeshData>>) {
-        let masters: HashSet<u32> = objects
+    ) -> (Vec<ObjectMeshes>, Masters) {
+        let placed: HashSet<u32> = objects
             .map(|o| o.instances.iter().map(|i| i.master).collect())
             .unwrap_or_default();
         let mut decoded = Vec::new();
-        let mut master_meshes = HashMap::new();
+        let mut masters = Masters::new();
         let scene_objects = std::mem::take(&mut self.objects);
         for obj in &scene_objects {
             let owner = obj.owner;
-            let is_master = masters.contains(&owner);
+            let is_master = placed.contains(&owner);
             let mut var = None;
             if let Some(o) = objects {
                 if o.removed.contains(&owner) && !is_master {
@@ -320,7 +386,7 @@ impl<'a> SceneExport<'a> {
                     let mut meshes = self.decode_object(obj, stats);
                     apply_moves(objects, owner, &mut meshes, stats);
                     if !meshes.is_empty() {
-                        master_meshes.insert(owner, meshes);
+                        masters.insert(owner, meshes);
                     }
                     continue;
                 }
@@ -335,11 +401,7 @@ impl<'a> SceneExport<'a> {
             let mut meshes = self.decode_object(obj, stats);
             // before faces are removed, which renumbers the triangles
             apply_moves(objects, owner, &mut meshes, stats);
-            for faces in objects
-                .iter()
-                .flat_map(|o| o.faces)
-                .filter(|f| f.object.0 == owner)
-            {
+            for faces in self.faces.iter().filter(|f| f.object.0 == owner) {
                 for m in &mut meshes {
                     stats["faces_removed"] +=
                         m.remove_triangles(faces.material.0, &faces.triangles);
@@ -364,7 +426,7 @@ impl<'a> SceneExport<'a> {
             });
         }
         self.objects = scene_objects;
-        (decoded, master_meshes)
+        (decoded, masters)
     }
 
     fn add_child(&mut self, parent: usize, node: Value) {

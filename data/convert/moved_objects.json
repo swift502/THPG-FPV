@@ -37,6 +37,13 @@
       "offset": [-0.349, 0, 0]
     }
   ],
+  "Z_LANSDOWNE": [
+    {
+      "object": "000d1e2f",
+      "turn": { "pivot": [0, 0], "degrees": 10 },
+      "offset": [0, 0, 0.41]
+    }
+  ],
   "Z_WP_BRIDGE": [
     {
       "object": "504042e0",

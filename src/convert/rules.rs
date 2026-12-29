@@ -10,7 +10,7 @@ use memchr::memmem;
 
 use super::{
     io_error,
-    lists::{self, Faces, Move},
+    lists::{self, Move},
     pak::{be32, le32, pak_files, qbkey},
     qb::{Qb, Struct, Value},
     round, scene,
@@ -20,6 +20,7 @@ use super::{
 pub type Var = u32;
 
 /// A node's placement of a master object (a prop modelled around its own origin).
+#[derive(Clone)]
 pub struct Instance {
     pub master: u32,
     pub pos: [f64; 3],
@@ -44,8 +45,6 @@ pub struct ZoneObjects {
     /// LevelObject owners: modelled around their own origin and placed only through `instances`, even when created
     /// at level start.
     pub level_objects: HashSet<u32>,
-    /// Faces removed by hand (`ignored_faces.json`).
-    pub faces: &'static [Faces],
     /// Geometry moved by hand (`moved_objects.json`).
     pub moves: &'static [Move],
 }
@@ -74,7 +73,6 @@ impl ZoneObjects {
             gated: gated_objects(nodes, world),
             level_objects: level_objects(nodes),
             removed,
-            faces: lists.faces.get(zone).map_or(&[], Vec::as_slice),
             moves: lists.moves.get(zone).map_or(&[], Vec::as_slice),
         })
     }
@@ -471,26 +469,31 @@ fn quaternion(angles: &[f64]) -> [f64; 4] {
     mul(mul(q(1, angles[1]), q(2, angles[2])), q(0, angles[0]))
 }
 
-/// Placements of master objects: levelgeometry nodes with a `mastername`, and LevelObject nodes (their scene object,
-/// modelled around its own origin, is the master), created at level start or by a script variable that no mission
-/// sets, and not in `removed`; `opened` adds degrees to the yaw of some.
-fn node_instances(
+/// Placements of master objects, created at level start or by a script variable that no mission sets, and not in
+/// `removed`: levelgeometry nodes with a `mastername`, LevelObject nodes (their scene object, modelled around its own
+/// origin, is the master) and gameobject nodes (their `type` names a model, see `models`). `opened` adds degrees to the
+/// yaw of some.
+pub fn node_instances(
     nodes: &[Value],
     world: &WorldState,
     removed: &HashSet<u32>,
     opened: &HashMap<u32, f64>,
 ) -> Vec<Instance> {
     let (cfv, name, class, master) = (cfv(), qbkey("name"), qbkey("class"), qbkey("mastername"));
+    let (level_object, game_object, model) =
+        (qbkey("levelobject"), qbkey("gameobject"), qbkey("type"));
     let mut out = Vec::new();
     for n in nodes_iter(nodes) {
         if n.key(name).is_some_and(|k| removed.contains(&k)) {
             continue;
         }
-        let level_object = n.key(class) == Some(qbkey("levelobject")) && n.has(name);
-        let Some(m) = (if level_object {
-            n.key(name)
+        let class = n.key(class);
+        let Some(m) = n.key(if class == Some(game_object) {
+            model
+        } else if class == Some(level_object) && n.has(name) {
+            name
         } else {
-            n.key(master)
+            master
         }) else {
             continue;
         };

@@ -119,6 +119,9 @@ pub struct SpecialShaders {
     /// The same for single materials, where the shader also draws light effects: the Monuments display cases'
     /// insides and shelves.
     pub opaque_materials: Keys,
+    /// Materials drawn from both sides although the game doesn't flag them: Bridge's Tasty Fish sign, whose back only
+    /// Harbor's removed copy had.
+    pub two_sided_materials: Keys,
     /// Additive materials exported as flat white: lamp tubes, whose far brighter than white tint blows their
     /// gradient texture out to solid in the game.
     pub lamp_tubes: Keys,

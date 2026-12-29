@@ -8,7 +8,9 @@
 //     dark green;
 //   reflection: Bevy's lighting gives the sky reflection and the sun's glints and shadows; screen-space reflections
 //     (a depth-buffer ray march, Bevy's) replace the sky wherever the reflected ray hits the scene; only at High
-//     water quality (flow.w).
+//     water quality (flow.w);
+//   puddles are in the lightmap: it lights the water's own colour, and under a roof its light is reflected instead of
+//     the sky.
 
 import bevy_pbr::{
     render::{
@@ -46,6 +48,8 @@ struct WaterParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterParams;
 
 const F0: f32 = 0.02;
+// baked sky visibility from which the whole sky reflects: only enclosed water loses it
+const OPEN_SKY: f32 = 0.6;
 
 // pcg2d: a gradient per integer lattice point, exact at any distance from the origin
 fn gradient(p: vec2<f32>) -> vec2<f32> {
@@ -108,9 +112,9 @@ fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-// What Bevy's lighting added as the sky's reflection (the environment map; water has no lightmap), so screen-space hits
-// can stand in for it.
-fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness: f32) -> vec3<f32> {
+// What Bevy's lighting added as the sky's reflection (the environment map), so screen-space hits can stand in for it.
+// `sky`: how much of the sky is seen; `bounce`: the lightmap's light, reflected instead of the rest.
+fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness: f32, sky: f32, bounce: vec3<f32>) -> vec3<f32> {
     var out = vec3(0.0);
 @if(ENVIRONMENT_MAP) {
     let NdotV = max(dot(N, V), 0.0001);
@@ -131,7 +135,7 @@ fn sky_reflection(P: vec3<f32>, N: vec3<f32>, V: vec3<f32>, perceptual_roughness
     // The camera's cubemap is the only reflection probe.
     var ranges: clustered_forward::ClusterableObjectIndexRanges;
     let env = environment_map::environment_map_light(&input, &ranges, true);
-    out = env.specular * view.exposure;
+    out = (env.specular * sky + bounce * F0 * (1.0 - sky)) * view.exposure;
 }
     return out;
 }
@@ -144,6 +148,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pbr = pbr_input_from_standard_material(in, is_front);
     let P = in.world_position.xyz;
     let V = pbr.V;
+    var sky_visibility = 1.0;
+    var bounce = vec3(0.0);
+@if(MAP_LIGHTMAP) {
+    // below 0: not in the lightmap
+    if pbr.map_sky >= 0.0 {
+        pbr.map_sky = smoothstep(0.0, OPEN_SKY, pbr.map_sky);
+        sky_visibility = pbr.map_sky;
+        bounce = pbr.lightmap_light;
+    }
+}
 
     // waves
     let footprint = max(length(dpdx(P.xz)), length(dpdy(P.xz)));
@@ -217,7 +231,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                 * (1.0 - smoothstep(0.35, 0.45, perceptual_roughness));
             let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
             let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit.hit_uv * scene_scale, 0.0).rgb;
-            let sky = sky_reflection(P, N, V, perceptual_roughness);
+            let sky = sky_reflection(P, N, V, perceptual_roughness, sky_visibility, bounce);
             colour = vec4(max(colour.rgb + fade * (scene * (F0 * F_ab.x + F_ab.y) - sky), vec3(0.0)), colour.a);
         }
     }

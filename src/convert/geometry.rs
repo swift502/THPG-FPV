@@ -33,6 +33,33 @@ pub fn unit(v: Vec3) -> Vec3 {
     if len > 0.0 { v.map(|x| x / len) } else { v }
 }
 
+/// The squared distance from `p` to a box, 0 inside.
+pub fn box_distance2(p: Vec3, (lo, hi): Bounds) -> f64 {
+    let d: Vec3 = std::array::from_fn(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0));
+    dot(d, d)
+}
+
+/// The squared distance from `p` to a triangle.
+pub fn triangle_distance2(p: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {
+    let n = cross(sub(b, a), sub(c, a));
+    let edges = [(a, b), (b, c), (c, a)];
+    let inside = edges
+        .iter()
+        .all(|&(u, v)| dot(cross(sub(v, u), sub(p, u)), n) >= 0.0);
+    if inside && dot(n, n) > 0.0 {
+        return dot(sub(p, a), n).powi(2) / dot(n, n);
+    }
+    edges
+        .iter()
+        .map(|&(u, v)| {
+            let (e, w) = (sub(v, u), sub(p, u));
+            let t = (dot(w, e) / dot(e, e).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            let d: Vec3 = std::array::from_fn(|k| w[k] - t * e[k]);
+            dot(d, d)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Vertex `i` of a flat position list.
 pub fn point(positions: &[f64], i: usize) -> Vec3 {
     [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]]

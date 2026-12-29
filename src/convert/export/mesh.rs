@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use indexmap::IndexMap;
 use serde_json::{Map, json};
 
 use super::{SceneExport, Stats, material::MeshUvs};
@@ -234,8 +235,7 @@ impl SceneExport<'_> {
             if let Some(mut mesh) = mesh {
                 mesh.index = mat.index;
                 if let Some(index) = mat.index
-                    && let Some(m) = self.materials.get(&mk)
-                    && lists::get().shaders.unlit.contains(&m.shader)
+                    && self.unlit(mk)
                 {
                     let tint = tint_of(&self.g.list("materials")[index]);
                     lift_paint(&mut mesh.col, tint);
@@ -365,6 +365,12 @@ impl SceneExport<'_> {
         Some(MeshData::new(mk, d))
     }
 
+    /// Whether the game draws a material without lighting.
+    pub(super) fn unlit(&self, key: u32) -> bool {
+        let m = self.materials.get(&key);
+        m.is_some_and(|m| lists::get().shaders.unlit.contains(&m.shader))
+    }
+
     /// Whether glTF material `i` is foliage (a no-collision cut-out); marks it so (extras `foliage`) for the app.
     fn foliage(&mut self, i: usize) -> bool {
         let m = &mut self.g.list("materials")[i];
@@ -376,6 +382,49 @@ impl SceneExport<'_> {
             m["extras"]["foliage"] = json!(true);
         }
         yes
+    }
+
+    /// Evens out the brightness of foliage on unlit shaders. [`lift_paint`] doesn't see the texture, which left pale
+    /// grass far brighter than dark bushes. Each material's vertex colours are scaled, so hue and variation within it
+    /// stay, to bring its mean linear luminance (diffuse × tint × vertex colour) towards `BRIGHTNESS`; `STRENGTH`: how
+    /// much of the way, as a ratio (0 none, 1 all).
+    pub(super) fn even_foliage<'m>(&mut self, meshes: impl Iterator<Item = &'m mut MeshData>) {
+        const BRIGHTNESS: f64 = 0.04;
+        const STRENGTH: f64 = 0.75;
+        let mut by_material: IndexMap<(u32, usize), Vec<&mut MeshData>> = IndexMap::new();
+        for m in meshes {
+            if let Some(index) = m.index
+                && self.unlit(m.key)
+                && self.foliage(index)
+            {
+                by_material.entry((m.key, index)).or_default().push(m);
+            }
+        }
+        for ((key, index), mut meshes) in by_material {
+            let m = &self.materials[&key];
+            let Some(base) = self.base_slot(m, &self.roles(m)) else {
+                continue;
+            };
+            let diffuse = self.textures[&m.textures[base]].cutout_colour();
+            let tint = tint_of(&self.g.list("materials")[index]);
+            let (mut sum, mut count) = ([0.0; 3], 0);
+            for c in meshes.iter().flat_map(|m| m.col.as_chunks::<4>().0) {
+                for (s, &v) in sum.iter_mut().zip(c) {
+                    *s += f64::from(v);
+                }
+                count += 1;
+            }
+            let total = luminance(std::array::from_fn(|k| diffuse[k] * tint[k] * sum[k]));
+            if total <= 0.0 {
+                continue;
+            }
+            let gain = (BRIGHTNESS * f64::from(count) / total).powf(STRENGTH) as f32;
+            for c in meshes.iter_mut().flat_map(|m| m.col.as_chunks_mut::<4>().0) {
+                for v in &mut c[..3] {
+                    *v *= gain;
+                }
+            }
+        }
     }
 
     /// glTF mesh of decoded meshes, positions relative to `origin`.
@@ -449,6 +498,11 @@ fn attribute(g: &mut Gltf, v: &[f32], count: usize, ty: &str) -> usize {
     )
 }
 
+/// Luminance of a linear colour.
+fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 /// A plain or layered material's base tint.
 fn tint_of(material: &serde_json::Value) -> [f64; 3] {
     let tint = material
@@ -464,11 +518,7 @@ fn lift_paint(colours: &mut [f32], tint: [f64; 3]) {
     const PAINT_FLOOR: f64 = 0.5;
     const PAINT_LIFT: f64 = 4.6;
     for c in colours.as_chunks_mut::<4>().0 {
-        let painted: f64 = [0.2126, 0.7152, 0.0722]
-            .iter()
-            .enumerate()
-            .map(|(k, w)| w * tint[k] * f64::from(c[k]))
-            .sum();
+        let painted = luminance(std::array::from_fn(|k| tint[k] * f64::from(c[k])));
         let lift = (PAINT_FLOOR / painted.max(1e-6)).clamp(1.0, PAINT_LIFT);
         for v in &mut c[..3] {
             *v *= lift as f32;

@@ -9,6 +9,8 @@
 //! by its flow constants (bent by its flow map) over the refracted scene behind. It is in the lightmap, whose sky
 //! visibility dims the reflected sky under a roof.
 //!
+//! Puddles (`super::puddles`) are still water that is in the lightmap too.
+//!
 //! [`WaterQuality`] (menu: Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
 use bevy::{
@@ -269,7 +271,15 @@ pub fn material(mesh: &Mesh, quality: WaterQuality) -> WaterMaterial {
     } else {
         (Vec2::Y, size.z > 2.0 * size.x)
     };
-    let speed = if long { RIVER_FLOW } else { POOL_FLOW };
+    still(dir, if long { RIVER_FLOW } else { POOL_FLOW }, quality)
+}
+
+/// A puddle's water: a pool's, whatever its shape.
+pub fn pool_material(quality: WaterQuality) -> WaterMaterial {
+    still(Vec2::X, POOL_FLOW, quality)
+}
+
+fn still(dir: Vec2, speed: f32, quality: WaterQuality) -> WaterMaterial {
     ExtendedMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,

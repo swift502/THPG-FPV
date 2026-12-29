@@ -64,9 +64,9 @@ fn entries(pak: &[u8]) -> impl Iterator<Item = Entry<'_>> {
 
 /// A PAK's own files by extension key: the first flags-0 entry of each extension (later ones belong to embedded
 /// .mdl props). Empty when the file doesn't exist.
-pub fn pak_files(path: &Path) -> HashMap<u32, Vec<u8>> {
+pub fn pak_files(path: &Path) -> Files {
     let pak = std::fs::read(path).unwrap_or_default();
-    let mut out = HashMap::new();
+    let mut out = Files::new();
     for e in entries(&pak).filter(|e| e.flags == 0) {
         out.entry(e.ext).or_insert_with(|| e.data.to_vec());
     }
@@ -83,12 +83,55 @@ pub fn pak_entries(path: &Path, ext: u32) -> Vec<(u32, Vec<u8>)> {
         .collect()
 }
 
-/// The non-empty file of one of the keys, in order (a VRAM pak's data before the main pak's).
-pub fn first_of<'a>(sources: &[(&'a HashMap<u32, Vec<u8>>, u32)]) -> &'a [u8] {
-    sources
-        .iter()
-        .filter_map(|(files, key)| files.get(key).filter(|d| !d.is_empty()))
-        .map(Vec::as_slice)
-        .next()
-        .unwrap_or(&[])
+/// Files by extension key.
+pub type Files = HashMap<u32, Vec<u8>>;
+
+/// The files of `<name>.PAK.PS3` and of its VRAM pak, which has the vertices and texels.
+#[derive(Default)]
+pub struct Archive {
+    pub files: Files,
+    pub vram: Files,
+}
+
+impl Archive {
+    /// A pak's own files (see `pak_files`).
+    pub fn load(dir: &Path, name: &str) -> Self {
+        Self {
+            files: pak_files(&dir.join(format!("{name}.PAK.PS3"))),
+            vram: pak_files(&dir.join(format!("{name}_VRAM.PAK.PS3"))),
+        }
+    }
+
+    /// The archives embedded in a pak, by the checksum of their short name.
+    pub fn embedded(dir: &Path, name: &str) -> HashMap<u32, Self> {
+        let read = |file: String| std::fs::read(dir.join(file)).unwrap_or_default();
+        let mut pak = read(format!("{name}.PAK.PS3"));
+        // a pak with a .PAB beside it (GLOBAL) has its data there
+        pak.extend(read(format!("{name}.PAB.PS3")));
+        let vram = read(format!("{name}_VRAM.PAK.PS3"));
+        let mut out: HashMap<u32, Self> = HashMap::new();
+        for e in entries(&pak).filter(|e| !e.data.is_empty()) {
+            let files = &mut out.entry(e.name).or_default().files;
+            files.entry(e.ext).or_insert_with(|| e.data.to_vec());
+        }
+        for e in entries(&vram).filter(|e| !e.data.is_empty()) {
+            let files = &mut out.entry(e.name).or_default().vram;
+            files.entry(e.ext).or_insert_with(|| e.data.to_vec());
+        }
+        out
+    }
+
+    /// The main pak's file with this extension.
+    pub fn file(&self, ext: &str) -> Option<&[u8]> {
+        self.files.get(&qbkey(ext)).map(Vec::as_slice)
+    }
+
+    /// The VRAM pak's non-empty file with this extension, else the main pak's, else nothing.
+    pub fn data(&self, ext: &str) -> &[u8] {
+        [&self.vram, &self.files]
+            .into_iter()
+            .filter_map(|files| files.get(&qbkey(ext)))
+            .find(|d| !d.is_empty())
+            .map_or(&[], Vec::as_slice)
+    }
 }

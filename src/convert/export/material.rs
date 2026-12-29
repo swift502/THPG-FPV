@@ -26,6 +26,9 @@ const WATER_COLOUR: [f64; 4] = [0.02, 0.045, 0.05, 0.9];
 /// Linear RGBA of lamp tubes: the hue of the game's tint. Emissive materials glow in their base colour.
 const TUBE_COLOUR: [f64; 4] = [1.0, 1.0, 0.87, 1.0];
 
+/// Roughness of everything that isn't glossy.
+pub(super) const MATTE: f64 = 0.9;
+
 /// A flowing water shader's constant addresses (`.x`, velocities `.xy`): two normal maps on UV 0 scrolling at
 /// their velocities (UV per second), bent by the flow map (slot 2, on UV 1) times `OFFSET_SCALE`, each
 /// scaled by its bump, coloured between two colours by Fresnel.
@@ -274,9 +277,13 @@ impl SceneExport<'_> {
 
     /// Mask layer of a cut-out shader: the last layer before the world-map and env slots. Only simple shaders (up
     /// to MASK_SHADER_LAYERS layers) are cut-outs; in the multi-layer terrain shaders that slot is a blend or puddle
-    /// map, and baking it in cut whole roads away.
+    /// map, and baking it in cut whole roads away. None either where the shader's recipe reads alpha without a mask:
+    /// that slot is something else (a shine map, which punched holes in the barrels).
     fn cutout_mask(&self, m: &Material, roles: &[u8], base: usize) -> Option<Arc<Texture>> {
-        if self.layer_count(m, roles) > MASK_SHADER_LAYERS {
+        let recipe = self.r.recipes.get(&m.shader);
+        if self.layer_count(m, roles) > MASK_SHADER_LAYERS
+            || recipe.is_some_and(|r| r.alpha.mask.is_none())
+        {
             return None;
         }
         let base = base as i64;
@@ -313,9 +320,19 @@ impl SceneExport<'_> {
             return *c;
         }
         let r = self.new_material(key);
+        if lists::get().shaders.two_sided_materials.contains(&key)
+            && let Some(index) = r.and_then(|r| r.index)
+        {
+            self.g.list("materials")[index]["doubleSided"] = json!(true);
+        }
+        if self.matte
+            && let Some(index) = r.and_then(|r| r.index)
+        {
+            let material = &mut self.g.list("materials")[index];
+            material["pbrMetallicRoughness"]["roughnessFactor"] = json!(MATTE);
+        }
         if let Some(index) = r.and_then(|r| r.index)
-            && let Some(m) = self.materials.get(&key)
-            && lists::get().shaders.unlit.contains(&m.shader)
+            && self.unlit(key)
         {
             let material = &mut self.g.list("materials")[index];
             for tint in [
@@ -448,7 +465,7 @@ impl SceneExport<'_> {
         // additive panels are flagged two-sided, for the glow; opaque, only their front is wanted
         let two_sided = m.flags & TWO_SIDED_FLAG != 0 && m.blend != BLEND_ADDITIVE;
         let mut mat = json!({"name": format!("{key:08x}"), "doubleSided": two_sided,
-            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9}});
+            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": MATTE}});
         let b = self.base_slot(m, &roles);
         let base = b.map(|b| self.textures[&m.textures[b]].clone());
         let flat = base.as_ref().is_some_and(|t| t.placeholder());

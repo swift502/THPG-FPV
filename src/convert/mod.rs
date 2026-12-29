@@ -13,6 +13,7 @@ mod geometry;
 mod gltf;
 mod havok;
 mod lists;
+mod models;
 mod normals;
 mod pak;
 mod particles;
@@ -21,9 +22,11 @@ mod recipes;
 mod rules;
 mod scene;
 mod sounds;
+mod street;
 mod textures;
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
@@ -33,9 +36,11 @@ use indexmap::IndexMap;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use export::{SceneExport, Stats, Textures};
-use pak::{pak_files, qbkey};
-use rules::{WorldState, ZoneObjects};
+use export::{Props, SceneExport, Stats, Textures};
+use models::Model;
+use pak::Archive;
+use rules::{Instance, WorldState, ZoneObjects};
+use street::Street;
 
 /// Zones without a LOD shell that are part of a world segment, in place. Z_MUSEUM_INT holds the Air and Space
 /// Museum's glazed wings and interior; Z_MUSEUMS has only the stone blocks around them.
@@ -114,8 +119,11 @@ pub struct Options {
 struct Shared {
     data_dir: PathBuf,
     out: PathBuf,
-    global_tex: Textures,
+    global_textures: Textures,
     world: WorldState,
+    street: Street,
+    /// The knockable props' models, by name.
+    models: HashMap<u32, Model>,
 }
 
 /// `assets/world.json`.
@@ -154,22 +162,23 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<Zon
     let _ = std::fs::remove_dir_all(&zdir);
     let tex_dir = zdir.join("textures");
     std::fs::create_dir_all(&tex_dir).map_err(io_error(&tex_dir))?;
-    let pak = zones.join(format!("{zone}.PAK.PS3"));
-    let files = pak_files(&pak);
-    if !files.contains_key(&qbkey(".scn")) {
-        return Err(format!("{zone}: no scene in {}", pak.display()));
+    let archive = Archive::load(&zones, zone);
+    if archive.file(".scn").is_none() {
+        return Err(format!("{zone}: no scene in {zone}.PAK.PS3"));
     }
-    let vram = pak_files(&zones.join(format!("{zone}_VRAM.PAK.PS3")));
-    let nodes = rules::node_array(&files, zone)?;
-    let objects = ZoneObjects::new(zone, &files, &nodes, &s.world)?;
+    let nodes = rules::node_array(&archive.files, zone)?;
+    let objects = ZoneObjects::new(zone, &archive.files, &nodes, &s.world)?;
 
     let glb = format!("{zone}/{zone}.glb");
-    let (stats, center) = SceneExport::new(&files, &vram, &s.global_tex, &tex_dir)?.export(
-        &s.out.join(&glb),
-        parent.map(|p| p.center),
-        Some(&objects),
-    )?;
-    let tris = havok::world_collision(files.get(&qbkey(".hkc")).map_or(&[], Vec::as_slice));
+    let (stats, center) = SceneExport::new(&archive, &s.global_textures, &tex_dir)?
+        .without_faces(zone)
+        .export(
+            &s.out.join(&glb),
+            parent.map(|p| p.center),
+            Some(&objects),
+            props(s, zone, &objects),
+        )?;
+    let tris = havok::world_collision(archive.file(".hkc").unwrap_or(&[]));
     let collision = if tris.is_empty() {
         None
     } else {
@@ -191,18 +200,45 @@ fn export_zone(s: &Shared, zone: &str, parent: Option<&ZoneEntry>) -> Result<Zon
         entry.lod_parent = part_of(zone);
         return Ok(entry);
     }
-    let lod = pak_files(&zones.join(format!("{zone}_LOD.PAK.PS3")));
-    if lod.contains_key(&qbkey(".scn")) {
+    let lod = Archive::load(&zones, &format!("{zone}_LOD"));
+    if lod.file(".scn").is_some() {
         let lod_glb = format!("{zone}/{zone}_LOD.glb");
-        let lod_vram = pak_files(&zones.join(format!("{zone}_LOD_VRAM.PAK.PS3")));
-        SceneExport::new(&lod, &lod_vram, &s.global_tex, &tex_dir)?.export(
-            &s.out.join(&lod_glb),
-            Some(center),
-            None,
-        )?;
+        SceneExport::new(&lod, &s.global_textures, &tex_dir)?
+            .without_faces(zone)
+            .export(&s.out.join(&lod_glb), Some(center), None, Vec::new())?;
         entry.lod_glb = Some(lod_glb);
     }
     Ok(entry)
+}
+
+/// A zone's props from other archives: its traffic lights and signals, and its knockable props, a source per model in
+/// the order the nodes place them.
+fn props<'a>(s: &'a Shared, zone: &str, objects: &ZoneObjects) -> Vec<Props<'a>> {
+    let street = s.street.placements.get(zone).into_iter().flatten();
+    let mut out = vec![Props {
+        archive: &s.street.archive,
+        instances: street
+            .filter(|i| i.node.is_none_or(|node| !objects.removed.contains(&node)))
+            .cloned()
+            .collect(),
+        matte: true,
+    }];
+    let mut placed: IndexMap<u32, Vec<Instance>> = IndexMap::new();
+    for i in &objects.instances {
+        if let Some(model) = s.models.get(&i.master) {
+            placed.entry(i.master).or_default().push(Instance {
+                master: model.object,
+                ..i.clone()
+            });
+        }
+    }
+    out.extend(placed.into_iter().map(|(model, instances)| Props {
+        archive: &s.models[&model].archive,
+        instances,
+        matte: false,
+    }));
+    out.retain(|p| !p.instances.is_empty());
+    out
 }
 
 /// Converts the zones into `opts.out` and writes `world.json`. `progress(done, total, line)` reports each finished
@@ -214,13 +250,18 @@ pub fn convert(
     let data_dir = find_data_dir(&opts.game).ok_or_else(|| no_data_dir(&opts.game))?;
     let start = Instant::now();
     std::fs::create_dir_all(&opts.out).map_err(io_error(&opts.out))?;
-    let (segments, parts): (Vec<String>, Vec<String>) = world_zones(&data_dir)?
-        .into_iter()
-        .partition(|z| part_of(z).is_none());
-    let total = segments.len() + parts.len();
+    let zones_dir = data_dir.join("ZONES");
+    let zones = world_zones(&data_dir)?;
+    let models = models::load(&zones_dir, &zones);
+    let total = zones.len();
+    let (segments, parts): (Vec<String>, Vec<String>) =
+        zones.into_iter().partition(|z| part_of(z).is_none());
+    let world = WorldState::load(&data_dir)?;
     let shared = Shared {
-        global_tex: export::global_textures(&data_dir),
-        world: WorldState::load(&data_dir)?,
+        global_textures: export::global_textures(&data_dir),
+        models,
+        street: Street::load(&zones_dir, &world, &segments)?,
+        world,
         data_dir,
         out: opts.out.clone(),
     };

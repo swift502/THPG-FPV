@@ -1,8 +1,8 @@
 //! Loads `assets/world.json` (in `paths::assets`) and spawns every world segment's full-detail and LOD scenes; which of
 //! them show is [`crate::world::zones`]' choice. As each scene loads, its meshes get their final materials: layered
-//! ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), foliage, or the plain glTF one.
-//! Embedded occluders block sunlight and GI. [`SceneMeshes`] lists a scene's
-//! placed meshes for the geometry built from them: collision and the GI bake. Also the unlit view ([`Unlit`]), texture
+//! ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), puddles
+//! ([`crate::render::puddles`]), foliage, or the plain glTF one. Embedded occluders block sunlight and GI.
+//! [`SceneMeshes`] lists a scene's placed meshes for the geometry built from them: collision and the GI bake. Also the unlit view ([`Unlit`]), texture
 //! filtering ([`Anisotropy`]), the areas' ambient loops (`ambience`), water sounds (`water_sounds`), what stands still
 //! in the breeze (`wind`), which meshes cast shadows (`casters`) and objects that spin ([`SPINNING`]).
 
@@ -36,6 +36,7 @@ use crate::render::layers::{
     self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, Layers,
     TextureLoader,
 };
+use crate::render::puddles::{Puddle, Puddles};
 use crate::render::water::{self, FlowMaterial, WaterMaterial, WaterQuality};
 
 pub fn plugin(app: &mut App) {
@@ -496,6 +497,7 @@ struct MeshSetup<'w, 's> {
     unlit: Res<'w, Unlit>,
     anisotropy: Res<'w, Anisotropy>,
     water_quality: Res<'w, WaterQuality>,
+    puddles: Res<'w, Puddles>,
     asset_server: Res<'w, AssetServer>,
     meshes: Res<'w, Assets<Mesh>>,
     materials: MapMaterials<'w>,
@@ -506,10 +508,11 @@ struct MeshSetup<'w, 's> {
 }
 
 impl MeshSetup<'_, '_> {
-    /// Gives the mesh the game's layered material where the converter wrote a recipe, the still water material if it's
-    /// level water, the flowing one if other water, else the plain one tuned for its kind. Blended materials draw
-    /// through a non-bindless copy, with a shadow proxy. The converter also stores the game's baked lighting as the
-    /// glTF occlusion texture for generic viewers; it isn't ambient occlusion, so it's dropped here.
+    /// Gives the mesh the game's layered material where the converter wrote a recipe, the puddle material if it's listed
+    /// as one, the still water one if it's other level water, the flowing one if sloped, else the plain one tuned for
+    /// its kind. Blended materials draw through a non-bindless copy, with a shadow proxy. The converter also stores the
+    /// game's baked lighting as the glTF occlusion texture for generic viewers; it isn't ambient occlusion, so it's
+    /// dropped here.
     fn prepare(&mut self, node: &ZoneNode, dir: &str) {
         self.commands.entity(node.entity).insert(node.zone);
         // before the layered material copies it
@@ -536,7 +539,9 @@ impl MeshSetup<'_, '_> {
             return;
         }
         if node.name.starts_with("water_") {
-            if !self.still_water(node) {
+            if self.puddles.contains(dir, node.name) {
+                self.puddle(node);
+            } else if !self.still_water(node) {
                 self.flowing_water(node, dir);
             }
             return;
@@ -623,7 +628,7 @@ impl MeshSetup<'_, '_> {
         true
     }
 
-    /// Swaps in the flowing water material (sloped water: fountains, falls; small water: puddles).
+    /// Swaps in the flowing water material (sloped water: fountains, falls).
     fn flowing_water(&mut self, node: &ZoneNode, dir: &str) {
         let extras = water::flow_extras(node.extras).unwrap_or_default();
         let reversed = self
@@ -661,6 +666,18 @@ impl MeshSetup<'_, '_> {
             .entity(node.entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert((MeshMaterial3d(handle), NotShadowCaster));
+    }
+
+    /// Swaps in a puddle's material.
+    fn puddle(&mut self, node: &ZoneNode) {
+        let mut material = water::pool_material(*self.water_quality);
+        material.base.depth_bias = node.depth_bias();
+        material.base.unlit = self.unlit.0;
+        let material = self.materials.water.add(material);
+        self.commands
+            .entity(node.entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert((MeshMaterial3d(material), NotShadowCaster, Puddle));
     }
 
     /// Tunes the glTF material: blended surfaces.
