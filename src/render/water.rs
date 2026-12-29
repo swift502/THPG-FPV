@@ -9,7 +9,8 @@
 //! by its flow constants (bent by its flow map) over the refracted scene behind. It is in the lightmap, whose sky
 //! visibility dims the reflected sky under a roof.
 //!
-//! Puddles (`super::puddles`) are still water too, but clear and in the lightmap.
+//! Puddles (`data/tags/puddles.json`, see `world::tags`) are still water too: a pool's slow waves, but clear and in the
+//! lightmap, which other still water isn't.
 //!
 //! [`WaterQuality`] (menu: Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
@@ -26,6 +27,10 @@ use crate::shaders;
 
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
 pub type FlowMaterial = ExtendedMaterial<StandardMaterial, Flow>;
+
+/// Marks a puddle's mesh: the lightmap takes it in.
+#[derive(Component)]
+pub struct Puddle;
 
 /// Light lost per metre through the water (red, green, blue): a murky green river, about a metre of visibility.
 const EXTINCTION: Vec3 = Vec3::new(1.5, 0.85, 0.95);

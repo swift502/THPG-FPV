@@ -1,7 +1,7 @@
 //! The map meshes' final materials. As each zone scene loads, its meshes get theirs: layered
-//! ([`crate::render::layers`]), still or flowing water ([`crate::render::water`]), puddles
-//! ([`crate::render::puddles`]), foliage, or the plain glTF one. [`MapSurface`] is what a mesh ends up with,
-//! [`MapMaterials`] reads and changes them. Also the unlit view ([`Unlit`]) and texture filtering ([`Anisotropy`]).
+//! ([`crate::render::layers`]), still water, puddles or flowing water ([`crate::render::water`]), foliage, or the plain
+//! glTF one. [`MapSurface`] is what a mesh ends up with, [`MapMaterials`] reads and changes them. Also the
+//! unlit view ([`Unlit`]) and texture filtering ([`Anisotropy`]).
 
 use std::collections::HashMap;
 
@@ -16,15 +16,16 @@ use bevy::{
 };
 
 use super::{
-    Occluder, SHADOW_LAYER, SPINNING, ShadowProxy, Spin, ZoneDir, ZoneMesh, ZoneName, casters, wind,
+    Occluder, SHADOW_LAYER, SPINNING, ShadowProxy, Spin, ZoneDir, ZoneMesh, ZoneName, casters,
+    tags::{Puddles, Tagged},
+    wind,
 };
 use crate::render::{
     layers::{
         self, BlendCache, BlendLayered, BlendStandard, LayeredCache, LayeredMaterial, Layers,
         TextureLoader,
     },
-    puddles::{Puddle, Puddles},
-    water::{self, FlowMaterial, WaterMaterial, WaterQuality},
+    water::{self, FlowMaterial, Puddle, WaterMaterial, WaterQuality},
 };
 
 pub(super) fn plugin(app: &mut App) {
@@ -268,7 +269,7 @@ pub(super) struct MeshSetup<'w, 's> {
     unlit: Res<'w, Unlit>,
     anisotropy: Res<'w, Anisotropy>,
     water_quality: Res<'w, WaterQuality>,
-    puddles: Res<'w, Puddles>,
+    puddles: Res<'w, Tagged<Puddles>>,
     asset_server: Res<'w, AssetServer>,
     meshes: Res<'w, Assets<Mesh>>,
     materials: MapMaterials<'w>,
@@ -309,7 +310,7 @@ impl MeshSetup<'_, '_> {
             return;
         }
         if node.name.starts_with("water_") {
-            if self.puddles.contains(dir, node.name) {
+            if self.puddles.contains(node.name) {
                 self.puddle(node);
             } else if !self.still_water(node) {
                 self.flowing_water(node, dir);

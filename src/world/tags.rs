@@ -1,5 +1,5 @@
 //! Material tags: lists of material keys in `data/tags/` (see `paths`), one [`Tagged`] resource per [`Tag`]. Tagging
-//! mode (`inspect::tagging`, dev builds) edits them.
+//! mode (`inspect::tagging`, dev builds) edits them, except puddles, which are edited by hand.
 
 use std::{collections::BTreeSet, marker::PhantomData};
 
@@ -14,7 +14,8 @@ pub fn plugin(app: &mut App) {
         .insert_resource(Tagged::<LowEmissive>::load())
         .insert_resource(Tagged::<NoGiOcclusion>::load())
         .insert_resource(Tagged::<NoSway>::load())
-        .insert_resource(Tagged::<NoShadow>::load());
+        .insert_resource(Tagged::<NoShadow>::load())
+        .insert_resource(Tagged::<Puddles>::load());
 }
 
 /// What a list of materials means, and its data file.
@@ -78,6 +79,14 @@ pub struct NoShadow;
 impl Tag for NoShadow {
     const NAME: &str = "no shadow";
     const FILE: DataFile = data_file!("tags/no_shadow.json");
+}
+
+/// Shallow level water, clear and in the lightmap (`render::water`).
+pub struct Puddles;
+
+impl Tag for Puddles {
+    const NAME: &str = "puddle";
+    const FILE: DataFile = data_file!("tags/puddles.json");
 }
 
 /// The keys of the materials with tag `T`.

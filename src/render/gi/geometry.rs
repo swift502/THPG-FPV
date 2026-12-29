@@ -8,7 +8,7 @@ use bevy::{
 };
 
 use super::albedo::{self, TextureMeans};
-use crate::render::{puddles::Puddle, water::FlowMaterial};
+use crate::render::water::{FlowMaterial, Puddle};
 use crate::world::{
     MapMaterials, MapSurface, SceneMeshes, ZoneMesh, ZoneName,
     tags::{Emissive, LowEmissive, NoGiOcclusion, Tagged},
