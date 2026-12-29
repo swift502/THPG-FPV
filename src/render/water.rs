@@ -9,7 +9,7 @@
 //! by its flow constants (bent by its flow map) over the refracted scene behind. It is in the lightmap, whose sky
 //! visibility dims the reflected sky under a roof.
 //!
-//! Puddles (`super::puddles`) are still water that is in the lightmap too.
+//! Puddles (`super::puddles`) are still water too, but clear and in the lightmap.
 //!
 //! [`WaterQuality`] (menu: Graphics > Water): Low skips both shaders' screen-space reflections, leaving the sky's.
 
@@ -31,6 +31,8 @@ pub type FlowMaterial = ExtendedMaterial<StandardMaterial, Flow>;
 const EXTINCTION: Vec3 = Vec3::new(1.5, 0.85, 0.95);
 /// Colour of the light the water scatters back (its own colour where deep).
 const SCATTER: Vec3 = Vec3::new(0.018, 0.034, 0.03);
+/// Tint of the bed under a puddle, `water_flow.wesl`'s.
+const PUDDLE_TINT: Vec3 = Vec3::new(0.92, 0.97, 1.0);
 /// Screen-space offset of the refracted bed per unit of wave slope.
 const REFRACTION: f32 = 0.035;
 /// Wave slope per octave.
@@ -87,6 +89,8 @@ pub struct WaterParams {
     scatter: Vec4,
     /// flow direction (xz), flow speed (m/s), screen-space reflections on (1) / off (0)
     flow: Vec4,
+    /// tint of the scene behind (rgb), whatever the depth
+    tint: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -274,9 +278,14 @@ pub fn material(mesh: &Mesh, quality: WaterQuality) -> WaterMaterial {
     still(dir, if long { RIVER_FLOW } else { POOL_FLOW }, quality)
 }
 
-/// A puddle's water: a pool's, whatever its shape.
-pub fn pool_material(quality: WaterQuality) -> WaterMaterial {
-    still(Vec2::X, POOL_FLOW, quality)
+/// A puddle's water: a pool's slow waves, but clear, without a colour of its own.
+pub fn puddle_material(quality: WaterQuality) -> WaterMaterial {
+    let mut material = still(Vec2::X, POOL_FLOW, quality);
+    let params = &mut material.extension.params;
+    params.extinction = Vec3::ZERO.extend(REFRACTION);
+    params.scatter = Vec3::ZERO.extend(WAVES);
+    params.tint = PUDDLE_TINT.extend(0.0);
+    material
 }
 
 fn still(dir: Vec2, speed: f32, quality: WaterQuality) -> WaterMaterial {
@@ -295,6 +304,7 @@ fn still(dir: Vec2, speed: f32, quality: WaterQuality) -> WaterMaterial {
                 extinction: EXTINCTION.extend(REFRACTION),
                 scatter: SCATTER.extend(WAVES),
                 flow: Vec4::new(dir.x, dir.y, speed, quality.reflections()),
+                tint: Vec4::ONE,
             },
         },
     }

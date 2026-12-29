@@ -670,7 +670,7 @@ impl MeshSetup<'_, '_> {
 
     /// Swaps in a puddle's material.
     fn puddle(&mut self, node: &ZoneNode) {
-        let mut material = water::pool_material(*self.water_quality);
+        let mut material = water::puddle_material(*self.water_quality);
         material.base.depth_bias = node.depth_bias();
         material.base.unlit = self.unlit.0;
         let material = self.materials.water.add(material);

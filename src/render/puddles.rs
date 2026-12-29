@@ -1,5 +1,5 @@
-//! Puddles: shallow level water (`data/world/puddles.json`, edited by hand and read at start) with the look of the
-//! other still water ([`super::water`]), lit by the lightmap too, which that isn't.
+//! Puddles: shallow level water (`data/world/puddles.json`, edited by hand and read at start). They have the slow waves
+//! of the other still water ([`super::water`]), but are clear, and in the lightmap, which that isn't.
 
 use std::collections::HashMap;
 

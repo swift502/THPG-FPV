@@ -9,8 +9,8 @@
 //   reflection: Bevy's lighting gives the sky reflection and the sun's glints and shadows; screen-space reflections
 //     (a depth-buffer ray march, Bevy's) replace the sky wherever the reflected ray hits the scene; only at High
 //     water quality (flow.w);
-//   puddles are in the lightmap: it lights the water's own colour, and under a roof its light is reflected instead of
-//     the sky.
+//   puddles are clear (no extinction or colour, only a faint tint) and in the lightmap: under a roof its light is
+//     reflected instead of the sky.
 
 import bevy_pbr::{
     render::{
@@ -43,6 +43,8 @@ struct WaterParams {
     scatter: vec4<f32>,
     // flow direction (xz), flow speed (m/s), screen-space reflections on (1) / off (0)
     flow: vec4<f32>,
+    // tint of the scene behind (rgb), whatever the depth
+    tint: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterParams;
@@ -207,7 +209,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = perceptual_roughness;
     pbr.material.specular_transmission = 0.0;
     pbr.material.diffuse_transmission = 0.0;
-    pbr.material.emissive = vec4(bed * transmittance * (1.0 - fresnel), 0.0);
+    pbr.material.emissive = vec4(bed * water.tint.rgb * transmittance * (1.0 - fresnel), 0.0);
     var colour = apply_pbr_lighting(pbr);
 
     // screen-space reflections replace the sky's where the reflected ray meets the scene
