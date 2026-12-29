@@ -1,6 +1,8 @@
 # THPG FPV
 
-AI-developed FPV drone simulator set in the map of Tony Hawk's Proving Ground.
+FPV drone simulator set in the map of Tony Hawk's Proving Ground.
+
+Running on the [Bevy](https://bevy.org) game engine. Developed using AI.
 
 ![](media/main.webp)
 
