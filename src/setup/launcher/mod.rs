@@ -6,6 +6,8 @@
 //! its corners (Windows 11). The ... button opens a list above it: Create desktop shortcut puts a `--play` shortcut to
 //! this exe on the desktop, Uninstall deletes the map, libfpv and the cache (`setup::uninstall`).
 
+mod jobs;
+
 use std::{
     path::PathBuf,
     process::Command,
@@ -24,11 +26,13 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 
+use self::jobs::Shared;
 use crate::{
     setup::{self, MapState},
     ui::{
         ArrowCursor, BEAN, CLOSE_HOVER, FOAM, GOOD, Gauge, LINE, LINE_STRONG, MILK, PANEL, Skin,
-        UiFonts, WARN, button, caption, eyebrow, gauge, icon, label, shadow, text, wordmark,
+        UiFonts, WARN, button, button_node, caption, custom_button, display, eyebrow, gauge, icon,
+        label, set_text, shadow, show, shown, text, wordmark,
     },
 };
 
@@ -84,26 +88,6 @@ pub fn run() {
         .add_observer(on_chrome)
         .add_observer(on_more)
         .run();
-}
-
-/// Work done on other threads: the folder dialog, setup, uninstalling and the desktop shortcut.
-#[derive(Default)]
-struct Shared {
-    picked: Option<PathBuf>,
-    picking: bool,
-    job: Option<Job>,
-    /// The shortcut's outcome, once made.
-    shortcut: Option<Result<(), String>>,
-}
-
-/// Setup's or uninstalling's progress.
-struct Job {
-    fraction: f32,
-    line: String,
-    /// `Some` when finished.
-    result: Option<Result<(), String>>,
-    /// The message on success.
-    done: &'static str,
 }
 
 #[derive(Resource)]
@@ -517,16 +501,11 @@ fn setup_ui(mut commands: Commands, f: Res<UiFonts>) {
                 more_menu(b, &f);
                 for (action, name) in [(Action::Build, "Build"), (Action::Fly, "Fly")] {
                     let skin = Skin::PRIMARY;
-                    b.spawn((action, button(skin, 48.0, 16.0)))
-                        .insert(Node {
-                            height: px(48.0),
-                            flex_grow: 1.0,
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(px(1.0)),
-                            border_radius: BorderRadius::all(px(3.0)),
-                            ..default()
-                        })
+                    let node = Node {
+                        flex_grow: 1.0,
+                        ..button_node(48.0, 0.0)
+                    };
+                    b.spawn((action, custom_button(skin, node)))
                         .with_children(|b| {
                             b.spawn((Caption, caption(&f, name, 17.0, skin, 0.25)));
                         });
@@ -615,7 +594,7 @@ fn on_activate(
         return;
     }
     match action {
-        Action::Browse => browse(&launcher),
+        Action::Browse => jobs::browse(launcher.shared.clone(), launcher.game.clone()),
         Action::Build => {
             launcher.recheck();
             if launcher.can_build() {
@@ -626,7 +605,7 @@ fn on_activate(
                     .game
                     .clone()
                     .filter(|_| launcher.map != MapState::Ready);
-                start_setup(launcher.shared.clone(), libfpv, game);
+                jobs::start_setup(launcher.shared.clone(), libfpv, game);
             }
         }
         Action::Fly => {
@@ -657,11 +636,7 @@ fn on_more(
     mut launcher: ResMut<Launcher>,
 ) {
     if actions.get(activate.entity) == Ok(&Action::More) {
-        list.display = if list.display == Display::None {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        list.display = display(list.display == Display::None);
         return;
     }
     let Ok(item) = items.get(activate.entity) else {
@@ -671,42 +646,17 @@ fn on_more(
         return;
     }
     match item {
-        MoreItem::Shortcut => create_shortcut(launcher.shared.clone()),
+        MoreItem::Shortcut => jobs::create_shortcut(launcher.shared.clone()),
         MoreItem::Uninstall => {
             if !launcher.installed {
                 return;
             }
             launcher.busy = true;
             launcher.message = None;
-            start_uninstall(launcher.shared.clone());
+            jobs::start_uninstall(launcher.shared.clone());
         }
     }
     list.display = Display::None;
-}
-
-/// Deletes the map and libfpv on another thread, with progress per file.
-fn start_uninstall(shared: Arc<Mutex<Shared>>) {
-    let job = |fraction, line: String| Job {
-        fraction,
-        line,
-        result: None,
-        done: "Uninstalled the map and libfpv. Build to set them up again",
-    };
-    shared.lock().unwrap().job = Some(job(0.0, "Uninstalling".into()));
-    std::thread::spawn(move || {
-        let result = setup::uninstall(&|done, total| {
-            let f = done as f32 / total.max(1) as f32;
-            shared.lock().unwrap().job =
-                Some(job(f, format!("Uninstalling: {done} of {total} files")));
-        })
-        .map_err(|e| format!("Couldn't uninstall: {e}"));
-        shared
-            .lock()
-            .unwrap()
-            .job
-            .get_or_insert(job(1.0, String::new()))
-            .result = Some(result);
-    });
 }
 
 /// Enables or disables a button that is `disabled` now.
@@ -751,121 +701,9 @@ fn close_more(
     menu: Single<&Hovered, With<MoreMenu>>,
     mut list: Single<&mut Node, With<MoreList>>,
 ) {
-    if mouse.get_just_pressed().any(|_| true) && !menu.0 && list.display != Display::None {
-        list.display = Display::None;
+    if mouse.get_just_pressed().next().is_some() && !menu.0 {
+        show(list.reborrow(), false);
     }
-}
-
-/// Puts "THPG FPV.lnk" on the desktop: this exe with `--play`, its icon, started in its folder. Windows'
-/// `WScript.Shell` makes it, through a hidden PowerShell; it also finds a desktop moved elsewhere (OneDrive).
-fn create_shortcut(shared: Arc<Mutex<Shared>>) {
-    std::thread::spawn(move || {
-        let result = (|| {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let dir = exe.parent().ok_or("no exe folder")?;
-            const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-                $l = (New-Object -ComObject WScript.Shell).CreateShortcut(\
-                (Join-Path ([Environment]::GetFolderPath('Desktop')) 'THPG FPV.lnk')); \
-                $l.TargetPath = $env:THPG_SHORTCUT_EXE; $l.Arguments = '--play'; \
-                $l.WorkingDirectory = $env:THPG_SHORTCUT_DIR; $l.IconLocation = $env:THPG_SHORTCUT_EXE + ',0'; \
-                $l.Description = 'THPG FPV'; $l.Save()";
-            let mut command = Command::new("powershell");
-            command
-                .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-                .env("THPG_SHORTCUT_EXE", &exe)
-                .env("THPG_SHORTCUT_DIR", dir);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                command.creation_flags(CREATE_NO_WINDOW);
-            }
-            let out = command.output().map_err(|e| e.to_string())?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
-            }
-        })();
-        shared.lock().unwrap().shortcut = Some(result);
-    });
-}
-
-fn browse(launcher: &Launcher) {
-    let shared = launcher.shared.clone();
-    {
-        let mut s = shared.lock().unwrap();
-        if s.picking {
-            return;
-        }
-        s.picking = true;
-    }
-    let start = launcher.game.clone();
-    std::thread::spawn(move || {
-        let mut dialog =
-            rfd::FileDialog::new().set_title("Tony Hawk's Proving Ground (PS3) game folder");
-        if let Some(dir) = start.filter(|d| d.is_dir()) {
-            dialog = dialog.set_directory(dir);
-        }
-        let picked = dialog.pick_folder();
-        let mut s = shared.lock().unwrap();
-        s.picking = false;
-        s.picked = picked;
-    });
-}
-
-/// Sets up what isn't ready, replacing what's there: libfpv if `libfpv` (first: quick, and it needs the network),
-/// then the map if there's a `game` to convert it from.
-fn start_setup(shared: Arc<Mutex<Shared>>, libfpv: bool, game: Option<PathBuf>) {
-    const BUILT: &str = "Built. Ready to play";
-    /// The part of the progress bar libfpv's download takes.
-    const LIBFPV_SHARE: f32 = 0.15;
-    let set = {
-        let shared = shared.clone();
-        move |fraction: f32, line: &str| {
-            shared.lock().unwrap().job = Some(Job {
-                fraction,
-                line: line.to_owned(),
-                result: None,
-                done: BUILT,
-            });
-        }
-    };
-    let libfpv_share = if libfpv { LIBFPV_SHARE } else { 0.0 };
-    let first = if libfpv {
-        "Downloading libfpv"
-    } else {
-        "Converting the map"
-    };
-    set(0.0, first);
-    std::thread::spawn(move || {
-        let installed = if libfpv {
-            setup::install_libfpv(&setup::pinned_libfpv(), &|line| set(0.02, line))
-        } else {
-            Ok(())
-        };
-        let result = installed.and_then(|()| {
-            let Some(game) = game else {
-                return Ok(());
-            };
-            set(libfpv_share, "Converting the map");
-            setup::convert_map(&game, &|done, total, _| {
-                let f = done as f32 / total.max(1) as f32;
-                set(
-                    libfpv_share + (1.0 - libfpv_share) * f,
-                    &format!("Converting the map: {done} of {total} zones"),
-                );
-            })
-        });
-        let mut s = shared.lock().unwrap();
-        let job = s.job.get_or_insert(Job {
-            fraction: 1.0,
-            line: String::new(),
-            result: None,
-            done: BUILT,
-        });
-        job.result = Some(result);
-    });
 }
 
 fn recheck(mut launcher: ResMut<Launcher>) {
@@ -919,11 +757,9 @@ fn show_items(
     mut statuses: Query<(&ItemStatus, &Children, &mut BorderColor)>,
     mut words: Query<(&mut Text, &mut TextColor), Without<ItemText>>,
 ) {
-    for (item, mut text, mut color) in &mut texts {
+    for (item, text, mut color) in &mut texts {
         let value = launcher.describe(item.0);
-        if text.0 != value {
-            text.0 = value;
-        }
+        set_text(text, &value);
         let wrong =
             matches!(item.0, Item::Game) && launcher.game.is_some() && !launcher.game_valid();
         color.set_if_neq(TextColor(if wrong { WARN } else { FOAM }));
@@ -936,10 +772,8 @@ fn show_items(
         };
         border.set_if_neq(BorderColor::all(c));
         for &child in children {
-            if let Ok((mut text, mut color)) = words.get_mut(child) {
-                if text.0 != word {
-                    text.0 = word.into();
-                }
+            if let Ok((text, mut color)) = words.get_mut(child) {
+                set_text(text, word);
                 color.set_if_neq(TextColor(c));
             }
         }
@@ -952,25 +786,15 @@ fn show_message(
     message: Single<(&mut Text, &mut TextColor), With<ProgressText>>,
     bar: Single<(&mut Node, &mut Gauge), With<ProgressBar>>,
 ) {
-    let (mut text, mut color) = message.into_inner();
-    match &launcher.message {
-        Some((m, c)) => {
-            text.0 = m.clone();
-            color.0 = *c;
-            **progress = Visibility::Inherited;
-        }
-        None => **progress = Visibility::Hidden,
+    let (text, mut color) = message.into_inner();
+    progress.set_if_neq(shown(launcher.message.is_some()));
+    if let Some((m, c)) = &launcher.message {
+        set_text(text, m);
+        color.set_if_neq(TextColor(*c));
     }
-    let (mut node, mut gauge) = bar.into_inner();
-    node.display = if launcher.fraction.is_some() {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    let fraction = launcher.fraction.unwrap_or(0.0);
-    if gauge.0 != fraction {
-        gauge.0 = fraction;
-    }
+    let (node, mut gauge) = bar.into_inner();
+    show(node, launcher.fraction.is_some());
+    gauge.set_if_neq(Gauge(launcher.fraction.unwrap_or(0.0)));
 }
 
 /// Build until everything is ready, then Fly; captions dim on disabled buttons.
@@ -987,16 +811,13 @@ fn show_buttons(
     mut captions: Query<&mut TextColor, With<Caption>>,
 ) {
     let ready = launcher.ready();
-    for (entity, &action, children, mut node, disabled) in &mut buttons {
+    for (entity, &action, children, node, disabled) in &mut buttons {
         let shown = match action {
             Action::Build => !ready,
             Action::Fly => ready,
             Action::Browse | Action::More => true,
         };
-        let display = if shown { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
+        show(node, shown);
         let enabled = !launcher.busy
             && match action {
                 Action::Build => launcher.can_build(),

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::SceneExport;
 use crate::convert::{
-    lists,
+    ktx2, lists,
     recipes::Fetch,
     round,
     scene::{BLEND_ADDITIVE, BLEND_ALPHA, Material, TWO_SIDED_FLAG, slot_roles},
@@ -246,13 +246,14 @@ impl SceneExport<'_> {
         &self,
         t: &Texture,
         suffix: &str,
-        kind: tx::Kind,
+        kind: ktx2::Kind,
         rgba: impl FnOnce() -> Cow<'c, [u8]>,
     ) -> String {
         let name = format!("{:08x}{suffix}.ktx2", t.key);
         let path = self.tex_dir.join(&name);
         if !path.exists() {
-            std::fs::write(&path, tx::ktx2(&rgba(), t.w, t.h, kind)).expect("writing a texture");
+            std::fs::write(&path, ktx2::encode(&rgba(), t.w, t.h, kind))
+                .expect("writing a texture");
         }
         format!("textures/{name}")
     }
@@ -265,13 +266,15 @@ impl SceneExport<'_> {
         rgba: impl FnOnce() -> Cow<'c, [u8]>,
         clamp: u8,
     ) -> usize {
-        let uri = self.ktx2_file(t, suffix, tx::Kind::Colour, rgba);
+        let uri = self.ktx2_file(t, suffix, ktx2::Kind::Colour, rgba);
         self.g.texture(&uri, clamp)
     }
 
     /// glTF texture of a normal map's KTX2 file (`_n`).
     fn normal_texture(&mut self, t: &Texture, clamp: u8) -> usize {
-        let uri = self.ktx2_file(t, "_n", tx::Kind::Normal, || Cow::Owned(tx::normal_map(t)));
+        let uri = self.ktx2_file(t, "_n", ktx2::Kind::Normal, || {
+            Cow::Owned(tx::normal_map(t))
+        });
         self.g.texture(&uri, clamp)
     }
 
@@ -319,33 +322,29 @@ impl SceneExport<'_> {
         if let Some(c) = self.cache.get(&key) {
             return *c;
         }
-        let r = self.new_material(key);
-        if lists::get().shaders.two_sided_materials.contains(&key)
-            && let Some(index) = r.and_then(|r| r.index)
-        {
-            self.g.list("materials")[index]["doubleSided"] = json!(true);
-        }
-        if self.matte
-            && let Some(index) = r.and_then(|r| r.index)
-        {
+        let info = self.new_material(key);
+        if let Some(index) = info.and_then(|i| i.index) {
+            let unlit = self.unlit(key);
             let material = &mut self.g.list("materials")[index];
-            material["pbrMetallicRoughness"]["roughnessFactor"] = json!(MATTE);
-        }
-        if let Some(index) = r.and_then(|r| r.index)
-            && self.unlit(key)
-        {
-            let material = &mut self.g.list("materials")[index];
-            for tint in [
-                "/extras/thpg_layers/base/tint",
-                "/pbrMetallicRoughness/baseColorFactor",
-            ] {
-                if let Some(tint) = material.pointer_mut(tint) {
-                    keep_hue(tint);
+            if lists::get().shaders.two_sided_materials.contains(&key) {
+                material["doubleSided"] = json!(true);
+            }
+            if self.matte {
+                material["pbrMetallicRoughness"]["roughnessFactor"] = json!(MATTE);
+            }
+            if unlit {
+                for tint in [
+                    "/extras/thpg_layers/base/tint",
+                    "/pbrMetallicRoughness/baseColorFactor",
+                ] {
+                    if let Some(tint) = material.pointer_mut(tint) {
+                        keep_hue(tint);
+                    }
                 }
             }
         }
-        self.cache.insert(key, r);
-        r
+        self.cache.insert(key, info);
+        info
     }
 
     fn new_material(&mut self, key: u32) -> Option<MatInfo> {
@@ -413,7 +412,7 @@ impl SceneExport<'_> {
             .get(2)
             .and_then(|&k| self.tex(k))
             .filter(|t| !t.placeholder() && t.usage != 1 && !self.world.contains(&t.key))
-            .map(|t| self.ktx2_file(&t, "_l", tx::Kind::Linear, || Cow::Borrowed(t.rgba())));
+            .map(|t| self.ktx2_file(&t, "_l", ktx2::Kind::Linear, || Cow::Borrowed(t.rgba())));
         let alpha = m.consts.get(&w.alpha).map_or(1.0, |v| v[0]).clamp(0.0, 1.0);
         let flow = [v1[0], v1[1], v2[0], v2[1]].map(|x| round(x, 4));
         let bump = [c(w.bump1)[0], c(w.bump2)[0]].map(|x| round(x, 4));

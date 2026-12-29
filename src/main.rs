@@ -131,5 +131,5 @@ fn game(screenshot: Option<screenshot::ScreenshotRequest>) {
         app.add_plugins(screenshot::plugin).insert_resource(request);
     }
     app.run();
-    render::camera::release_cursor();
+    render::display::release_cursor();
 }

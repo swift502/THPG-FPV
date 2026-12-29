@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{
-    io_error,
+    io_error, ktx2,
     pak::{pak_entries, qbkey},
     textures as tx,
 };
@@ -28,7 +28,7 @@ pub fn export(data_dir: &Path, out: &Path) -> Result<(), String> {
         let side = data.len().isqrt();
         let rgba = tx::dxt_decode(data, side, side, true);
         let path = dir.join(format!("{key:08x}.ktx2"));
-        std::fs::write(&path, tx::ktx2(&rgba, side, side, tx::Kind::Soft))
+        std::fs::write(&path, ktx2::encode(&rgba, side, side, ktx2::Kind::Soft))
             .map_err(io_error(&path))?;
     }
     Ok(())

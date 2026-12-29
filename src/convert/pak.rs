@@ -110,14 +110,15 @@ impl Archive {
         pak.extend(read(format!("{name}.PAB.PS3")));
         let vram = read(format!("{name}_VRAM.PAK.PS3"));
         let mut out: HashMap<u32, Self> = HashMap::new();
-        for e in entries(&pak).filter(|e| !e.data.is_empty()) {
-            let files = &mut out.entry(e.name).or_default().files;
-            files.entry(e.ext).or_insert_with(|| e.data.to_vec());
-        }
-        for e in entries(&vram).filter(|e| !e.data.is_empty()) {
-            let files = &mut out.entry(e.name).or_default().vram;
-            files.entry(e.ext).or_insert_with(|| e.data.to_vec());
-        }
+        let mut add = |pak: &[u8], files: fn(&mut Self) -> &mut Files| {
+            for e in entries(pak).filter(|e| !e.data.is_empty()) {
+                files(out.entry(e.name).or_default())
+                    .entry(e.ext)
+                    .or_insert_with(|| e.data.to_vec());
+            }
+        };
+        add(&pak, |a| &mut a.files);
+        add(&vram, |a| &mut a.vram);
         out
     }
 

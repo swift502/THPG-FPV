@@ -12,12 +12,10 @@ use bevy::{
 
 use crate::{
     fpv::audio::AudioSettings,
-    fpv::drone::DroneSettings,
+    fpv::collision::DroneSettings,
     fpv::video::VideoEffect,
-    render::camera::{
-        AntiAliasing, DEFAULT_EV, DEFAULT_MIN_EXPOSURE, DisplaySettings, ExposureCompensation,
-        WindowChoice,
-    },
+    render::camera::{DEFAULT_EV, DEFAULT_MIN_EXPOSURE, ExposureCompensation},
+    render::display::{AntiAliasing, DisplaySettings, WindowChoice},
     render::gi::{GI_RAYS, GiSettings},
     render::sky::SunAngles,
     render::water::WaterQuality,

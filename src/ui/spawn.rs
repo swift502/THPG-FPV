@@ -15,6 +15,7 @@ use bevy::{
 
 use crate::{
     fpv::drone::{CamMode, Launch},
+    render::camera::reset_lens,
     screenshot::ScreenshotRequest,
     ui::{
         ACCENT, HUD, LINE, LINE_STRONG, MILK, Skin, UiFonts, button, caption, eyebrow, icon,
@@ -83,11 +84,7 @@ fn enter(
 ) {
     let (mut transform, mut free, mut projection) = camera.into_inner();
     free.enabled = false;
-    if let Projection::Perspective(p) = &mut *projection {
-        let default = PerspectiveProjection::default();
-        p.fov = default.fov;
-        p.near = default.near;
-    }
+    reset_lens(&mut projection);
     let Some(first) = spawns.zones().next() else {
         error!("no spawn data in spawns.json");
         *transform = Transform::IDENTITY;

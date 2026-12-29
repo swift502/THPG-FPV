@@ -81,7 +81,6 @@ fn start(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut note
 
 /// Collects the report's description. Always drains the keyboard messages, so the key
 /// that opened the prompt isn't typed into it.
-#[allow(clippy::too_many_arguments)]
 fn text_entry(
     mut capture: ResMut<Capture>,
     mut input: MessageReader<KeyboardInput>,
@@ -166,7 +165,6 @@ fn readout(note: Res<Note>, mut text: Single<&mut Text, With<Readout>>) {
 }
 
 /// A view report can look into empty space. Use a point ahead for THPG_CAM.
-#[allow(clippy::too_many_arguments)]
 fn report_line(
     target: Option<&Target>,
     reason: &str,

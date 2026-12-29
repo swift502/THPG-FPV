@@ -191,6 +191,31 @@ pub fn metres_per_uv(p: &[f64], uv: &[f32], idx: &[u32]) -> f64 {
     if ua > 0.0 { (wa / ua).sqrt() } else { 1.0 }
 }
 
+/// Rebuilds the normals of an object's meshes that `rebuilt_normals.json` lists, together, so they smooth across
+/// materials. Foliage keeps its crown normals.
+fn rebuild_normals(owner: u32, meshes: &mut [MeshData], is_foliage: &[bool]) {
+    let list = &lists::get().normals;
+    let whole = list.objects.values().any(|zone| zone.contains(&owner));
+    let selected: Vec<_> = meshes
+        .iter_mut()
+        .zip(is_foliage)
+        .filter(|(m, foliage)| {
+            !**foliage && (whole || list.parts.contains(&(Key(owner), Key(m.key))))
+        })
+        .map(|(m, _)| m)
+        .collect();
+    if selected.is_empty() {
+        return;
+    }
+    let corners = normals::rebuild(selected.iter().map(|m| (m.p.as_slice(), m.idx.as_slice())));
+    let mut rest = corners.as_slice();
+    for m in selected {
+        let (part, tail) = rest.split_at(m.idx.len());
+        m.set_corner_normals(part);
+        rest = tail;
+    }
+}
+
 impl SceneExport<'_> {
     /// Vertex UV input In.UVk, the UV set index recipes use. Meshes store only the inputs their shader's vertex
     /// program reads (`uv_inputs`), packed; an input it doesn't read is zero.
@@ -247,34 +272,7 @@ impl SceneExport<'_> {
             .iter()
             .map(|m| m.index.is_some_and(|i| self.foliage(i)))
             .collect();
-        let whole = lists::get()
-            .normals
-            .objects
-            .values()
-            .any(|zone| zone.contains(&obj.owner));
-        let selected: Vec<_> = meshes
-            .iter_mut()
-            .zip(&is_foliage)
-            .filter_map(|(m, &foliage)| {
-                (!foliage
-                    && (whole
-                        || lists::get()
-                            .normals
-                            .parts
-                            .contains(&(Key(obj.owner), Key(m.key)))))
-                .then_some(m)
-            })
-            .collect();
-        if !selected.is_empty() {
-            let corners =
-                normals::rebuild(selected.iter().map(|m| (m.p.as_slice(), m.idx.as_slice())));
-            let mut rest = corners.as_slice();
-            for m in selected {
-                let (part, tail) = rest.split_at(m.idx.len());
-                m.set_corner_normals(part);
-                rest = tail;
-            }
-        }
+        rebuild_normals(obj.owner, &mut meshes, &is_foliage);
         if is_foliage.contains(&true) {
             let mut parts: Vec<foliage::Part> = meshes
                 .iter_mut()

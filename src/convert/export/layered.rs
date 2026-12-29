@@ -12,7 +12,7 @@ use super::{
     material::{MatInfo, MeshUvs, alpha_cutoff},
 };
 use crate::convert::{
-    lists,
+    ktx2, lists,
     recipes::{self, Fetch, Recipe, Ref},
     round,
     scene::{BLEND_ALPHA, Material, TWO_SIDED_FLAG},
@@ -320,7 +320,7 @@ impl SceneExport<'_> {
         if t.usage == 1 || self.world.contains(&t.key) {
             return None;
         }
-        Some(self.ktx2_file(&t, "_l", tx::Kind::Linear, || Cow::Borrowed(t.rgba())))
+        Some(self.ktx2_file(&t, "_l", ktx2::Kind::Linear, || Cow::Borrowed(t.rgba())))
     }
 
     fn mask(&self, m: &Material, a: &recipes::Alpha) -> Option<Mask> {
@@ -371,7 +371,7 @@ impl SceneExport<'_> {
             }
             _ => (base_uv, base_scale),
         };
-        let tex = self.ktx2_file(&normal, "_ln", tx::Kind::Normal, || {
+        let tex = self.ktx2_file(&normal, "_ln", ktx2::Kind::Normal, || {
             Cow::Owned(tx::normal_map(&normal))
         });
         Some(Normal { tex, uv, scale })

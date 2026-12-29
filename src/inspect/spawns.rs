@@ -12,7 +12,6 @@ use crate::world::{
 /// How far off the surface the spawn point sits, metres.
 const SURFACE_GAP: f32 = 0.1;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn edit(
     mut inspect: ResMut<Inspect>,
     keys: Res<ButtonInput<KeyCode>>,

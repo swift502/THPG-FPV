@@ -34,8 +34,12 @@ use bevy::{
 };
 
 use crate::{
-    fpv::drone::CamMode,
+    fpv::{OverlayInput, drone::CamMode},
     render::gi::{GiSuppressed, LightsHeld},
+    ui::{
+        menu::{MenuState, Typing, controls_active},
+        shown,
+    },
     world::{
         self, ZoneMesh, ZoneName, ambience::SoundBoxes, lights::Lights, portals::Portals,
         spawns::Spawns, water_sounds::WaterSounds,
@@ -63,44 +67,36 @@ pub fn plugin(app: &mut App) {
             )
                 .chain()
                 .after(crate::fpv::forward_input)
-                .run_if(crate::ui::menu::controls_active)
+                .run_if(controls_active)
                 .run_if(in_state(CamMode::Free)),
         )
         .add_systems(
             Update,
             (
                 show_ui,
-                portals::edit
-                    .run_if(crate::ui::menu::controls_active)
-                    .run_if(in_mode(Mode::Portals)),
+                portals::edit.run_if(editing(Mode::Portals)),
                 portals::draw.after(portals::edit),
-                lights::edit
-                    .run_if(crate::ui::menu::controls_active)
-                    .run_if(in_mode(Mode::Lights)),
+                lights::edit.run_if(editing(Mode::Lights)),
                 lights::draw
                     .after(lights::edit)
                     .run_if(in_mode(Mode::Lights)),
-                sounds::edit
-                    .run_if(crate::ui::menu::controls_active)
-                    .run_if(in_mode(Mode::Sounds)),
+                sounds::edit.run_if(editing(Mode::Sounds)),
                 sounds::draw
                     .after(sounds::edit)
                     .run_if(in_mode(Mode::Sounds)),
                 water::text_entry,
                 water::edit
                     .after(water::text_entry)
-                    .run_if(crate::ui::menu::controls_active.or_else(water_typing))
+                    .run_if(controls_active.or_else(water_typing))
                     .run_if(in_mode(Mode::Water)),
                 water::draw.after(water::edit).run_if(in_mode(Mode::Water)),
-                spawns::edit
-                    .run_if(crate::ui::menu::controls_active)
-                    .run_if(in_mode(Mode::Spawns)),
+                spawns::edit.run_if(editing(Mode::Spawns)),
                 spawns::draw
                     .after(spawns::edit)
                     .run_if(in_mode(Mode::Spawns)),
                 probe
                     .in_set(Probe)
-                    .run_if(crate::ui::menu::controls_active)
+                    .run_if(controls_active)
                     .run_if(inspects_surface),
                 highlight.run_if(inspects_surface),
                 gi_holds,
@@ -108,12 +104,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (
-                zones::edit
-                    .run_if(crate::ui::menu::controls_active)
-                    .run_if(in_mode(Mode::Zones)),
-                zones::show_panel,
-            )
+            (zones::edit.run_if(editing(Mode::Zones)), zones::show_panel)
                 .chain()
                 .after(world::zones::locate)
                 .before(world::zones::apply),
@@ -163,20 +154,12 @@ impl Mode {
         Mode::Spawns,
     ];
 
-    fn key(self) -> Option<KeyCode> {
+    /// The key toggling it, if any, and its label.
+    fn key(self) -> Option<(KeyCode, &'static str)> {
         match self {
-            Mode::Report => Some(KeyCode::KeyX),
-            Mode::Tagging => Some(KeyCode::KeyC),
-            Mode::Zones => Some(KeyCode::KeyZ),
-            _ => None,
-        }
-    }
-
-    fn key_name(self) -> Option<&'static str> {
-        match self {
-            Mode::Report => Some("X"),
-            Mode::Tagging => Some("C"),
-            Mode::Zones => Some("Z"),
+            Mode::Report => Some((KeyCode::KeyX, "X")),
+            Mode::Tagging => Some((KeyCode::KeyC, "C")),
+            Mode::Zones => Some((KeyCode::KeyZ, "Z")),
             _ => None,
         }
     }
@@ -245,6 +228,15 @@ fn inspects_surface(inspect: Res<Inspect>) -> bool {
 /// Run condition: a radius is being typed, so the water editor keeps its readout up to date.
 fn water_typing(entry: Res<RadiusEntry>) -> bool {
     entry.typing()
+}
+
+/// Run condition: the mode is on, and nothing else has its keys.
+fn editing(
+    mode: Mode,
+) -> impl Fn(Res<Inspect>, Res<State<MenuState>>, Typing, Res<OverlayInput>) -> bool {
+    move |inspect, menu, typing, overlay| {
+        inspect.mode == Some(mode) && controls_active(menu, typing, overlay)
+    }
 }
 
 /// Run condition: the mode is on.
@@ -411,7 +403,7 @@ fn toggle(
         }
     } else if let Some(mode) = Mode::ALL
         .into_iter()
-        .find(|m| m.key().is_some_and(|k| keys.just_pressed(k)))
+        .find(|m| m.key().is_some_and(|(key, _)| keys.just_pressed(key)))
     {
         let next = (inspect.mode != Some(mode)).then_some(mode);
         inspect.set_mode(next);
@@ -429,11 +421,7 @@ fn turn_off(mut inspect: ResMut<Inspect>, mut menu: ResMut<DebugMenu>) {
 fn show_ui(inspect: Res<Inspect>, mut ui: Query<&mut Visibility, With<InspectUi>>) {
     for mut v in &mut ui {
         let show = !matches!(inspect.mode, None | Some(Mode::Zones));
-        v.set_if_neq(if show {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        v.set_if_neq(shown(show));
     }
 }
 

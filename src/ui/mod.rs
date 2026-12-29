@@ -80,6 +80,35 @@ impl FromWorld for UiFonts {
     }
 }
 
+/// The visibility of something shown or hidden.
+pub fn shown(on: bool) -> Visibility {
+    if on {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// The display of something laid out or not.
+pub fn display(on: bool) -> Display {
+    if on { Display::Flex } else { Display::None }
+}
+
+/// Lays `node` out or not. Writes only a change: any write lays the UI out again.
+pub fn show(mut node: Mut<Node>, on: bool) {
+    let display = display(on);
+    if node.display != display {
+        node.display = display;
+    }
+}
+
+/// Changes a text, if it differs: any write shapes it again.
+pub fn set_text(mut text: Mut<Text>, value: &str) {
+    if text.0 != value {
+        text.0 = value.to_owned();
+    }
+}
+
 pub fn text(
     content: impl Into<String>,
     font: &Handle<Font>,
@@ -217,23 +246,33 @@ fn skin(
     }
 }
 
-/// A button `height` high with a centred row of children. Buttons are sharp.
+/// A button `height` high with a centred row of children.
 pub fn button(skin: Skin, height: f32, padding: f32) -> impl Bundle {
+    custom_button(skin, button_node(height, padding))
+}
+
+/// A button's layout. Buttons are sharp.
+pub fn button_node(height: f32, padding: f32) -> Node {
+    Node {
+        height: px(height),
+        flex_shrink: 0.0,
+        padding: UiRect::horizontal(px(padding)),
+        column_gap: px(10.0),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect::all(px(1.0)),
+        border_radius: BorderRadius::all(px(3.0)),
+        ..default()
+    }
+}
+
+/// A button with a layout based on [`button_node`].
+pub fn custom_button(skin: Skin, node: Node) -> impl Bundle {
     (
         WButton,
         Hovered::default(),
         skin,
-        Node {
-            height: px(height),
-            flex_shrink: 0.0,
-            padding: UiRect::horizontal(px(padding)),
-            column_gap: px(10.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::all(px(3.0)),
-            ..default()
-        },
+        node,
         BackgroundColor(skin.bg),
         BorderColor::all(skin.border),
     )
@@ -280,7 +319,7 @@ pub fn keycap(
 }
 
 /// A row of blocks showing a fraction from 0 to 1, like an OSD battery gauge.
-#[derive(Component)]
+#[derive(Component, PartialEq)]
 pub struct Gauge(pub f32);
 
 pub fn gauge(parent: &mut ChildSpawnerCommands, blocks: usize, marker: impl Bundle) {

@@ -109,7 +109,7 @@ impl Source for FpvVoice {
 }
 
 fn start(mut commands: Commands, mut sounds: ResMut<Assets<FpvSound>>, fpv: Res<fpv::Fpv>) {
-    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+    let Some(api) = fpv.api() else {
         return;
     };
     fpv::check("audio", unsafe {

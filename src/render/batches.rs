@@ -29,7 +29,6 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn log_batches(
     opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
     mask: Res<ViewBinnedRenderPhases<AlphaMask3d>>,

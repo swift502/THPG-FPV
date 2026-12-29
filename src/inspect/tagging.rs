@@ -195,7 +195,6 @@ impl Tint {
 struct Tinted;
 
 /// Colours tagged materials in tagging mode, and meshes with rebuilt normals in their mode.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn tint(
     mut commands: Commands,
     inspect: Res<Inspect>,

@@ -44,13 +44,10 @@ pub(super) fn apply(
                         texture: mat.emissive_texture.clone(),
                         exposure: mat.emissive_exposure_weight,
                     });
-                let tint = mat.base_color.to_linear();
-                let strength = LOW_EMISSIVE_STRENGTH;
-                mat.emissive = LinearRgba::rgb(
-                    tint.red * strength,
-                    tint.green * strength,
-                    tint.blue * strength,
-                );
+                mat.emissive = LinearRgba {
+                    alpha: 1.0,
+                    ..mat.base_color.to_linear() * LOW_EMISSIVE_STRENGTH
+                };
                 mat.emissive_texture = mat.base_color_texture.clone();
                 mat.emissive_exposure_weight = 1.0;
             } else if let Some(own) = originals.remove(surface) {

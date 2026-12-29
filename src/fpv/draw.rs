@@ -20,6 +20,7 @@ use bevy::{
 };
 
 use super::{Api, DrawData, TEXTURE_OSD_FONT, TEXTURE_OVERLAY_FONT, api, texture};
+use crate::ui::shown;
 
 const OVERLAY_LAYER: usize = 1;
 
@@ -37,7 +38,7 @@ pub struct DrawLayer {
 #[derive(Component)]
 pub(super) struct OverlayLayer;
 
-/// The Betaflight OSD's layer, under the overlay; drawn by `video.rs`.
+/// The Betaflight OSD's layer, under the overlay; drawn by `video`.
 #[derive(Component)]
 pub struct OsdLayer;
 
@@ -104,10 +105,10 @@ pub(super) fn draw_overlay(
     layer: Single<(&mut DrawLayer, &mut Visibility), With<OverlayLayer>>,
 ) {
     let Some(api) = api() else { return };
-    let (mut layer, mut visibility) = layer.into_inner();
+    let (mut layer, visibility) = layer.into_inner();
     // SAFETY: the draw data stays valid until the next call
     let data = unsafe { (api.overlay_render)(time.delta_secs()).as_ref() };
-    assets.draw(api, data, window.size(), &mut layer, &mut visibility);
+    assets.draw(api, data, window.size(), &mut layer, visibility);
 }
 
 /// Avoid clearing and compositing a transparent window-sized image when both layers are empty.
@@ -138,26 +139,15 @@ impl DrawAssets<'_> {
         data: Option<&DrawData>,
         window: Vec2,
         layer: &mut DrawLayer,
-        visibility: &mut Visibility,
+        mut visibility: Mut<Visibility>,
     ) {
-        let mut show = |shown: bool| {
-            let wanted = if shown {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-            // compared first: a write marks it changed
-            if *visibility != wanted {
-                *visibility = wanted;
-            }
-        };
         let Some(data) = data.filter(|d| d.total_index_count > 0) else {
-            show(false);
+            visibility.set_if_neq(Visibility::Hidden);
             return;
         };
         self.update_texture(api, layer);
         let mesh = layer_mesh_from(data, layer.texture_id, window);
-        show(mesh.is_some());
+        visibility.set_if_neq(shown(mesh.is_some()));
         if let Some(mesh) = mesh {
             let _ = self.meshes.insert(&layer.mesh, mesh);
         }

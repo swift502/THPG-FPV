@@ -268,16 +268,16 @@ fn unwrap(
         // Try all three edge directions to avoid wasting space on diagonal strips.
         let mut best = f32::INFINITY;
         let mut size = UVec2::ZERO;
-        for i in 0..3 {
-            let x = (plan[start][(i + 1) % 3] - plan[start][i]).normalize_or_zero();
+        let [a, b, c] = plan[start];
+        for edge in [b - a, c - b, a - c] {
+            let x = edge.normalize_or_zero();
             if x == Vec2::ZERO {
                 continue;
             }
             let project = |p: Vec2| vec2(p.dot(x), x.perp_dot(p)) * DENSITY;
             let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
             for &id in &faces {
-                for k in 0..3 {
-                    let p = project(plan[id - base][k]);
+                for p in plan[id - base].map(project) {
                     lo = lo.min(p);
                     hi = hi.max(p);
                 }

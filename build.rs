@@ -1,6 +1,6 @@
 //! Embeds `data/icon.ico` as the exe's icon (Explorer, desktop, taskbar) on Windows/MSVC. The icon is written as a
 //! compiled resource file (`.res`), which link.exe takes directly, so no resource compiler is needed. Its group id
-//! is 1 (`icon::ICON_ID`).
+//! is 1 (`ui::window_icon::ICON_ID`).
 
 use std::path::PathBuf;
 

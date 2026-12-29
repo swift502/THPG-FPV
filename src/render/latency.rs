@@ -16,7 +16,7 @@ use bevy::{
 };
 use spin_sleep::SpinSleeper;
 
-use super::camera::DisplaySettings;
+use super::display::DisplaySettings;
 
 pub fn plugin(app: &mut App) {
     if app.get_sub_app(RenderExtractApp).is_none() {

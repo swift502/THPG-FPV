@@ -6,10 +6,11 @@
 //! This module loads and initialises the library; its submodules hold the bindings (`ffi`), forward
 //! keyboard and mouse (`input`), and draw the overlay (`draw`): libfpv hands over Dear ImGui draw
 //! lists, which become 2D meshes drawn by a second camera over everything. The Betaflight OSD is
-//! drawn the same way, under it (`video.rs`). The drone is in `drone.rs`, the sound in
-//! `audio.rs`, the video feed in `video.rs`.
+//! drawn the same way, under it (`video`). The drone is in `drone.rs`, the world it hits in `collision.rs`, the sound
+//! in `audio.rs`, the video feed in `video`.
 
 pub mod audio;
+pub mod collision;
 mod draw;
 pub mod drone;
 mod ffi;
@@ -31,26 +32,38 @@ pub use ffi::Material;
 pub use input::{OverlayInput, forward_input, overlay_key_name, overlay_released};
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins((drone::plugin, audio::plugin, video::plugin))
-        .insert_resource(init())
-        .init_resource::<OverlayInput>()
-        .add_systems(Startup, draw::setup)
-        .add_systems(PreUpdate, forward_input.after(InputSystems))
-        .add_systems(PostUpdate, draw::draw_overlay)
-        .add_systems(
-            PostUpdate,
-            draw::overlay_camera
-                .after(draw::draw_overlay)
-                .before(bevy::camera::CameraUpdateSystems),
-        )
-        .add_systems(Last, terminate.run_if(on_message::<AppExit>));
+    app.add_plugins((
+        collision::plugin,
+        drone::plugin,
+        audio::plugin,
+        video::plugin,
+    ))
+    .insert_resource(init())
+    .init_resource::<OverlayInput>()
+    .add_systems(Startup, draw::setup)
+    .add_systems(PreUpdate, forward_input.after(InputSystems))
+    .add_systems(PostUpdate, draw::draw_overlay)
+    .add_systems(
+        PostUpdate,
+        draw::overlay_camera
+            .after(draw::draw_overlay)
+            .before(bevy::camera::CameraUpdateSystems),
+    )
+    .add_systems(Last, terminate.run_if(on_message::<AppExit>));
 }
 
 /// Whether libfpv loaded and initialised. Without it the overlay may still show (an "install the
 /// runtime" dialog when only `libfpv-server.exe` is missing).
 #[derive(Resource)]
 pub struct Fpv {
-    pub ready: bool,
+    ready: bool,
+}
+
+impl Fpv {
+    /// The library, if it's ready to use.
+    pub fn api(&self) -> Option<&'static Api> {
+        api().filter(|_| self.ready)
+    }
 }
 
 /// libfpv's data folder (settings, EEPROMs), as passed to init.
@@ -132,9 +145,7 @@ fn init() -> Fpv {
 /// Stops libfpv on exit and ends the process: tearing down the app after it corrupts the heap
 /// (STATUS_HEAP_CORRUPTION). Runs after everything else saved on exit (`menu`'s settings).
 pub fn terminate(fpv: Res<Fpv>) {
-    if fpv.ready
-        && let Some(api) = api()
-    {
+    if let Some(api) = fpv.api() {
         unsafe { (api.global_terminate)() };
         std::process::exit(0);
     }

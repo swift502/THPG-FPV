@@ -1,4 +1,4 @@
-//! Rendering: camera and display settings (`camera`), sun, sky and cached cascades (`sky`, `shadows`),
+//! Rendering: camera (`camera`), display settings and window (`display`), sun, sky and cached cascades (`sky`, `shadows`),
 //! materials (`layers`, `water`, `puddles`), water jets (`particles`) and baked global illumination (`gi`).
 //! `warmup` prepares map pipelines before zone changes.
 //! `latency` paces input, pose sampling and presentation.
@@ -6,6 +6,7 @@
 
 mod batches;
 pub mod camera;
+pub mod display;
 pub mod gi;
 pub mod latency;
 pub mod layers;
@@ -33,6 +34,7 @@ pub fn plugin(app: &mut App) {
         shadows::plugin,
         sky::plugin,
         camera::plugin,
+        display::plugin,
         gi::plugin,
         warmup::plugin,
         latency::plugin,

@@ -40,6 +40,11 @@ windows-sys = { version = "0.52", features = [
 default = ["dev"]
 dev = []
 
+# Bevy systems take as many parameters, and queries as long types, as they need.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [profile.dev]
 opt-level = 1
 

@@ -4,7 +4,9 @@
 use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
 
 use super::{Inspect, Mode};
-use crate::ui::{LINE, PANEL, Skin, UiFonts, button, caption, eyebrow, keycap, shadow};
+use crate::ui::{
+    LINE, PANEL, Skin, UiFonts, button_node, caption, custom_button, eyebrow, keycap, shadow,
+};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<DebugMenu>()
@@ -88,20 +90,15 @@ fn rebuild(
                 modes.sort_by_key(|m| (m.key().is_none(), m.name()));
                 for mode in modes {
                     let skin = Skin::PLAIN;
+                    let node = Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..button_node(34.0, 12.0)
+                    };
                     panel
-                        .spawn((Entry(mode), button(skin, 34.0, 12.0)))
-                        .insert(Node {
-                            height: px(34.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            padding: UiRect::horizontal(px(12.0)),
-                            border: UiRect::all(px(1.0)),
-                            border_radius: BorderRadius::all(px(3.0)),
-                            ..default()
-                        })
+                        .spawn((Entry(mode), custom_button(skin, node)))
                         .with_children(|b| {
                             b.spawn(caption(&f, mode.name(), 12.0, skin, 0.12));
-                            if let Some(key) = mode.key_name() {
+                            if let Some((_, key)) = mode.key() {
                                 keycap(b, &f, key, Some(skin), 3.0, ());
                             }
                         });

@@ -113,7 +113,6 @@ pub(super) fn extract(
     };
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn schedule(
     mut commands: Commands,
     time: Res<Time<Real>>,
@@ -132,7 +131,7 @@ pub(super) fn schedule(
     let active = settings.enabled && !suppressed.0;
     let now = time.elapsed_secs_f64();
     // a save goes on with GI off too, and no job starts until it ends
-    let saving = baker.saving.as_ref().is_some_and(|s| !s.is_finished());
+    let saving = baker.saving();
     progress.set_if_neq(GiProgress {
         fraction: if saving {
             Some(1.0)
@@ -166,7 +165,7 @@ pub(super) fn schedule(
     let Some(atlas) = baker.lay_out(limit, &scene, &images, &mut meshes, &mut commands) else {
         return;
     };
-    if baker.saving.as_ref().is_some_and(|s| !s.is_finished()) {
+    if baker.saving() {
         return;
     }
     if std::mem::take(&mut baker.outdated_cache) {
@@ -195,6 +194,11 @@ impl Baker {
             Some(job) => job.loading.load(Ordering::Relaxed),
             None => !self.outdated_cache && self.cache_path().is_file(),
         }
+    }
+
+    /// Whether the cache is being written.
+    fn saving(&self) -> bool {
+        self.saving.as_ref().is_some_and(|s| !s.is_finished())
     }
 
     fn cache_path(&self) -> PathBuf {

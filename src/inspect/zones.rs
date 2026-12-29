@@ -5,7 +5,10 @@
 use bevy::{prelude::*, shape::Aabb3d, text::FontSize};
 
 use super::{Inspect, Mode};
-use crate::world::zones::{CELL, CellGrid, CurrentZone, Segments, ZoneDisplay, ZoneMode, cell_of};
+use crate::{
+    ui::{set_text, shown},
+    world::zones::{CELL, CellGrid, CurrentZone, Segments, ZoneDisplay, ZoneMode, cell_of},
+};
 
 /// The picked segment, kept while the panel is closed.
 #[derive(Resource, Default)]
@@ -168,7 +171,6 @@ pub(super) fn edit(
 }
 
 /// Shows the panel in zone mode, and outlines the camera's cell.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn show_panel(
     inspect: Res<Inspect>,
     picked: Res<Picked>,
@@ -197,7 +199,7 @@ pub(super) fn show_panel(
     let name = segments.names[picked.0].trim_start_matches("Z_");
     let here = current.0.map(|h| &segments.names[h]);
     let mode = |s: usize| here.map(|h| display.mode(h, &segments.names[s]));
-    let mut header = match here {
+    let header = match here {
         None => format!("ZONES  no cell grid\nEnter: cell to {name}  Z / Tab close"),
         Some(here) => {
             let count = |m| {
@@ -224,18 +226,12 @@ pub(super) fn show_panel(
         match *part {
             PanelPart::Root => {
                 if let Some(mut v) = visibility {
-                    v.set_if_neq(if open {
-                        Visibility::Inherited
-                    } else {
-                        Visibility::Hidden
-                    });
+                    v.set_if_neq(shown(open));
                 }
             }
             PanelPart::Header => {
-                if let Some(mut text) = text
-                    && text.0 != header
-                {
-                    text.0 = std::mem::take(&mut header);
+                if let Some(text) = text {
+                    set_text(text, &header);
                 }
             }
             PanelPart::Row(s) => {

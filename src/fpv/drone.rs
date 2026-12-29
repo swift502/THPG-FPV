@@ -3,44 +3,30 @@
 //! (`ui::spawn`), and M returns to it. Space switches between the free camera and the drone; R respawns it at its
 //! launch point.
 //!
-//! The world collides as static triangles: every full-detail zone's meshes, minus occluders, the [`NoCollision`]
-//! materials and, with the menu's Wire collision off, the [`Wire`] ones, handed to libfpv on a worker thread whenever
-//! they change (loading takes about a second per million triangles). Each world segment has its own material, switched
-//! off while [`crate::world::zones`] has the segment off. The drone launches from the chosen spawn point, or else from
-//! the ground under the camera, and the camera rides on it with libfpv's FPV camera. After each tick,
-//! `pass_portal` moves a drone that crossed a portal ([`crate::world::portals`]) to the exit.
+//! The drone launches from the chosen spawn point, or else from the ground under the camera, once the world collides
+//! (`collision`), and the camera rides on it with libfpv's FPV camera. After each tick, `pass_portal` moves a drone
+//! that crossed a portal ([`crate::world::portals`]) to the exit.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    thread::JoinHandle,
-    time::Instant,
-};
-
-use bevy::{
-    camera_controller::free_camera::FreeCameraState, prelude::*,
-    world_serialization::WorldInstanceReady,
-};
+use bevy::{camera_controller::free_camera::FreeCameraState, prelude::*};
 
 use crate::{
-    fpv::{self, Api, Fpv, FpvDrone, Frame},
+    fpv::{
+        self, Api, Fpv, FpvDrone, Frame,
+        collision::{self, Collision, SIM},
+    },
+    render::camera::reset_lens,
     ui::menu::MenuState,
     world::{
-        SceneMeshes, ZoneMesh, ZoneName,
         portals::{Crossing, Portals},
-        tags::{NoCollision, Tagged, Wire},
-        zones::{Segments, ZoneCollision},
+        zones::ZoneCollision,
     },
 };
 
 pub fn plugin(app: &mut App) {
     app.init_state::<CamMode>()
-        .init_resource::<Collision>()
         .init_resource::<Launch>()
         .init_resource::<Sim>()
-        .init_resource::<DroneSettings>()
         .add_systems(Startup, start_mode)
-        .add_observer(zone_loaded)
         .add_systems(OnEnter(CamMode::Drone), enter_drone)
         .add_systems(OnEnter(CamMode::Free), enter_free)
         .add_systems(OnEnter(CamMode::Spawn), forget_spawn)
@@ -48,7 +34,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 toggle_mode.run_if(crate::ui::menu::controls_active),
-                (gather_collision, load_collision, zone_materials).chain(),
+                collision::update(),
                 (
                     respawn.run_if(crate::ui::menu::controls_active),
                     launch,
@@ -74,248 +60,11 @@ pub enum CamMode {
     Spawn,
 }
 
-/// A world change waits this long for more before collision reloads, seconds.
-const RELOAD_DELAY: f64 = 1.0;
-/// How far below the camera the drone finds ground to launch from, metres.
-const LAUNCH_DROP: f32 = 300.0;
 /// After a respawn the drone is reset again every frame for this long, so it starts still.
 const HOLD_SECS: f64 = 0.1;
 /// After a launch the camera waits this long (simulation seconds) before following the drone:
 /// the first frames can still show the old pose.
 const SHOW_DELAY: f64 = 0.05;
-
-/// Held around host-thread libfpv calls that touch the drone or the world, so loading collision
-/// on its worker thread never overlaps them.
-static SIM: Mutex<()> = Mutex::new(());
-
-// --- collision
-
-/// The menu's drone settings.
-#[derive(Resource, Default)]
-pub struct DroneSettings {
-    /// [`Wire`] materials collide (off by default).
-    pub wire_collision: bool,
-}
-
-/// On a full-detail zone root whose scene has loaded.
-#[derive(Component)]
-struct ZoneLoaded;
-
-fn zone_loaded(
-    ready: On<WorldInstanceReady>,
-    mut commands: Commands,
-    zones: Query<&ZoneMesh, With<WorldAssetRoot>>,
-) {
-    if zones.get(ready.entity).is_ok_and(|z| !z.lod) {
-        commands.entity(ready.entity).insert(ZoneLoaded);
-    }
-}
-
-/// One zone's collision triangles, world space.
-struct ZoneTriangles {
-    positions: Arc<Vec<f32>>,
-    indices: Arc<Vec<u32>>,
-    material: u8,
-}
-
-/// The world's collision triangles and their loading into libfpv.
-#[derive(Resource, Default)]
-pub struct Collision {
-    zones: HashMap<Entity, ZoneTriangles>,
-    /// When the triangles last changed without libfpv having them yet.
-    changed: Option<f64>,
-    job: Option<JoinHandle<()>>,
-    /// libfpv has had the world at least once.
-    loaded: bool,
-}
-
-/// Full-detail zones collide; LOD shells, occluders, the [`NoCollision`] materials and, with wire collision off,
-/// the [`Wire`] ones don't. Each zone becomes one triangle list, rebuilt when the tags or the setting change.
-#[allow(clippy::too_many_arguments)]
-fn gather_collision(
-    time: Res<Time<Real>>,
-    mut collision: ResMut<Collision>,
-    no_collision: Res<Tagged<NoCollision>>,
-    wires: Res<Tagged<Wire>>,
-    settings: Res<DroneSettings>,
-    added: Query<Entity, Added<ZoneLoaded>>,
-    loaded: Query<Entity, With<ZoneLoaded>>,
-    names: Query<&ZoneName>,
-    segments: Res<Segments>,
-    scenes: SceneMeshes,
-    meshes: Res<Assets<Mesh>>,
-) {
-    let roots: Vec<Entity> =
-        if no_collision.is_changed() || wires.is_changed() || settings.is_changed() {
-            loaded.iter().collect()
-        } else {
-            added.iter().collect()
-        };
-    if roots.is_empty() {
-        return;
-    }
-    let solid = |material: &str| {
-        !no_collision.contains(material) && (settings.wire_collision || !wires.contains(material))
-    };
-    for root in roots {
-        let mut positions = Vec::new();
-        let mut indices = Vec::new();
-        for placed in scenes.of(root) {
-            if placed.occluder || !solid(placed.material) {
-                continue;
-            }
-            let Some(mesh) = meshes.get(placed.mesh) else {
-                continue;
-            };
-            let (Some(mesh_positions), Some(mesh_indices)) = (
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-                    .and_then(|a| a.as_float3()),
-                mesh.indices(),
-            ) else {
-                continue;
-            };
-            let base = (positions.len() / 3) as u32;
-            positions.extend(
-                mesh_positions
-                    .iter()
-                    .flat_map(|&p| placed.transform.transform_point3(p.into()).to_array()),
-            );
-            indices.extend(mesh_indices.iter().map(|i| base + i as u32));
-        }
-        indices.truncate(indices.len() / 3 * 3);
-        if indices.is_empty() {
-            collision.zones.remove(&root);
-            continue;
-        }
-        let segment = names.get(root).ok().and_then(|n| segments.of(&n.0));
-        collision.zones.insert(
-            root,
-            ZoneTriangles {
-                positions: Arc::new(positions),
-                indices: Arc::new(indices),
-                material: segment.map_or(0, segment_material),
-            },
-        );
-    }
-    collision.changed = Some(time.elapsed_secs_f64());
-}
-
-/// Hands the world to libfpv once it has stopped changing for [`RELOAD_DELAY`].
-fn load_collision(fpv: Res<Fpv>, time: Res<Time<Real>>, mut collision: ResMut<Collision>) {
-    if collision.job.as_ref().is_some_and(JoinHandle::is_finished) {
-        let _ = collision.job.take().unwrap().join();
-        collision.loaded = true;
-    }
-    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
-        return;
-    };
-    let Some(changed) = collision.changed else {
-        return;
-    };
-    if collision.job.is_some() || time.elapsed_secs_f64() - changed < RELOAD_DELAY {
-        return;
-    }
-    collision.changed = None;
-    let zones: Vec<_> = collision
-        .zones
-        .values()
-        .map(|z| (z.positions.clone(), z.indices.clone(), z.material))
-        .collect();
-    collision.job = Some(std::thread::spawn(move || {
-        let meshes: Vec<fpv::FpvMesh> = zones
-            .iter()
-            .map(|(positions, indices, material)| fpv::FpvMesh {
-                positions: positions.as_ptr(),
-                vertex_count: (positions.len() / 3) as u32,
-                vertex_stride: 0,
-                indices: indices.as_ptr(),
-                triangle_count: (indices.len() / 3) as u32,
-                materials: std::ptr::null(),
-                material: *material,
-            })
-            .collect();
-        let triangles: usize = zones.iter().map(|z| z.1.len() / 3).sum();
-        let _sim = SIM.lock().unwrap_or_else(|e| e.into_inner());
-        let start = Instant::now();
-        // SAFETY: the meshes point into `zones`, alive until the call returns (libfpv copies them)
-        let result = unsafe { (api.static_surfaces_load)(meshes.as_ptr(), meshes.len() as u32) };
-        if fpv::check("loading collision", result) {
-            info!(
-                "libfpv collision: {triangles} triangles in {} zones, {:.1} s",
-                zones.len(),
-                start.elapsed().as_secs_f32()
-            );
-        }
-    }));
-}
-
-/// A world segment's collision material.
-fn segment_material(segment: usize) -> u8 {
-    segment as u8 + 1
-}
-
-/// Segments that are off stop colliding.
-fn zone_materials(fpv: Res<Fpv>, zones: Res<ZoneCollision>, mut applied: Local<Option<Vec<bool>>>) {
-    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
-        return;
-    };
-    for (segment, &collides) in zones.0.iter().enumerate() {
-        if applied.as_ref().and_then(|a| a.get(segment)) == Some(&collides) {
-            continue;
-        }
-        let material = fpv::Material {
-            restitution: 0.2,
-            friction: 0.55,
-            flags: if collides {
-                0
-            } else {
-                fpv::MATERIAL_NO_COLLISION
-            },
-        };
-        fpv::check("zone material", unsafe {
-            (api.material_set)(segment_material(segment), &material)
-        });
-    }
-    *applied = Some(zones.0.clone());
-}
-
-/// The highest ground at most [`LAUNCH_DROP`] below `origin`.
-fn ground_below(collision: &Collision, zones: &ZoneCollision, origin: Vec3) -> Option<Vec3> {
-    let p = origin.xz();
-    let mut best: Option<f32> = None;
-    for zone in collision.zones.values() {
-        if zone.material > 0 && !zones.0.get(zone.material as usize - 1).is_none_or(|c| *c) {
-            continue;
-        }
-        let vertex = |i: u32| {
-            let i = i as usize * 3;
-            Vec3::from_slice(&zone.positions[i..i + 3])
-        };
-        for &[a, b, c] in zone.indices.as_chunks().0 {
-            let [a, b, c] = [vertex(a), vertex(b), vertex(c)];
-            let (a2, b2, c2) = (a.xz(), b.xz(), c.xz());
-            if p.cmplt(a2.min(b2).min(c2)).any() || p.cmpgt(a2.max(b2).max(c2)).any() {
-                continue;
-            }
-            // barycentric coordinates in the horizontal plane
-            let area = (b2 - a2).perp_dot(c2 - a2);
-            if area.abs() < 1e-9 {
-                continue;
-            }
-            let u = (b2 - p).perp_dot(c2 - p) / area;
-            let v = (c2 - p).perp_dot(a2 - p) / area;
-            let w = 1.0 - u - v;
-            if u < 0.0 || v < 0.0 || w < 0.0 {
-                continue;
-            }
-            let y = a.y * u + b.y * v + c.y * w;
-            if y <= origin.y && y >= origin.y - LAUNCH_DROP && best.is_none_or(|b| y > b) {
-                best = Some(y);
-            }
-        }
-    }
-    best.map(|y| Vec3::new(origin.x, y, origin.z))
-}
 
 // --- camera modes
 
@@ -376,11 +125,7 @@ fn enter_free(
     free.pitch = pitch;
     free.velocity = Vec3::ZERO;
     free.enabled = true;
-    if let Projection::Perspective(p) = &mut *projection {
-        let default = PerspectiveProjection::default();
-        p.fov = default.fov;
-        p.near = default.near;
-    }
+    reset_lens(&mut projection);
 }
 
 // --- the drone
@@ -501,10 +246,10 @@ fn launch(
     mut sim: ResMut<Sim>,
     camera: Single<&Transform, With<Camera3d>>,
 ) {
-    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+    let Some(api) = fpv.api() else {
         return;
     };
-    if !launch.pending || !collision.loaded {
+    if !launch.pending || !collision.loaded() {
         return;
     }
     let Ok(_lock) = SIM.try_lock() else {
@@ -513,8 +258,9 @@ fn launch(
     launch.pending = false;
     let pose = launch.chosen.take().unwrap_or_else(|| {
         let (yaw, _, _) = camera.rotation.to_euler(EulerRot::YXZ);
-        let position =
-            ground_below(&collision, &zones, camera.translation).unwrap_or(camera.translation);
+        let position = collision
+            .ground_below(&zones, camera.translation)
+            .unwrap_or(camera.translation);
         (position, Quat::from_rotation_y(yaw))
     });
     let position = pose.0;
@@ -664,7 +410,7 @@ fn pause(
     menu: Res<State<MenuState>>,
     mut applied: Local<Option<bool>>,
 ) {
-    let Some(api) = fpv::api().filter(|_| fpv.ready) else {
+    let Some(api) = fpv.api() else {
         return;
     };
     let paused = *mode.get() != CamMode::Drone || *menu.get() != MenuState::Closed;

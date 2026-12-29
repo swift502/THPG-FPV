@@ -143,7 +143,6 @@ impl Tool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn edit(
     inspect: Res<Inspect>,
     keys: Res<ButtonInput<KeyCode>>,

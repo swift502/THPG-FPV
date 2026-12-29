@@ -1,7 +1,6 @@
 //! The HUD, on see-through boxes: the frame rate readout (top right), the lighting bake's progress (bottom right),
 //! and in the free camera its label (top centre) and key guide (bottom left). The pause menu's System tab turns
-//! the readout and the progress on or off. Timed runs (`THPG_FPS_LOG`)
-//! log frame time, percentiles and bake progress.
+//! the readout and the progress on or off. Timed runs (`THPG_FPS_LOG`) log frame time, percentiles and bake progress.
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
@@ -13,7 +12,8 @@ use crate::{
     fpv::drone::CamMode,
     render::gi::GiProgress,
     ui::{
-        ACCENT, FOAM, Gauge, HUD, LATTE, LINE, MILK, UiFonts, eyebrow, gauge, keycap, label, text,
+        ACCENT, FOAM, Gauge, HUD, LATTE, LINE, MILK, UiFonts, display, eyebrow, gauge, keycap,
+        label, shown, text,
     },
 };
 
@@ -282,14 +282,6 @@ fn free_camera(mut commands: Commands, f: Res<UiFonts>) {
         });
 }
 
-fn shown(on: bool) -> Visibility {
-    if on {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    }
-}
-
 fn fps_visibility(settings: Res<HudSettings>, mut fps: Single<&mut Visibility, With<FpsBox>>) {
     **fps = shown(settings.fps);
 }
@@ -341,7 +333,7 @@ fn bake_progress(
     let (gauge, node) = &mut *fill;
     // the last block never lights: a full bar that is still waiting reads as stuck
     gauge.0 = p * (BAKE_BLOCKS - 1) as f32 / BAKE_BLOCKS as f32;
-    node.display = if alone { Display::None } else { Display::Flex };
+    node.display = display(!alone);
     title.0 = if progress.saving {
         "SAVING LIGHTING CACHE"
     } else if progress.loading {

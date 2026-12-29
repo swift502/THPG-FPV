@@ -67,7 +67,7 @@ fn watchdog() {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs_f32(WATCHDOG_SECS));
         eprintln!("screenshot: no result after {WATCHDOG_SECS} s, giving up");
-        crate::render::camera::release_cursor();
+        crate::render::display::release_cursor();
         std::process::exit(2);
     });
 }
@@ -125,7 +125,6 @@ fn wait_for_map(
 }
 
 /// After `DELAY_SECS` and the layered textures, takes the shot, then exits once it is saved.
-#[allow(clippy::too_many_arguments)]
 fn take_screenshot(
     mut request: ResMut<ScreenshotRequest>,
     mut commands: Commands,

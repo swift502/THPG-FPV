@@ -156,10 +156,15 @@ impl Grid {
         self.min + self.dims.as_ivec3() - 1
     }
 
+    /// Where `cell`, which the grid holds, is in `cells`.
+    fn index(&self, cell: IVec3) -> usize {
+        let c = (cell - self.min).as_uvec3();
+        ((c.y * self.dims.z + c.z) * self.dims.x + c.x) as usize
+    }
+
     /// The segment of `cell`, or of the nearest edge cell outside the grid.
     fn get(&self, cell: IVec3) -> u8 {
-        let c = (cell.clamp(self.min, self.max()) - self.min).as_uvec3();
-        self.cells[((c.y * self.dims.z + c.z) * self.dims.x + c.x) as usize]
+        self.cells[self.index(cell.clamp(self.min, self.max()))]
     }
 
     /// The segment of the cell holding `p`.
@@ -186,8 +191,8 @@ impl Grid {
                 cells,
             };
         }
-        let c = (cell - self.min).as_uvec3();
-        self.cells[((c.y * self.dims.z + c.z) * self.dims.x + c.x) as usize] = s;
+        let index = self.index(cell);
+        self.cells[index] = s;
     }
 
     /// `zone_cells.bin`; its segments are matched to ours by name.
@@ -301,7 +306,6 @@ pub fn locate(
 }
 
 /// Shows each zone's full-detail scene or LOD shell (or neither) as the table says for the camera's segment.
-#[allow(clippy::too_many_arguments)]
 pub fn apply(
     current: Res<CurrentZone>,
     cam_mode: Res<State<CamMode>>,

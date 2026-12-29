@@ -28,8 +28,8 @@ use self::{
 };
 use crate::fpv::drone::{CamMode, Launch};
 use crate::ui::{
-    ACCENT, BEAN, FOAM, LATTE, LINE, MILK, PANEL, ROAST, Skin, UiFonts, button, caption, eyebrow,
-    icon, keycap, label, shadow, text, wordmark,
+    ACCENT, BEAN, FOAM, LATTE, LINE, MILK, PANEL, ROAST, Skin, UiFonts, button, button_node,
+    caption, custom_button, eyebrow, icon, keycap, label, shadow, show, text, wordmark,
 };
 
 pub(crate) use settings::load_settings;
@@ -285,27 +285,26 @@ fn footer(panel: &mut ChildSpawnerCommands, f: &UiFonts) {
             BorderColor::all(LINE),
         ))
         .with_children(|bar| {
-            let skin = Skin::PRIMARY;
+            let (main, plain) = (Skin::PRIMARY, Skin::PLAIN);
             footer_button(
                 bar,
                 f,
                 Action::OpenOverlay,
                 "Drone settings",
                 "F8",
-                skin,
+                main,
                 OverlayKey,
             );
-            let skin = Skin::PLAIN;
             footer_button(
                 bar,
                 f,
                 Action::ToggleCamera,
                 "Free camera",
                 "Space",
-                skin,
+                plain,
                 (),
             );
-            footer_button(bar, f, Action::Respawn, "Respawn", "R", Skin::PLAIN, ());
+            footer_button(bar, f, Action::Respawn, "Respawn", "R", plain, ());
         });
 }
 
@@ -319,18 +318,12 @@ fn footer_button(
     skin: Skin,
     marker: impl Bundle,
 ) {
-    bar.spawn((action, button(skin, 36.0, 16.0)))
-        .insert(Node {
-            height: px(36.0),
-            flex_grow: 1.0,
-            flex_basis: px(0.0),
-            column_gap: px(10.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::all(px(3.0)),
-            ..default()
-        })
+    let node = Node {
+        flex_grow: 1.0,
+        flex_basis: px(0.0),
+        ..button_node(36.0, 0.0)
+    };
+    bar.spawn((action, custom_button(skin, node)))
         .with_children(|b| {
             b.spawn(caption(f, name, 13.0, skin, 0.12));
             keycap(b, f, key, Some(skin), 3.0, marker);
@@ -402,16 +395,11 @@ fn system_page(p: &mut ChildSpawnerCommands, f: &UiFonts) {
     row(p, f, "Quit to desktop", |c| {
         let skin = Skin::PLAIN;
         // as wide as the switches above
-        c.spawn((Action::Quit, button(skin, 30.0, 0.0)))
-            .insert(Node {
-                width: px(140.0),
-                height: px(30.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(3.0)),
-                ..default()
-            })
+        let node = Node {
+            width: px(140.0),
+            ..button_node(30.0, 0.0)
+        };
+        c.spawn((Action::Quit, custom_button(skin, node)))
             .with_children(|b| {
                 b.spawn(caption(f, "Quit", 12.0, skin, 0.12));
             });
@@ -519,7 +507,7 @@ fn page(
 fn show_overlay_key(mut labels: Query<&mut Text, With<OverlayKey>>) {
     let key = crate::fpv::overlay_key_name();
     for mut text in &mut labels {
-        text.0 = key.to_string();
+        text.0.clone_from(&key);
     }
 }
 
@@ -579,7 +567,7 @@ fn toggle_menu(
     }
 }
 
-/// The camera controller is released by `camera::pause_camera`, which also watches the menu.
+/// The free camera stops by itself: `camera::pause_camera` also watches the menu.
 fn open(mut time: ResMut<Time<Virtual>>, mut root: Single<&mut Node, With<MenuRoot>>) {
     time.pause();
     root.display = Display::Flex;
@@ -648,15 +636,8 @@ fn on_activate(
 
 /// Shows the open tab's page.
 fn show_tab(tab: Res<MenuTab>, mut pages: Query<(&Page, &mut Node)>) {
-    for (page, mut node) in &mut pages {
-        let display = if page.0 == *tab {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
-        }
+    for (page, node) in &mut pages {
+        show(node, page.0 == *tab);
     }
 }
 

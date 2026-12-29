@@ -17,7 +17,9 @@ use super::{
     row,
     settings::{Kind, Setting, Settings, Value},
 };
-use crate::ui::{ACCENT, BEAN, FOAM, LATTE, LINE, LINE_STRONG, MILK, PANEL, UiFonts, label, text};
+use crate::ui::{
+    ACCENT, BEAN, FOAM, LATTE, LINE, LINE_STRONG, MILK, PANEL, UiFonts, label, set_text, show, text,
+};
 
 const SEGMENTS_W: f32 = 140.0;
 const THUMB_W: f32 = 8.0;
@@ -250,7 +252,6 @@ fn on_slider(change: On<ValueChange<f32>>, controls: Query<&Control>, mut settin
 }
 
 /// Redraws the controls from the settings.
-#[allow(clippy::type_complexity)]
 pub(super) fn sync(
     mut commands: Commands,
     settings: Settings,
@@ -304,15 +305,8 @@ pub(super) fn sync(
             commands.entity(entity).insert(SliderValue(v));
         }
     }
-    for mut node in &mut dlss_rows {
-        let display = if settings.using_dlss() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
-        }
+    for node in &mut dlss_rows {
+        show(node, settings.using_dlss());
     }
     for (part, mut node) in &mut parts {
         match *part {
@@ -330,11 +324,8 @@ pub(super) fn sync(
             }
         }
     }
-    for (label, mut text) in &mut labels {
-        let value = settings.shown(label.0);
-        if text.0 != value {
-            text.0 = value;
-        }
+    for (label, text) in &mut labels {
+        set_text(text, &settings.shown(label.0));
     }
 }
 
