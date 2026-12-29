@@ -1,6 +1,6 @@
-//! Invisible squares, upright or flat (facing up). Each pair goes from A to B and optionally back. What goes in at the
-//! front of one comes out at the front of the other, at its centre, with its motion and attitude turned as the
-//! openings are: one rotation, whichever way they face.
+//! Invisible squares: upright, on the floor (facing up) or on the ceiling (facing down). Each pair goes from A to B
+//! and optionally back. What goes in at the front of one comes out at the front of the other, at its centre, with its
+//! motion and attitude turned as the openings are: one rotation, whichever way they face.
 //! The drone and the free camera cross them by the same square test; the menu's Free camera can teleport turns the
 //! latter's travel off. libfpv isn't told of them, so a surface inside an opening stays solid.
 
@@ -59,21 +59,68 @@ impl Link {
     }
 }
 
-/// Local -Z points out. Yaw is in degrees around world Y; a flat end is tipped back to face the sky.
+/// Which way an end faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Facing {
+    #[default]
+    Upright,
+    /// Up.
+    Floor,
+    /// Down.
+    Ceiling,
+}
+
+impl Facing {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Upright => Self::Floor,
+            Self::Floor => Self::Ceiling,
+            Self::Ceiling => Self::Upright,
+        }
+    }
+
+    pub fn previous(self) -> Self {
+        self.next().next()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Upright => "Upright",
+            Self::Floor => "Floor",
+            Self::Ceiling => "Ceiling",
+        }
+    }
+
+    fn is_upright(&self) -> bool {
+        *self == Self::Upright
+    }
+
+    /// Radians an end is tipped back from upright.
+    fn tilt(self) -> f32 {
+        match self {
+            Self::Upright => 0.0,
+            Self::Floor => PI / 2.0,
+            Self::Ceiling => -PI / 2.0,
+        }
+    }
+}
+
+/// Local -Z points out. Yaw is in degrees around world Y, applied after the tilt of `facing`.
 #[derive(Serialize, Deserialize)]
 pub struct End {
     pub zone: String,
     pub position: [f32; 3],
     pub yaw: f32,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub flat: bool,
+    #[serde(default, skip_serializing_if = "Facing::is_upright")]
+    pub facing: Facing,
 }
 
 impl End {
     pub fn pose(&self) -> Transform {
-        let tilt = if self.flat { PI / 2.0 } else { 0.0 };
         Transform::from_translation(self.position.into()).with_rotation(
-            Quat::from_rotation_y(self.yaw.to_radians()) * Quat::from_rotation_x(tilt),
+            Quat::from_rotation_y(self.yaw.to_radians())
+                * Quat::from_rotation_x(self.facing.tilt()),
         )
     }
 }
@@ -136,7 +183,7 @@ pub struct Crossing {
 const REARM: f32 = 0.5;
 
 /// The controller moved the eye. GlobalTransform still holds last frame's pose. `left`: the exit it came out of last,
-/// until it is [`REARM`] away: Q still sinks after a flat portal, straight back in.
+/// until it is [`REARM`] away: Q still sinks after a floor portal (E rises after a ceiling one), straight back in.
 fn fly_through(
     portals: Res<Portals>,
     settings: Res<PortalSettings>,
@@ -169,7 +216,7 @@ mod tests {
             zone: String::new(),
             position: [x, 0., z],
             yaw,
-            flat: false,
+            facing: Facing::Upright,
         };
         Link {
             size: 4.,
@@ -205,6 +252,41 @@ mod tests {
                 .cross(front, Transform::from_translation(back))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn floor_and_ceiling() {
+        let mut link = pair(0., false);
+        link.ends[0].facing = Facing::Floor;
+        link.ends[1].facing = Facing::Ceiling;
+        let [floor, ceiling] = link.ends.each_ref().map(|end| end.pose().forward());
+        assert!(floor.distance(Vec3::Y) < 1e-5);
+        assert!(ceiling.distance(Vec3::NEG_Y) < 1e-5);
+        let pairs = Portals(vec![link]);
+        // falling into the floor falls out of the ceiling, and rising into the ceiling rises out of the floor
+        let down = pairs.crossing(Vec3::Y, Vec3::NEG_Y).unwrap();
+        assert!((down.turn * Vec3::NEG_Y).distance(Vec3::NEG_Y) < 1e-5);
+        let ceiling = Vec3::Z * 20.;
+        let up = pairs
+            .crossing(ceiling - Vec3::Y, ceiling + Vec3::Y)
+            .unwrap();
+        assert!((up.turn * Vec3::Y).distance(Vec3::Y) < 1e-5);
+        // only from the front
+        assert!(
+            pairs
+                .crossing(ceiling + Vec3::Y, ceiling - Vec3::Y)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn facing_cycles_both_ways() {
+        let mut facing = Facing::Upright;
+        for next in [Facing::Floor, Facing::Ceiling, Facing::Upright] {
+            assert_eq!(facing.next(), next);
+            assert_eq!(next.previous(), facing);
+            facing = next;
+        }
     }
 
     #[test]

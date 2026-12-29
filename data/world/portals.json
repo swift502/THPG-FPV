@@ -515,7 +515,7 @@
           -66.200226
         ],
         "yaw": 99.975204,
-        "flat": true
+        "facing": "floor"
       },
       {
         "zone": "Z_LOVE",
@@ -525,7 +525,7 @@
           -133.88472
         ],
         "yaw": -89.50332,
-        "flat": true
+        "facing": "floor"
       }
     ]
   },
@@ -541,7 +541,7 @@
           80.039856
         ],
         "yaw": -0.70192313,
-        "flat": true
+        "facing": "floor"
       },
       {
         "zone": "Z_BELL",
@@ -551,7 +551,33 @@
           74.981964
         ],
         "yaw": 360.1026,
-        "flat": true
+        "facing": "floor"
+      }
+    ]
+  },
+  {
+    "size": 10.220124,
+    "one_way": false,
+    "ends": [
+      {
+        "zone": "Z_WP_BRIDGE",
+        "position": [
+          115.33653,
+          16.554667,
+          155.21239
+        ],
+        "yaw": 90.47525,
+        "facing": "ceiling"
+      },
+      {
+        "zone": "Z_BELL",
+        "position": [
+          284.9409,
+          5.922988,
+          13.274561
+        ],
+        "yaw": -180.0202,
+        "facing": "ceiling"
       }
     ]
   }

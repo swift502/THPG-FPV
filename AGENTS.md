@@ -90,7 +90,7 @@ src/                  Bevy app
     water_sounds.rs   water loops at points, panned and faded by distance (data/world/water_sounds.json)
     ambience.rs       the ambient loop where the camera is, crossfaded: a sound box's (data/world/sound_boxes.json), else its segment's (data/world/ambience.json)
     tags.rs           material tags, `Tagged<T>`: no collision, wire, emissive, no GI occlusion, no sway, no shadow (data/tags/*.json)
-    portals.rs        paired portals, upright or flat (data/world/portals.json) and free camera travel, see Portals
+    portals.rs        paired portals: upright, floor or ceiling (data/world/portals.json) and free camera travel, see Portals
     spawns.rs         each segment's spawn point and selection view (data/world/spawns.json)
     lights.rs         hand-placed lamps (data/world/lights.json), which exist only in the baked lightmap
     zones.rs          which zone the camera is in (32 m cell grid, data/world/zone_cells.bin, hand-edited) and how every zone draws from there (data/world/zone_display.json: off / LOD / full / both; off also stops collision, except behind a nearby portal)
@@ -226,9 +226,9 @@ When asked to look at reports, read the latest lines and their screenshots. To r
 
 ## Portals
 
-A pair (`data/world/portals.json`: `size`, `one_way`, two `ends` with zone, position, yaw and `flat`) is two invisible squares in open space, upright or flat (facing up). `world/portals.rs` is all of the logic, for the drone and the free camera alike (the menu's Free camera can teleport turns off the latter's). What enters the front of one end leaves the front of the other at its centre, its velocity and attitude turned by one rotation (`Crossing::turn`), whichever way the ends face. `drone::pass_portal` resets libfpv's drone to the exit. A zone set to off keeps its collision behind a nearby portal.
+A pair (`data/world/portals.json`: `size`, `one_way`, two `ends` with zone, position, yaw and `facing`: `floor`, `ceiling`, or upright when missing) is two invisible squares in open space, upright, on the floor (facing up) or on the ceiling (facing down). `world/portals.rs` is all of the logic, for the drone and the free camera alike (the menu's Free camera can teleport turns off the latter's). What enters the front of one end leaves the front of the other at its centre, its velocity and attitude turned by one rotation (`Crossing::turn`), whichever way the ends face. `drone::pass_portal` resets libfpv's drone to the exit. A zone set to off keeps its collision behind a nearby portal.
 
-In the portal editor (Tab menu; `src/inspect/portals.rs`) the nearest end is selected: 1 moves it, 2 rotates it (A / D turn, W / S upright or flat), 3 resizes the pair, 4 places the entrance and then the exit, 5 toggles one-way, 6 deletes the pair.
+In the portal editor (Tab menu; `src/inspect/portals.rs`) the nearest end is selected: 1 moves it, 2 rotates it (A / D turn, W / S step forward / back through upright, floor and ceiling), 3 resizes the pair, 4 places the entrance and then the exit, 5 toggles one-way, 6 deletes the pair.
 
 ## Lights
 

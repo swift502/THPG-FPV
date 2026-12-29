@@ -5,7 +5,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use super::{Inspect, Mode, Readout, select};
 use crate::world::{
-    portals::{End, Link, Portals},
+    portals::{End, Facing, Link, Portals},
     zones::{CellGrid, Segments},
 };
 
@@ -82,7 +82,7 @@ pub(super) fn select(
             zone: segments.names[zone].clone(),
             position: pose.translation.to_array(),
             yaw: pose.rotation.to_euler(EulerRot::YXZ).0.to_degrees(),
-            flat: false,
+            facing: Facing::Upright,
         };
         if editor
             .entrance
@@ -165,11 +165,16 @@ pub(super) fn edit(
         text.0 = Mode::Portals.readout("4 Place entrance 4 m ahead", &inspect.status);
         return;
     };
-    if editor.tool == Some(Tool::Rotate)
-        && (keys.just_pressed(KeyCode::KeyW) || keys.just_pressed(KeyCode::KeyS))
-    {
-        let end = &mut portals.0[index].ends[side];
-        end.flat = !end.flat;
+    if editor.tool == Some(Tool::Rotate) {
+        for (key, step) in [
+            (KeyCode::KeyW, Facing::next as fn(Facing) -> Facing),
+            (KeyCode::KeyS, Facing::previous),
+        ] {
+            if keys.just_pressed(key) {
+                let facing = &mut portals.0[index].ends[side].facing;
+                *facing = step(*facing);
+            }
+        }
     }
     if let Some(tool) = editor.tool {
         let mut input = select::axes(&keys);
@@ -199,7 +204,7 @@ pub(super) fn edit(
     let help = match editor.tool {
         None => "Free camera   4 Place entrance 4 m ahead",
         Some(Tool::Move) => "MOVE   W/S forward/back   A/D left/right   Q/E down/up   1 release",
-        Some(Tool::Rotate) => "ROTATE   A/D turn   W/S upright/flat   2 release",
+        Some(Tool::Rotate) => "ROTATE   A/D turn   W/S upright/floor/ceiling   2 release",
         Some(Tool::Resize) => "RESIZE PAIR   W/S larger/smaller   3 release",
     };
     let [x, y, z] = end.position;
@@ -216,7 +221,7 @@ pub(super) fn edit(
         link.ends[0].zone,
         link.ends[1].zone,
         link.size,
-        if end.flat { "Flat" } else { "Upright" },
+        end.facing.label(),
         end.yaw,
     );
     if editor.active() {
